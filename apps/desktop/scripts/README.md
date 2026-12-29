@@ -23,6 +23,12 @@ An Intel Mac signs and notarizes that app but cannot start it, so a release star
 
 `sign.sh --dry-run` signs ad hoc, skips notarization, and writes the dmg and zip. The result runs on this Mac only.
 
+## Install window
+
+`disk-image.sh <Bento.app> <output.dmg>` makes the disk image `sign.sh` publishes. It opens as a window with the app on the left, Applications on the right, and a picture behind them. The layout is in `disk-image-settings.py`, which [dmgbuild](https://dmgbuild.readthedocs.io) reads, and the picture is `assets/disk-image/background.png` with its `@2x` copy. The script needs Python 3.11 or newer and installs dmgbuild for the run, pinned by hash in `disk-image-requirements.txt`.
+
+Finder draws the icon names in black over a picture, in Dark Mode too, so the picture has to be light behind them.
+
 ## Signing identity
 
 The script uses the one "Developer ID Application" identity in the keychain. When there is more than one, set `BENTO_SIGN_IDENTITY` to its name or SHA-1 hash; the script lists them. List them yourself with `security find-identity -v -p codesigning`.
