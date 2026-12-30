@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { featureMessages, type Db } from "@bento/db";
+import type { RunInputFile } from "../message-attachments.js";
 
 /**
  * The lifecycle of a message to a card's agent, over feature_messages:
@@ -13,6 +14,8 @@ export interface ClaimedMessage {
   text: string;
   /** Who wrote it, so a continuation run acts with their MCP connections. */
   userId: string | null;
+  /** Files waiting in the artifact store until a run has a workspace to put them in. */
+  inputFiles: RunInputFile[] | null;
 }
 
 export async function enqueueMessage(
@@ -20,10 +23,17 @@ export async function enqueueMessage(
   featureId: string,
   text: string,
   userId: string | null = null,
+  options: { id?: string; inputFiles?: RunInputFile[] } = {},
 ): Promise<string> {
   const [row] = await db
     .insert(featureMessages)
-    .values({ featureId, text, userId })
+    .values({
+      ...(options.id ? { id: options.id } : {}),
+      featureId,
+      text,
+      userId,
+      ...(options.inputFiles?.length ? { inputFiles: options.inputFiles } : {}),
+    })
     .returning({ id: featureMessages.id });
   if (!row) throw new Error("message insert returned no row");
   return row.id;
@@ -50,15 +60,15 @@ export async function claimQueuedMessages(db: Db, featureId: string, scope: { ru
       )`}
       for update skip locked
     )
-    returning id, text, user_id, created_at
+    returning id, text, user_id, input_files, created_at
   `);
   const rows =
     (result as unknown as {
-      rows?: { id: string; text: string; user_id: string | null; created_at: string | Date }[];
+      rows?: { id: string; text: string; user_id: string | null; input_files: RunInputFile[] | null; created_at: string | Date }[];
     }).rows ?? [];
   return rows
     .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
-    .map((row) => ({ id: row.id, text: row.text, userId: row.user_id }));
+    .map((row) => ({ id: row.id, text: row.text, userId: row.user_id, inputFiles: row.input_files ?? null }));
 }
 
 /**
@@ -78,7 +88,7 @@ export async function markMessagesDelivered(db: Db, ids: string[], runId: string
   if (ids.length === 0) return;
   await db
     .update(featureMessages)
-    .set({ status: "delivered", runId, deliveredAt: new Date() })
+    .set({ status: "delivered", runId, deliveredAt: new Date(), inputFiles: null })
     .where(inArray(featureMessages.id, ids));
 }
 
