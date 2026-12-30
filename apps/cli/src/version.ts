@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 export function cliVersion(moduleUrl = import.meta.url): string {
   const packageDirectory = path.resolve(fileURLToPath(new URL("../", moduleUrl)));
   const checkout = path.resolve(packageDirectory, "../..");
-  if (packageDirectory === path.join(checkout, "apps", "tui") && existsSync(path.join(checkout, ".git"))) {
+  if (packageDirectory === path.join(checkout, "apps", "cli") && existsSync(path.join(checkout, ".git"))) {
     try {
       return execFileSync("git", [
         "-C", checkout, "describe", "--tags", "--match", "v[0-9]*.[0-9]*.[0-9]*", "--always", "--dirty",
