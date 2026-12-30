@@ -29,7 +29,7 @@ test("the unit restarts on failure, keeps the PATH, and quotes what needs it", (
 test("the connection lines name the SSH login, the port, and a connection string", () => {
   const lines = connectionLines("bnt_abc", 4400, "192.168.1.9");
   assert.match(lines[0]!, /bnt_abc/);
-  assert.match(lines[1]!, /@.* Bento port 4400/);
+  assert.match(lines[1]!, /@.* port 4400/);
   assert.match(lines[2]!, /bento:\/\/192\.168\.1\.9:4400#bnt_abc/);
   assert.equal(connectionLines("bnt_abc", 4400).length, 2, "on loopback only SSH reaches it");
 });

@@ -12,6 +12,7 @@ mod backdrop;
 mod browser;
 mod browser_use;
 mod fixtures;
+mod heartbeat;
 mod icons;
 mod instance;
 mod keychain;
