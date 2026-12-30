@@ -267,6 +267,16 @@ impl Client {
         self.call("PATCH", &format!("/api/projects/{}/chat", encode(project_id)), Some(Self::json(settings)?))
     }
 
+    /// Changes only the editable text and links in the brief; files are saved separately.
+    pub fn save_project_brief(&self, project_id: &str, goal: Option<&str>, links: &[ChatLink]) -> Result<ProjectChat> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            goal: Option<&'a str>,
+            links: &'a [ChatLink],
+        }
+        self.call("PATCH", &format!("/api/projects/{}/chat", encode(project_id)), Some(Self::json(&Body { goal, links })?))
+    }
+
     /// Changes only the links, leaving every other setting as saved.
     pub fn save_project_links(&self, project_id: &str, links: &[ChatLink]) -> Result<ProjectChat> {
         #[derive(Serialize)]
