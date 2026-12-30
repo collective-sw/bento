@@ -214,6 +214,7 @@ pub fn remove_project(s: &mut State) {
 pub fn server(s: &mut State) {
     base(s, Section::Server);
     s.conn.client = bento_client::Client::new("http://127.0.0.1:4400").ok();
+    s.settings.loaded_for = Some("http://127.0.0.1:4400".into());
     s.settings.server.health = Load::Ready(from!(json!({"ok": true, "mode": "local", "driver": "local-process"})));
 }
 
