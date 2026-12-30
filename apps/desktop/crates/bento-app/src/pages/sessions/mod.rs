@@ -64,6 +64,8 @@ pub use crate::screens::card::stop::StopDoes;
 
 pub struct Open {
     pub feature: String,
+    /// The machine the conversation lives on; None for this Mac's own server.
+    pub machine: Option<String>,
     pub detail: Option<FeatureDetail>,
     pub profiles: Vec<AgentProfile>,
     pub error: Option<String>,
@@ -98,6 +100,7 @@ impl Open {
     pub(crate) fn new(feature: &str) -> Open {
         Open {
             feature: feature.to_owned(),
+            machine: None,
             detail: None,
             profiles: Vec::new(),
             error: None,
@@ -316,6 +319,8 @@ pub struct PageState {
     pub open: Option<Open>,
     pub compose: Option<Compose>,
     pub diff: DiffState,
+    /// Another machine has sessions to list, so this page is never only a composer.
+    pub remote: bool,
 }
 
 impl Default for PageState {
@@ -331,6 +336,7 @@ impl Default for PageState {
             open: None,
             compose: None,
             diff: drawer::changes::wrapped(DiffState::default()),
+            remote: false,
         }
     }
 }
@@ -338,7 +344,7 @@ impl Default for PageState {
 impl PageState {
     /// No conversations yet: the composer is the whole screen.
     pub fn alone(&self) -> bool {
-        matches!(&self.list, List::Ready(rows) if rows.is_empty()) && self.open.is_none()
+        matches!(&self.list, List::Ready(rows) if rows.is_empty()) && self.open.is_none() && !self.remote
     }
 
     pub fn sessions(&self) -> &[ProjectSession] {
@@ -429,6 +435,18 @@ pub fn open_of<'a>(s: &'a mut State, feature: &str) -> Option<&'a mut Open> {
     page!(s).open.as_mut().filter(|o| o.feature == feature)
 }
 
+/// The server the open conversation lives on: its machine's, or this Mac's.
+pub fn client(s: &State) -> Option<bento_client::Client> {
+    match showing(s).open.as_ref().and_then(|o| o.machine.as_deref()) {
+        Some(m) => s.machines.client(m),
+        None => s.conn.client.clone(),
+    }
+}
+
+fn spawn<M: Into<data::Msg> + Send + 'static>(s: &State, work: impl FnOnce(bento_client::Client) -> M + Send + 'static) -> bool {
+    s.conn.spawn_on(client(s), work)
+}
+
 fn home(s: &State) -> Screen {
     if s.screen == Screen::Project { Screen::Project } else { Screen::Sessions }
 }
@@ -438,6 +456,10 @@ pub fn enter(s: &mut State) {
     let p = &mut page!(s);
     if p.project != project {
         *p = PageState { project, ..PageState::default() };
+    }
+    page!(s).remote = s.machines.has_sessions();
+    if s.screen == Screen::Sessions {
+        crate::machines::refresh_sessions(s);
     }
     page!(s).board_seen = board_signature(s);
     refresh_list(s);
@@ -519,7 +541,7 @@ pub fn set_archived(s: &mut State, feature: &str, archived: bool) {
 pub(crate) fn load_detail(s: &mut State, feature: &str) {
     let Some(read) = page!(s).open.as_mut().filter(|o| o.feature == feature).map(|o| o.transcript.ask()) else { return };
     let feature = feature.to_owned();
-    s.conn.spawn(move |c| {
+    spawn(s, move |c| {
         let result = c.get_feature(&feature).and_then(|d| Ok((d, c.conversation(&feature)?, c.profiles()?)));
         Msg::Detail { feature, read, result }
     });
@@ -527,29 +549,40 @@ pub(crate) fn load_detail(s: &mut State, feature: &str) {
 
 fn load_changes(s: &mut State, feature: &str) {
     let f = feature.to_owned();
-    s.conn.spawn(move |c| Msg::Changes { result: c.feature_changes(&f).map_err(err), feature: f });
+    spawn(s, move |c| Msg::Changes { result: c.feature_changes(&f).map_err(err), feature: f });
     load_artifacts(s, feature);
 }
 
 fn load_artifacts(s: &mut State, feature: &str) {
     let feature = feature.to_owned();
-    s.conn.spawn(move |c| Msg::Artifacts { result: c.feature_artifacts(&feature).map_err(err), feature });
+    spawn(s, move |c| Msg::Artifacts { result: c.feature_artifacts(&feature).map_err(err), feature });
 }
 
 pub fn open_session(s: &mut State, feature: &str) {
+    open_on(s, None, feature);
+}
+
+/// A conversation on another machine: every read and action goes to that machine's server.
+pub fn open_remote(s: &mut State, machine: &str, feature: &str) {
+    open_on(s, Some(machine), feature);
+}
+
+fn open_on(s: &mut State, machine: Option<&str>, feature: &str) {
     page!(s).compose = None;
-    if page!(s).open.as_ref().is_some_and(|o| o.feature == feature) {
+    if page!(s).open.as_ref().is_some_and(|o| o.feature == feature && o.machine.as_deref() == machine) {
         return;
     }
     s.conn.release(home(s), Some("run"));
     // What the reader shows came from the conversation being left.
     s.reader.close();
-    page!(s).open = Some(Open::new(feature));
+    let mut open = Open::new(feature);
+    open.machine = machine.map(str::to_owned);
+    page!(s).open = Some(open);
     crate::agent_command::load(s);
     page!(s).diff = drawer::changes::wrapped(DiffState::default());
     load_detail(s, feature);
     load_changes(s, feature);
-    s.conn.spawn(|c| Msg::CanPublish(c.github_status().ok().map(|g| g.can_publish)));
+    spawn(s, |c| Msg::CanPublish(c.github_status().ok().map(|g| g.can_publish)));
 }
 
 pub fn publish(s: &mut State) {
@@ -560,7 +593,7 @@ pub fn publish(s: &mut State) {
     o.publishing = true;
     o.notes.clear();
     let feature = o.feature.clone();
-    if s.conn.spawn(move |c| Msg::Published { result: c.publish_feature(&feature).map_err(err), feature }) {
+    if spawn(s, move |c| Msg::Published { result: c.publish_feature(&feature).map_err(err), feature }) {
         s.toast("Creating the pull request. It will show up here shortly.");
     } else if let Some(o) = page!(s).open.as_mut() {
         o.publishing = false;
@@ -682,7 +715,7 @@ pub fn send(s: &mut State) {
     o.problem = None;
     let feature = o.feature.clone();
     let spawned = match (agent, thread, session, project) {
-        (Some((id, name)), true, Some(session), Some(project)) => s.conn.spawn(move |c| {
+        (Some((id, name)), true, Some(session), Some(project)) => spawn(s, move |c| {
             let input = bento_client::NewChatThread { session, agent_profile_id: id, prompt: text, attachments: files };
             let result = c.start_chat_thread(&project, &input).map_err(err);
             if result.is_ok() {
@@ -694,7 +727,7 @@ pub fn send(s: &mut State) {
             page!(s).open.as_mut().expect("a session is open").problem = Some("This workstream is still starting. Send it again in a moment.".into());
             false
         }
-        (agent, ..) => s.conn.spawn(move |c| Msg::Sent {
+        (agent, ..) => spawn(s, move |c| Msg::Sent {
             result: c.message_feature(&feature, &text, &files, agent.as_ref().map(|a| a.0.as_str())).map_err(err),
             feature,
             typed,
@@ -713,7 +746,7 @@ pub fn answer(s: &mut State, words: String) -> bool {
     o.busy = true;
     o.problem = None;
     let feature = o.feature.clone();
-    let sent = s.conn.spawn(move |c| Msg::Answered { result: c.message_feature(&feature, &words, &[], None).map_err(err), feature, text: words });
+    let sent = spawn(s, move |c| Msg::Answered { result: c.message_feature(&feature, &words, &[], None).map_err(err), feature, text: words });
     if !sent && let Some(o) = page!(s).open.as_mut() {
         o.busy = false;
     }
@@ -733,7 +766,7 @@ pub fn stop(s: &mut State, now: f64) {
         o.turn.interrupt_sent = Some(now);
     }
     let feature = o.feature.clone();
-    s.conn.spawn(move |c| {
+    spawn(s, move |c| {
         let result = match does {
             StopDoes::Interrupt => c.interrupt_run(&run).map(Some),
             _ => c.cancel_run(&run).map(|_| None),
@@ -745,7 +778,7 @@ pub fn stop(s: &mut State, now: f64) {
 fn follow(s: &mut State, run: &str, agent: String, continues: bool) {
     let home = home(s);
     let held = s.conn.holds(home, "run");
-    let Some(client) = s.conn.client.clone() else { return };
+    let Some(client) = client(s) else { return };
     let Some(o) = page!(s).open.as_mut() else { return };
     if o.streaming.as_deref() == Some(run) && held {
         return;
@@ -1117,7 +1150,7 @@ fn poll_pull_states(s: &mut State, tx: &mut Tx) {
     }
     let screen = s.screen;
     let feature = o.feature.clone();
-    if s.conn.spawn(move |c| Msg::PullStates { screen, states: c.pull_request_status(&feature).ok(), feature, read_at }) {
+    if spawn(s, move |c| Msg::PullStates { screen, states: c.pull_request_status(&feature).ok(), feature, read_at }) {
         if let Some(o) = page!(s).open.as_mut() {
             o.pulls_read_at = Some(read_at);
         }

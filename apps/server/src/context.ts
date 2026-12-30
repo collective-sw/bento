@@ -1,3 +1,4 @@
+import type { RemoteAccessVerifier } from "./remote-access.js";
 import type { Db } from "@bento/db";
 import { user } from "@bento/db";
 import { DockerDriver, LocalProcessDriver, SandboxedProcessDriver, WorktreeManager, sandboxedProcessSettings, type SandboxDriver } from "@bento/sandbox";
@@ -91,6 +92,10 @@ export interface AppContext {
   draining: boolean;
   /** See RunOwnership. Absent until the first run is claimed or adopted. */
   ownership?: RunOwnership;
+  /** Set when remote access is on: every API request must carry its token. */
+  remoteAccess?: RemoteAccessVerifier;
+  /** The release or revision this server was started as, when its caller knows it. */
+  version?: string;
 }
 
 export interface SandboxDrivers {

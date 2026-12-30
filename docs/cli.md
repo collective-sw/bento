@@ -121,6 +121,24 @@ Without Docker, `--sandbox sandbox-runtime` (on `bento serve` and `bento runner`
 
 To let agents use the Claude, Codex, Cursor, opencode, pi or Muse Code login already on this machine instead of an API key, add `--share-agent-auth`. Share credentials only with trusted repositories; agents can read them.
 
+## Serve this machine to another one
+
+A VM or a second computer can run Bento for you: its own database, sandboxes and agent logins, reached from this machine. On that machine:
+
+```sh
+bento remote setup
+```
+
+It makes an access token, turns beta features on for that server, keeps `bento serve --remote` running as a systemd user service on `127.0.0.1:4400`, and prints the token once. Without systemd it prints the command to keep running yourself. Add the machine in the Bento app's Settings, Machines, or use it from scripts by forwarding the port over SSH and saving the token:
+
+```sh
+ssh -N -L 4400:127.0.0.1:4400 you@vm &
+bento login --server http://127.0.0.1:4400 --token bnt_...
+bento sessions --server http://127.0.0.1:4400
+```
+
+`bento remote token --rotate` replaces the token, and `bento remote status` shows what the server reports. See [remote-machines.md](./remote-machines.md).
+
 ## Run agents for another server
 
 A runner executes the agent runs a remote Bento server holds for this machine. The server keeps the conversations; agents work in Docker on this machine against your local checkouts, so your code and agent keys stay here.

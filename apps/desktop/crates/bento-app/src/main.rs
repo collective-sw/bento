@@ -14,6 +14,8 @@ mod browser_use;
 mod fixtures;
 mod icons;
 mod instance;
+mod keychain;
+mod machines;
 mod media;
 mod metal;
 mod model;
@@ -36,6 +38,7 @@ mod telemetry;
 #[cfg(feature = "tear")]
 mod tear_models;
 mod theme;
+mod tunnel;
 mod updates;
 mod view;
 
@@ -151,6 +154,7 @@ fn setup(s: &mut State, waker: Waker) {
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let changed = data::drain(s);
+    machines::poll(s, t, tx);
     let mut windows = false;
     let mut waiting = 0;
     s.each_window(|s| {
@@ -303,6 +307,7 @@ fn check_for_updates(s: &mut State, _: &mut Tx) {
 
 fn on_quit(s: &mut State, _: &mut Tx) {
     theme::trial::settle();
+    machines::stop(s);
     s.conn.shutdown();
 }
 

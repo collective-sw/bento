@@ -1,8 +1,11 @@
 import { ensureLocalPostgres, startServer, type RunningServer } from "@bento/server";
 import type { CliOptions } from "./cli-options.js";
+import { remoteEnv } from "./remote.js";
+import { cliVersion } from "./version.js";
 
 export interface EmbeddedHandle {
   url: string;
+  port: number;
   sandbox: string;
   stop(): Promise<void>;
 }
@@ -26,6 +29,7 @@ export async function startEmbedded(
     server = await startServer({
       migrate: true,
       quiet: true,
+      version: cliVersion(),
       ...(options.shareAgentAuth !== undefined ? { initialShareAgentAuth: options.shareAgentAuth } : {}),
       env: {
         BENTO_MODE: "local",
@@ -33,6 +37,8 @@ export async function startEmbedded(
         BENTO_SANDBOX_DRIVER: options.sandbox,
         BENTO_DATA_DIR: options.dataDir,
         PORT: String(options.port),
+        ...remoteEnv(options),
+        ...(options.host ? { BENTO_HOST: options.host } : {}),
       },
     });
   } catch (err) {
@@ -42,6 +48,7 @@ export async function startEmbedded(
   onProgress("Ready.");
   return {
     url: server.url,
+    port: server.port,
     sandbox: server.sandboxDriver,
     stop: () => server.stop(),
   };

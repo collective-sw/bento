@@ -48,6 +48,8 @@ export function settingsRoutes(
     inContainer?: () => Promise<boolean>;
   } = {},
 ) {
+  /** Through an SSH tunnel the Host is loopback too, so remote access closes the dialog outright. */
+  const pickerOff = (url: string) => Boolean(ctx.remoteAccess) || !isLoopbackHost(url);
   const pickerCommand = picker.command ?? (() => folderPickerCommand());
   const pick = picker.run ?? runPicker;
   const inContainer = picker.inContainer ?? runsInContainer;
@@ -120,11 +122,11 @@ export function settingsRoutes(
       return c.json(await browserSetup(ctx));
     })
     .get("/folder-picker", async (c) => {
-      if (!isLoopbackHost(c.req.url) || (await inContainer())) return c.json({ available: false });
+      if (pickerOff(c.req.url) || (await inContainer())) return c.json({ available: false });
       return c.json({ available: (await pickerCommand()) !== null });
     })
     .post("/folder-picker", async (c) => {
-      if (!isLoopbackHost(c.req.url) || (await inContainer())) return c.json({ error: "not found" }, 404);
+      if (pickerOff(c.req.url) || (await inContainer())) return c.json({ error: "not found" }, 404);
       // Checked by hand: the JSON validator accepts a form post as an empty
       // object, and a cross-origin page can send a form without a preflight.
       if (!/^application\/json\b/i.test(c.req.header("content-type") ?? "")) {

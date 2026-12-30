@@ -16,8 +16,9 @@ import {
   type AppContext,
 } from "./context.js";
 import { EventBus, recordedRunEvent } from "./events.js";
-import { loadEnv, runSlots, type Env } from "./env.js";
+import { loadEnv, remoteAccessEnabled, runSlots, type Env } from "./env.js";
 import { prepareLocalTools } from "./free-models.js";
+import { hasRemoteToken, remoteAccessFile, remoteAccessVerifier, writeLocalKey } from "./remote-access.js";
 import { registerJobs } from "./orchestrator/run-executor.js";
 import { releaseOwnedRuns } from "./orchestrator/run-ownership.js";
 import { refreshModelCatalog } from "./orchestrator/model-catalog.js";
@@ -35,6 +36,8 @@ export interface StartOptions {
   initialShareAgentAuth?: boolean;
   /** An embedded caller can reserve its HTTP port before booting the stack. */
   listener?: Server;
+  /** Reported by GET /api/machine, so a client can compare it with its own. */
+  version?: string;
 }
 
 export interface RunningServer {
@@ -52,6 +55,12 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
     throw new Error("The embedded HTTP listener must already be listening on a TCP port.");
   }
   const env = loadEnv({ ...process.env, ...options.env } as NodeJS.ProcessEnv);
+  // Before anything starts: a server that would answer without its token must not come up.
+  if (remoteAccessEnabled(env) && !hasRemoteToken(env.BENTO_DATA_DIR)) {
+    throw new Error(
+      `Remote access is on but ${remoteAccessFile(env.BENTO_DATA_DIR)} holds no token. Create one with: bento remote token`,
+    );
+  }
   prepareLocalTools({ env });
   await applyInitialAgentAuthSharing({ env }, options.initialShareAgentAuth);
 
@@ -114,6 +123,10 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
       liveInputs: new Map(),
       userId,
       draining: false,
+      ...(remoteAccessEnabled(env)
+        ? { remoteAccess: remoteAccessVerifier(env.BENTO_DATA_DIR, writeLocalKey(env.BENTO_DATA_DIR)) }
+        : {}),
+      ...(options.version ? { version: options.version } : {}),
     };
     // A sandbox that cannot start here fails the boot, not every run after it.
     await (ctx.drivers.default as { prepare?: () => Promise<void> }).prepare?.();

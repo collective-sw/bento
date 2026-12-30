@@ -3,6 +3,7 @@ import { HELP, parseCliOptions, type CliOptions } from "./cli-options.js";
 import { cliVersion } from "./version.js";
 import {
   runAgents,
+  runLogin,
   runMcp,
   runRepos,
   runRunner,
@@ -64,4 +65,9 @@ if (options.command === "update") {
   process.exitCode = 1;
 } else if (options.command === "mcp") {
   await runMcp(options);
+} else if (options.command === "login") {
+  await runLogin(options);
+} else if (options.command === "remote") {
+  const { runRemote } = await import("./remote.js");
+  await runRemote(options);
 }

@@ -35,6 +35,8 @@ import { modelProxyRoutes } from "./routes/model-proxy.js";
 import { accountRoutes } from "./routes/account.js";
 import { flagRoutes } from "./routes/flags.js";
 import { feedbackRoutes } from "./routes/feedback.js";
+import { machineRoutes } from "./routes/machine.js";
+import { remoteAccessGuard } from "./middleware/remote-access.js";
 
 export function createApp(ctx: AppContext) {
   const app = new Hono();
@@ -58,6 +60,8 @@ export function createApp(ctx: AppContext) {
     console.error(`unhandled error on ${c.req.method} ${c.req.path}:`, err);
     return c.json({ error: "internal server error" }, 500);
   });
+
+  if (ctx.remoteAccess) app.use("*", remoteAccessGuard(ctx.remoteAccess));
 
   app.get("/api/health", async (c) => {
     try {
@@ -94,6 +98,8 @@ export function createApp(ctx: AppContext) {
   );
 
   app.route("/api/flags", flagRoutes(ctx));
+  // Asks sandboxes and CLIs, so it sits outside the tenant transaction.
+  app.route("/api/machine", new Hono().use("*", actorMiddleware(ctx)).route("/", machineRoutes(ctx)));
   app.route("/api/feedback", new Hono().use("*", actorMiddleware(ctx)).route("/", feedbackRoutes(ctx)));
 
   const api = new Hono()
