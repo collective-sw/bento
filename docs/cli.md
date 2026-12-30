@@ -97,10 +97,12 @@ git clone https://github.com/collective-sw/bento.git
 cd bento
 pnpm install
 docker build -t bento-sandbox:dev infra/sandbox-image
-./scripts/dev-cli.sh serve
+pnpm build:cli
+alias bento="node $PWD/apps/cli/dist/cli.js"
+bento serve
 ```
 
-Use `./scripts/dev-cli.sh` wherever this guide says `bento`. It builds dependencies before launching. Restart after pulling updates.
+The alias lasts for that terminal. After pulling updates, run `pnpm install` and `pnpm build:cli` again, then restart.
 
 ## Run a server
 
