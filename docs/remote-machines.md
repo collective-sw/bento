@@ -8,13 +8,15 @@ There is no separate daemon: the remote is `bento serve` with remote access turn
 
 Any Mac or Linux computer works. On that machine:
 
-1. **Install Bento.** It needs Node.js 22.19 or newer.
+1. **Install Bento.** It brings its own Node.js, so the machine needs only `curl` and `tar`. It installs git too when that is missing and it can do so without a password.
 
    ```bash
    curl -fsSL https://usebento.ai/install.sh | sh
    ```
 
-   Follow the installer's PATH instruction, then check that `bento --version` answers.
+   If it prints a PATH instruction, follow it. Then check that `bento --version` answers.
+
+   On a new server, an ordinary account is better than root: Claude Code refuses to run agents as root.
 
 2. **Sign in to the agents you want there.** Install each CLI and sign in once, for example by running `claude` or `codex`. Your sign ins stay on your own computer and are never copied, so the machine needs its own.
 
@@ -26,7 +28,7 @@ Any Mac or Linux computer works. On that machine:
    bento remote setup
    ```
 
-This creates an access token, installs `bento serve --remote` as a systemd user service on `127.0.0.1:4400`, starts it, and prints the token once. Keep the token: only its sha256 hash is stored, in `remote-access.json` in the data directory, readable by you alone. Without systemd, `setup` prints the command to keep running yourself (under tmux, launchd, or your own service manager). To keep the service running after you log out, run `loginctl enable-linger $USER` once.
+This creates an access token, installs `bento serve --remote` as a systemd user service on `127.0.0.1:4400`, starts it, and prints the token once. Keep the token: only its sha256 hash is stored, in `remote-access.json` in the data directory, readable by you alone. Without systemd, `setup` prints the command to keep running yourself (under tmux, launchd, or your own service manager). The service keeps running after you log out. If the account may not turn that on, `setup` prints the command that does.
 
 `bento serve --remote` does the same thing in the foreground, and `--port` changes the port.
 
