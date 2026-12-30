@@ -321,7 +321,8 @@ export async function cardRows(ctx: AppContext, feature: Feature): Promise<Hando
     messages: messages.map((m) => ({
       id: m.id,
       featureId: m.featureId,
-      text: m.text,
+      // A waiting message's files are kept on this machine only, so the agent is told they are missing.
+      text: m.inputFiles?.length ? `${m.text}\n\n(Attached before the move, and not brought along: ${m.inputFiles.map((f) => f.name).join(", ")})` : m.text,
       userId: m.userId,
       source: m.source,
       status: m.status,

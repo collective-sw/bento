@@ -841,7 +841,7 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
    */
   if (live && liveChannel && wire) {
     const conversation = withTurnCapture(
-      await liveConversationFor(ctx, subject, driver, Object.keys(projectToolsEnv).length > 0),
+      await liveConversationFor(ctx, subject, driver, handle, Object.keys(projectToolsEnv).length > 0),
       runId,
       async () => {
         await settleFollowUpBranch(ctx, { driver, handle, runId, subject, repoRows });
@@ -1619,7 +1619,8 @@ function endedByBrowserChange(ctx: AppContext, feature: Pick<typeof features.$in
 async function liveConversationFor(
   ctx: AppContext,
   subject: RunSubject,
-  driver: Pick<SandboxDriver, "provider">,
+  driver: SandboxDriver,
+  handle: SandboxHandle,
   /** Whether this run can call the project tools, so a summary can be asked for. */
   projectTools = true,
 ): Promise<LiveConversation | null> {
@@ -1631,6 +1632,7 @@ async function liveConversationFor(
       gateType: subject.stage.gateType,
       session: isSessionCard(subject.feature),
       idleSec: liveIdleSeconds({ configured: ctx.env.BENTO_LIVE_IDLE_SEC, provider: driver.provider }),
+      placeInputs: (files) => placeRunInputs(ctx, driver, handle, files),
     }));
     const featureId = subject.feature.id;
     // A held thread's run does not end with its turn, so the turn's end and a
@@ -2772,12 +2774,14 @@ export async function deliverQueuedMessage(ctx: AppContext, runId: string): Prom
   const author = claimed.map((m) => m.userId).filter((id): id is string => id !== null).at(-1);
   const priorStarter = (conversation ?? run).startedBy;
 
+  const inputFiles = claimed.flatMap((m) => m.inputFiles ?? []);
   const next = await startRunIfIdle(ctx.db, {
     type: "pipeline" as const,
     featureId: feature.id,
     stageId: source.stageId,
     agentProfileId: source.agentProfileId,
     prompt: claimed.map((m) => m.text).join("\n"),
+    ...(inputFiles.length > 0 ? { inputFiles } : {}),
     cliSessionId: source.cliSessionId,
     executor: source.executor,
     startedBy: author ?? priorStarter,
@@ -3600,7 +3604,7 @@ async function resumeInterruptedRun(
   let lastTurnInterrupted = false;
   if (live && liveChannel && wire) {
     const conversation = withTurnCapture(
-      await liveConversationFor(ctx, subject, driver),
+      await liveConversationFor(ctx, subject, driver, handle),
       run.id,
       async () => {
         await settleFollowUpBranch(ctx, { driver, handle, runId: run.id, subject, repoRows });

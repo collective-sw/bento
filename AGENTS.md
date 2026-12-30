@@ -745,6 +745,11 @@ the agent's own `open_pull_request`, which every session's run is given
 (`threadTools`), in a workstream or not, and which the agent runs again
 after each later commit. Do not add a push that nobody asked for.
 
+Only commits are published. When Create PR finds none but the checkout
+has edits, `publishCard` names the repositories (`uncommitted`), and the
+Mac app sends the session's agent "Commit your work and open the pull
+request." A publish that opened nothing always says why in a toast.
+
 Both go through `publishFeatureBranches`, which asks GitHub about
 the branch's recorded pull request first (`mergedPullRequests`, the
 stored state when GitHub cannot be read) and refuses a merged one in

@@ -80,16 +80,25 @@ export async function attachToMessage(
 
 export type RunInputFile = { name: string; mime: string; key: string };
 
-/** Keeps a first message's files until its run has a workspace. */
-export async function stashRunInputs(ctx: Pick<AppContext, "artifacts">, runId: string, attachments: MessageAttachment[]): Promise<RunInputFile[]> {
+async function stashInputs(ctx: Pick<AppContext, "artifacts">, prefix: string, attachments: MessageAttachment[]): Promise<RunInputFile[]> {
   if (!ctx.artifacts) throw new Error("This server has no file storage, so it cannot keep files for a new conversation.");
   const files: RunInputFile[] = [];
   for (const [index, item] of attachments.entries()) {
-    const key = `run-inputs/${runId}/${index + 1}-${item.name.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[._-]+/, "") || "file"}`;
+    const key = `${prefix}/${index + 1}-${item.name.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[._-]+/, "") || "file"}`;
     await ctx.artifacts.put(key, Buffer.from(item.data, "base64"), item.mime || "application/octet-stream");
     files.push({ name: item.name, mime: item.mime, key });
   }
   return files;
+}
+
+/** Keeps a first message's files until its run has a workspace. */
+export async function stashRunInputs(ctx: Pick<AppContext, "artifacts">, runId: string, attachments: MessageAttachment[]): Promise<RunInputFile[]> {
+  return stashInputs(ctx, `run-inputs/${runId}`, attachments);
+}
+
+/** Keeps a message's file attachments until a run has a workspace for them. */
+export async function stashMessageInputs(ctx: Pick<AppContext, "artifacts">, messageId: string, attachments: MessageAttachment[]): Promise<RunInputFile[]> {
+  return stashInputs(ctx, `message-inputs/${messageId}`, attachments);
 }
 
 /** Moves a run's stashed files into its workspace and drops them from storage. */

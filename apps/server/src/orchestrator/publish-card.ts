@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, ne } from "drizzle-orm";
 import { features, repositories, sandboxes, type Db } from "@bento/db";
-import type { SandboxDriver, SandboxHandle } from "@bento/sandbox";
+import { uncommittedChanges, type SandboxDriver, type SandboxHandle } from "@bento/sandbox";
 import type { AppContext } from "../context.js";
 import { githubConnectionFor } from "../github.js";
 import { pullRequestTemplateFor } from "../settings.js";
@@ -181,5 +181,20 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
       status: "queued",
     });
   }
-  return { published: allPublished, failures: remainingFailures, rebaseRun: rebaseRun ?? null };
+  const nothing = allPublished.length === 0 && remainingFailures.length === 0 && !rebaseRun;
+  return {
+    published: allPublished,
+    failures: remainingFailures,
+    rebaseRun: rebaseRun ?? null,
+    uncommitted: nothing ? await uncommittedRepositories(publishable) : [],
+  };
+}
+
+/** The repositories whose checkout holds edits nobody committed, which a publish cannot push. */
+async function uncommittedRepositories(repositories: PublishableRepository[]): Promise<string[]> {
+  const names: string[] = [];
+  for (const repo of repositories) {
+    if (repo.worktreePath && (await uncommittedChanges(repo.worktreePath).catch(() => ""))) names.push(repo.name);
+  }
+  return names;
 }
