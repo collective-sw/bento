@@ -11,6 +11,8 @@ use crate::data::err;
 use crate::state::State;
 use crate::theme::{Tokens, label};
 
+const NOTHING_TO_PUBLISH: &str = "Nothing to publish: the branch has no commits beyond the base branch.";
+const NOT_COMMITTED: &str = "Nothing to publish yet: the agent's changes are not committed. Ask it to commit them, then create the pull request.";
 pub const REPOSITORY_SETUP_MESSAGE: &str = "This project has no repositories, so agents cannot run. Open Repositories in the top bar and add one.";
 const NO_BRANCH: &str = "Run an agent on this card first.";
 const NO_GITHUB: &str = "Needs a GitHub connection. Save a GitHub token under Settings, GitHub.";
@@ -96,7 +98,7 @@ pub fn publish(s: &mut State) {
     s.card.publishing = true;
     s.card.notes.clear();
     s.busy = true;
-    s.toast("Creating the pull request. It will show up here shortly.");
+    s.toast("Creating the pull request.");
     s.conn.spawn(move |c| Msg::Published { result: c.publish_feature(&feature).map_err(err), feature });
 }
 
@@ -126,14 +128,14 @@ pub fn published(s: &mut State, feature: &str, result: Result<Published, String>
     super::load(s);
 }
 
-/// What a publish that started something else says, for a toast.
-pub fn publish_toast(p: &Published) -> Option<&'static str> {
+/// What a publish that opened no pull request, or not simply one, says in a toast.
+pub fn publish_toast(p: &Published) -> Option<String> {
     if p.rebase_run.is_some() {
-        Some("The branch is behind the base branch. A rebase run was started; the pull request will be created when it finishes.")
+        Some("The branch is behind the base branch. A rebase run was started; the pull request will be created when it finishes.".into())
     } else if p.published.iter().any(|pr| pr.draft == Some(true)) {
-        Some("Opened draft pull requests for repositories that could not be rebased automatically. They may have merge conflicts until rebased.")
+        Some("Opened draft pull requests for repositories that could not be rebased automatically. They may have merge conflicts until rebased.".into())
     } else {
-        None
+        publish_notes(p).into_iter().next().map(|(text, _)| text)
     }
 }
 
@@ -141,10 +143,12 @@ pub fn publish_toast(p: &Published) -> Option<&'static str> {
 pub fn publish_notes(p: &Published) -> Vec<(String, bool)> {
     if !p.failures.is_empty() {
         p.failures.iter().map(|f| (format!("Could not publish {}: {}", f.name, f.reason), true)).collect()
-    } else if p.published.is_empty() {
-        vec![("Nothing to publish: the branch has no commits beyond the base branch.".into(), false)]
-    } else {
+    } else if p.rebase_run.is_some() || !p.published.is_empty() {
         Vec::new()
+    } else if !p.uncommitted.is_empty() {
+        vec![(NOT_COMMITTED.into(), false)]
+    } else {
+        vec![(NOTHING_TO_PUBLISH.into(), false)]
     }
 }
 
@@ -280,6 +284,15 @@ pub fn panel(s: &State, t: &Tokens, k: &Kit) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_publish_that_opened_nothing_says_why() {
+        let toast = |v: serde_json::Value| publish_toast(&serde_json::from_value(v).unwrap());
+        assert_eq!(toast(serde_json::json!({"published": [], "failures": []})).as_deref(), Some(NOTHING_TO_PUBLISH));
+        assert_eq!(toast(serde_json::json!({"uncommitted": ["app"]})).as_deref(), Some(NOT_COMMITTED));
+        assert_eq!(toast(serde_json::json!({"failures": [{"name": "app", "reason": "no"}]})).as_deref(), Some("Could not publish app: no"));
+        assert_eq!(toast(serde_json::json!({"published": [{"name": "app", "prNumber": 1, "url": "u"}]})), None);
+    }
 
     #[test]
     fn a_fix_is_refused_only_while_the_agent_is_mid_turn() {

@@ -552,6 +552,9 @@ pub fn open_session(s: &mut State, feature: &str) {
     s.conn.spawn(|c| Msg::CanPublish(c.github_status().ok().map(|g| g.can_publish)));
 }
 
+/// What Create PR asks the agent when its work is not committed.
+const COMMIT_AND_OPEN: &str = "Commit your work and open the pull request.";
+
 pub fn publish(s: &mut State) {
     let Some(o) = page!(s).open.as_mut() else { return };
     if o.publishing || o.publish_refusal().is_some() {
@@ -561,7 +564,7 @@ pub fn publish(s: &mut State) {
     o.notes.clear();
     let feature = o.feature.clone();
     if s.conn.spawn(move |c| Msg::Published { result: c.publish_feature(&feature).map_err(err), feature }) {
-        s.toast("Creating the pull request. It will show up here shortly.");
+        s.toast("Creating the pull request.");
     } else if let Some(o) = page!(s).open.as_mut() {
         o.publishing = false;
     }
@@ -970,6 +973,14 @@ pub fn apply(s: &mut State, m: Msg) {
                     return;
                 }
             };
+            // The agent opens it with its own command once it has committed.
+            if !p.uncommitted.is_empty() && open.is_some_and(|o| !o.busy) {
+                page!(s).open.as_mut().expect("a session is open").publishing = false;
+                if answer(s, COMMIT_AND_OPEN.into()) {
+                    s.toast("Nothing is committed yet, so the agent was asked to commit its work and open the pull request.");
+                    return;
+                }
+            }
             if let Some(note) = crate::screens::card::pulls::publish_toast(&p) {
                 s.toast(note);
             }
