@@ -61,6 +61,7 @@ glyph!(FOLDER, "bento-folder", r#"<path d="M2 4.5C2 3.9 2.4 3.5 3 3.5H6.2L7.7 5H
 glyph!(TICKET, "bento-ticket", r#"<g stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"><circle cx="8" cy="8" r="5.5"/><path d="M5.6 8.2L7.3 9.9L10.5 6.4"/></g>"#);
 glyph!(PLUG, "bento-plug", r#"<path d="M6 2.5V5.5M10 2.5V5.5M4.5 5.5H11.5V8C11.5 9.9 9.9 11.5 8 11.5C6.1 11.5 4.5 9.9 4.5 8ZM8 11.5V14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
 glyph!(SLIDERS, "bento-sliders", r#"<g stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"><path d="M2.5 5H8M11.5 5H13.5M2.5 11H4.5M8 11H13.5"/><circle cx="9.75" cy="5" r="1.75"/><circle cx="6.25" cy="11" r="1.75"/></g>"#);
+glyph!(SERVER, "bento-server", r#"<g stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"><rect x="2.5" y="2.75" width="11" height="4.25" rx="1.2"/><rect x="2.5" y="9" width="11" height="4.25" rx="1.2"/><path d="M4.75 4.9H4.85M4.75 11.1H4.85M7 4.9H9.5M7 11.1H9.5"/></g>"#);
 glyph!(LAPTOP, "bento-laptop", r#"<path d="M3.5 4C3.5 3.4 3.9 3 4.5 3H11.5C12.1 3 12.5 3.4 12.5 4V10H3.5ZM1.5 12.5H14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
 glyph!(SOLID, "bento-solid", r#"<rect x="3" y="3" width="10" height="10" rx="2.5" fill="currentColor"/>"#);
 glyph!(SCENE, "bento-scene", r#"<path d="M8 2.5L9.3 6.7L13.5 8L9.3 9.3L8 13.5L6.7 9.3L2.5 8L6.7 6.7Z" fill="currentColor"/>"#);

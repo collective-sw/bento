@@ -15,6 +15,7 @@ mod local;
 mod mcp;
 mod projects;
 mod providers;
+mod server;
 mod skills;
 mod theme_editor;
 mod scene_editor;
@@ -44,13 +45,14 @@ pub enum Section {
     Config,
     Providers,
     Browser,
+    Server,
     Local,
     Appearance,
     Shortcuts,
     Account,
 }
 
-const SECTIONS: [(Section, &str, &str); 13] = [
+const SECTIONS: [(Section, &str, &str); 14] = [
     (Section::Agents, "agents", "Agents"),
     (Section::Skills, "skills", "Skills"),
     (Section::Projects, "projects", "Projects"),
@@ -60,6 +62,7 @@ const SECTIONS: [(Section, &str, &str); 13] = [
     (Section::Config, "config", "Config"),
     (Section::Providers, "providers", "Providers"),
     (Section::Browser, "browser", "Browser"),
+    (Section::Server, "server", "Server"),
     (Section::Local, "local", "Local Bento"),
     (Section::Appearance, "appearance", "Appearance"),
     (Section::Shortcuts, "shortcuts", "Keyboard shortcuts"),
@@ -154,6 +157,7 @@ pub struct PageState {
     pub agents: agents::Agents,
     pub skills: Load<SkillList>,
     pub projects: projects::Projects,
+    pub server: server::Server,
     pub local: local::Local,
     pub browser: browser::Page,
     pub github: github::Page,
@@ -171,6 +175,7 @@ pub enum Msg {
     Pipeline { project: String, result: Result<(Pipeline, Vec<Feature>), String> },
     Cards { project: String, result: Result<usize, String> },
     Health(Result<Health, String>),
+    ServerHealth(Result<Health, String>),
     Flags(bool),
     /// Something under the themes folder changed.
     ThemesChanged,
@@ -224,6 +229,7 @@ pub fn apply(s: &mut State, m: Msg) {
             }
         }
         Msg::Health(r) => s.settings.local.health = r.into(),
+        Msg::ServerHealth(r) => server::apply(s, r),
         Msg::Flags(beta) => s.settings.beta = beta,
         Msg::ThemesChanged => themes::reload(s),
         Msg::ShaderSettled(trial) => theme::trial::settled(trial),
@@ -324,6 +330,7 @@ pub fn enter(s: &mut State) {
     agents::enter(s);
     crate::skills::load(s);
     projects::enter(s);
+    server::enter(s);
     local::enter(s);
     browser::enter(s);
     github::enter(s);
@@ -589,6 +596,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, layer: &mut Vec
         Section::Config => config::view(s, t, k, layer),
         Section::Providers => providers::view(s, t, k, layer),
         Section::Browser => browser::view(s, t, k),
+        Section::Server => server::view(s, t, k),
         Section::Local => local::view(s, t, k, layer),
         Section::Appearance => appearance(s, t, k),
         Section::Shortcuts => keyboard::view(t),
@@ -615,6 +623,7 @@ fn nav_icon(section: Section) -> &'static rune::Icon {
         Section::Config => &icons::SLIDERS,
         Section::Providers => &icons::SWARMS,
         Section::Browser => &icons::GLOBE,
+        Section::Server => &icons::SERVER,
         Section::Local => &icons::LAPTOP,
         Section::Appearance => &icons::PALETTE,
         Section::Shortcuts => &icons::KEYBOARD,
@@ -938,6 +947,8 @@ const SCENES: &[Scene] = &[
     ("settings/project", fixtures::project),
     ("settings/stage", fixtures::stage),
     ("settings/remove-project", fixtures::remove_project),
+    ("settings/server", fixtures::server),
+    ("settings/server-not-connected", fixtures::server_not_connected),
     ("settings/local", fixtures::local),
     ("settings/local-changed", fixtures::local_changed),
     ("settings/appearance", fixtures::appearance),
