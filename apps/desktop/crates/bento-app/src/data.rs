@@ -69,7 +69,7 @@ impl Msg {
                 | Msg::Machines(_)
                 | Msg::Placement(crate::placement::Msg::Local(_) | crate::placement::Msg::Step { .. })
                 // The card moved whether or not the window that asked is still open.
-                | Msg::Handoff(crate::handoff::Msg::Finished { .. } | crate::handoff::Msg::Unfinished { .. })
+                | Msg::Handoff(crate::handoff::Msg::Finished { .. } | crate::handoff::Msg::Unfinished { .. } | crate::handoff::Msg::Resumed { .. })
                 | Msg::Restarted(_)
                 | Msg::UsageSummary { .. }
         )

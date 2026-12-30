@@ -54,7 +54,8 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
   if (options.listener && (!reservedAddress || typeof reservedAddress === "string")) {
     throw new Error("The embedded HTTP listener must already be listening on a TCP port.");
   }
-  const env = loadEnv({ ...process.env, ...options.env } as NodeJS.ProcessEnv);
+  const rawEnv = { ...process.env, ...options.env } as NodeJS.ProcessEnv;
+  const env = loadEnv(rawEnv);
   // Before anything starts: a server that would answer without its token must not come up.
   if (remoteAccessEnabled(env) && !hasRemoteToken(env.BENTO_DATA_DIR)) {
     throw new Error(
@@ -177,6 +178,12 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
         );
         handle.once("error", reject);
       });
+
+    // An agent on this machine reaches the server (thread commands, the model
+    // proxy) at this address, and the default names a port nobody chose.
+    if (!rawEnv.BETTER_AUTH_URL) {
+      env.BETTER_AUTH_URL = `http://127.0.0.1:${server.port}`;
+    }
 
     if (!options.quiet) {
       console.log(

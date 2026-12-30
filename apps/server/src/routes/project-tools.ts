@@ -4,6 +4,7 @@ import { Hono, type Context } from "hono";
 import { threadTodoItems } from "@bento/core";
 import { agentRuns, features, projectCoordinators, projectSessions, runEvents } from "@bento/db";
 import type { AppContext } from "../context.js";
+import { moveRefusal } from "../handoff/lock.js";
 import { resolveGrant, recordGrantUse } from "../mcp/grants.js";
 import { TokenBuckets } from "../mcp/rate-limit.js";
 import {
@@ -78,7 +79,7 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
       .innerJoin(features, eq(features.id, agentRuns.featureId))
       .where(eq(agentRuns.id, grant.runId))
       .limit(1);
-    if (!row) return null;
+    if (!row || moveRefusal(row.feature)) return null;
     const thread = !isCoordinatorCard(row.feature);
     if (thread) {
       if (row.feature.kind !== "card" || !isSessionCard(row.feature) || row.run.role !== "stage") return null;
@@ -126,6 +127,7 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
           eq(features.standalone, true),
           // As listThreads: a session moved into a stage is a board card.
           isNull(features.currentStageId),
+          isNull(features.movedTo),
           sql`${features.id}::text like ${`${id}%`}`,
         ),
       )
