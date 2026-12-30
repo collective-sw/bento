@@ -6,7 +6,7 @@ use rune::TextEdit;
 use rune_kit::shell::PaneState;
 
 use crate::data::Conn;
-use crate::model::{Card, Entry, Lane};
+use crate::model::{Card, Entry, Lane, LaneKind};
 use crate::pages::{analytics, artifacts, project, sessions, settings, swarms};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -192,8 +192,9 @@ pub struct Desk {
     pub window_w: f32,
     /// The person opened the sidebar while the window was narrow, which otherwise shows the rail.
     pub narrow_sidebar: bool,
-    /// The board's visible width, from its last layout, to tell whether its lanes overflow.
     pub board_w: f32,
+    pub board_h: f32,
+    pub board_drop_lane: Option<LaneKind>,
     pub project: Option<String>,
     pub picking_project: bool,
     pub creating_project: bool,
@@ -247,6 +248,8 @@ impl Desk {
             window_w: 0.0,
             narrow_sidebar: false,
             board_w: 0.0,
+            board_h: 0.0,
+            board_drop_lane: None,
             project: None,
             picking_project: false,
             creating_project: false,
