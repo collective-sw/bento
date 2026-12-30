@@ -828,6 +828,30 @@ mod tests {
     }
 
     #[test]
+    fn threads_and_pulls_are_hidden_until_a_workstream_is_open() {
+        let mut s = State::new();
+        s.screen = Screen::Project;
+        s.chat.chat = Some(chat(json!({"maxThreads": 3,
+            "sessions": [{"id": "old", "featureId": "existing", "title": "Previous workstream"}],
+        })));
+        let t = crate::theme::tokens("bento", true, &[]);
+        let k = crate::theme::kit(&t);
+        let has_side = |s: &State| view::side(s, &t, &k, &mut Vec::new()).is_some();
+
+        assert!(!has_side(&s));
+        open_chat(&mut s, "existing");
+        assert!(has_side(&s));
+        s.chat.pulls_open = true;
+        new_chat(&mut s);
+        assert!(!has_side(&s));
+        s.chat.form = s.chat.chat.as_ref().map(Form::new);
+        assert!(has_side(&s));
+        s.chat.form = None;
+        open_chat(&mut s, "existing");
+        assert!(has_side(&s));
+    }
+
+    #[test]
     fn the_settings_open_on_what_is_saved() {
         let f = Form::new(&chat(json!({"maxThreads": 5, "instructions": "Small threads.",
             "coordinatorAgent": {"name": "n", "cli": "codex", "model": "gpt-6"}})));

@@ -79,13 +79,17 @@ pub fn view(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, layer: &mut Vec
         }
         _ => super::workstreams::loading(t),
     };
-    col()
+    let mut page = col()
         .key("project")
         .w_full()
         .h_full()
         .on_drop_files(drop_files)
-        .on_drop_hover(|s: &mut State, over, _: &mut Tx| s.chat.drop_over = over)
-        .child(main)
+        .on_drop_hover(|s: &mut State, over, _: &mut Tx| s.chat.drop_over = over);
+    if p.page.open.is_none() && p.form.is_none() && let Some(banner) = context_banner(s, t, k) {
+        page = page.child(banner);
+        return page.child(main.grow(1.0).shrink().min_h(0.0));
+    }
+    page.child(main)
 }
 
 fn drop_files(s: &mut State, paths: &[std::path::PathBuf], _: &mut Tx) {
@@ -99,6 +103,7 @@ pub fn side(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let chat = p.chat.as_ref().filter(|_| !p.hidden && !super::workstreams::showing(p))?;
     let side_body = match &p.form {
         Some(f) => settings(s, f, chat, t, k, layer),
+        None if p.page.open.is_none() => return None,
         None if super::side_thread(s).is_some() => crate::screens::inspector::thread(s, t, k, layer),
         None if p.pulls_open => pulls(p, t, k),
         None => threads(p, chat, t, k),
@@ -109,13 +114,21 @@ pub fn side(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
         .h_full()
         .on_drop_files(drop_files)
         .on_drop_hover(|s: &mut State, over, _: &mut Tx| s.chat.drop_over = over);
+    if let Some(banner) = context_banner(s, t, k) {
+        side = side.child(banner);
+    }
+    Some(side.child(side_body.grow(1.0).shrink().min_h(0.0).w_full()))
+}
+
+fn context_banner(s: &State, t: &Tokens, k: &Kit) -> Option<El> {
+    let p = &s.chat;
     if p.drop_over || p.files_busy {
         let text = match (&p.upload, p.drop_over) {
             (_, true) => "Drop to add to the project's files. Every agent gets a copy.".to_owned(),
             (Some((name, sent, total)), false) => format!("Adding {name}: {} of {}", size(*sent), size(*total)),
             (None, false) => "Adding to the project's files…".to_owned(),
         };
-        side = side.child(banner("project-drop", note(&text, t), t));
+        Some(banner("project-drop", note(&text, t), t))
     } else if let Some(link) = super::offered_link(s) {
         let add = Button::new(if p.link_busy { "Adding…" } else { "Add to links" })
             .variant(ButtonVariant::Neutral)
@@ -129,9 +142,10 @@ pub fn side(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
             .child(note("Your message is a link. Keep it with the project?", t))
             .child(label(short(&link.url), 12.0, 450.0, t.text).truncate())
             .child(row().w_full().child(add.build(k).key("project-keep-link")));
-        side = side.child(banner("project-link", body, t));
+        Some(banner("project-link", body, t))
+    } else {
+        None
     }
-    Some(side.child(side_body.grow(1.0).shrink().min_h(0.0).w_full()))
 }
 
 /// The panel's narrowest and widest. Past the widest the chat beside it gets too narrow to read.
@@ -1080,6 +1094,10 @@ pub fn toolbar(s: &State, _cx: &mut Cx<State>, _t: &Tokens, k: &Kit) -> Option<E
         return None;
     }
     s.chat.chat.as_ref()?;
-    let name = if s.chat.form.is_some() { "Show threads" } else { "Project settings" };
+    let name = match (&s.chat.form, &s.chat.page.open) {
+        (Some(_), Some(_)) => "Show threads",
+        (Some(_), None) => "Close project settings",
+        (None, _) => "Project settings",
+    };
     Some(icons::button(&icons::SETTINGS, name).on_press(super::toggle_form).build(k).key("project-settings-toggle"))
 }
