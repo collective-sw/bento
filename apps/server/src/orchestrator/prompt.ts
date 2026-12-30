@@ -174,7 +174,7 @@ const PUBLISHING =
 
 /** For a run that holds open_pull_request: the agent publishes, so nothing here says Bento will. */
 const PUBLISHING_BY_COMMAND =
-  "Nothing from this conversation reaches GitHub until you run your open_pull_request command, and again after each later commit: Bento pushes nothing by itself. If the person asks for a plain git push, push this branch; if git or your tools refuse it, say so and use the command. Do not run gh pr create, and do not ask the user for GitHub tokens inside the sandbox.";
+  "Nothing from this conversation reaches GitHub until you run your open_pull_request command, and again after each later commit: Bento pushes nothing by itself. Commit your changes before your turn ends, unless the person asked you not to: a pull request holds only what is committed. When a message asks only for the pull request (such as \"create a PR\"), the person is waiting for it: commit what you have and run the command first, before any more building or testing, whatever you were told about testing before you finish, and say in the description what is not verified yet. Then go on with your checks, and commit and run the command again if they change anything. If the person asks for a plain git push, push this branch; if git or your tools refuse it, say so and use the command. Do not run gh pr create, and do not ask the user for GitHub tokens inside the sandbox.";
 
 const REMINDER_LEAD = "How publishing works now, in place of anything said about it earlier in this conversation:";
 

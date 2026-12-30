@@ -56,7 +56,7 @@ impl Pick {
 pub const THREAD_STARTED: &str = "Started a thread: ";
 
 pub struct Form {
-    /// Only what a new project is asked for: its goal, links and files.
+    /// Show only the project's goal, links and files.
     pub brief: bool,
     pub goal: TextEdit,
     pub links: Vec<ChatLink>,
@@ -99,7 +99,7 @@ impl Form {
 
     pub fn ready(&self) -> bool {
         let named = |p: &Pick| !p.model.text.trim().is_empty();
-        !self.busy && named(&self.coordinator) && self.thread.as_ref().is_none_or(named)
+        !self.busy && (self.brief || named(&self.coordinator) && self.thread.as_ref().is_none_or(named))
     }
 }
 
@@ -362,9 +362,16 @@ pub fn in_shown_chat(p: &PageState, x: &bento_client::ChatThread) -> bool {
     x.session_id.is_none() || shown(p).is_some_and(|c| x.session_id.as_deref() == Some(c.id.as_str()))
 }
 
+fn close_brief(s: &mut State) {
+    if s.chat.form.as_ref().is_some_and(|f| f.brief) {
+        s.chat.form = None;
+    }
+}
+
 /// A first message made a chat's conversation, on `machine`.
 pub fn started(s: &mut State, machine: Option<&str>, feature: &str) {
     move_to(s, machine);
+    close_brief(s);
     s.chat.listing = false;
     s.chat.current = Some(feature.to_owned());
     s.chat.new_chat = false;
@@ -400,6 +407,7 @@ pub fn open_chat_on(s: &mut State, machine: Option<&str>, feature: &str) {
     s.chat.new_chat = false;
     s.chat.current = Some(feature.to_owned());
     close_thread(s);
+    close_brief(s);
     sessions::open_on(s, machine, feature);
     if moved {
         refresh(s);
@@ -421,6 +429,8 @@ pub fn new_chat(s: &mut State) {
         let free = sessions::free_start(s);
         s.chat.page.compose = s.chat.chat.as_ref().map(|chat| first_message(chat, free));
     }
+    crate::browser::uncover(s);
+    open_brief(&mut s.chat);
 }
 
 /// Opens a thread in place of the thread list, or goes back to the list when it is the one open.
@@ -447,7 +457,14 @@ pub fn thread_open(s: &State) -> Option<&str> {
     s.chat.drawer.as_deref().filter(|id| s.selected.as_deref() == Some(*id))
 }
 
-/// Opens the settings as the brief of a project nobody has described yet.
+fn open_brief(p: &mut PageState) {
+    if p.form.is_none() && let Some(chat) = p.chat.as_ref() {
+        p.form = Some(Form { brief: true, ..Form::new(chat) });
+        p.briefed = true;
+    }
+}
+
+/// Offers the brief once to a project nobody has described yet.
 fn offer_brief(s: &mut State) {
     let s: &mut crate::state::Desk = s;
     let Some(chat) = s.chat.chat.as_ref() else { return };
@@ -455,8 +472,7 @@ fn offer_brief(s: &mut State) {
     if s.chat.briefed || described || s.chat.form.is_some() {
         return;
     }
-    s.chat.briefed = true;
-    s.chat.form = Some(Form { brief: true, ..Form::new(chat) });
+    open_brief(&mut s.chat);
 }
 
 /// A message that is nothing but a link: the address, when the project does not have it yet.
@@ -491,6 +507,16 @@ pub fn toggle_form(s: &mut State) {
         (None, Some(chat)) => Some(Form::new(chat)),
         _ => None,
     };
+}
+
+pub fn toggle_settings(s: &mut State) {
+    if s.chat.form.as_ref().is_some_and(|f| f.brief) {
+        if !crate::browser::uncover(s) {
+            form_mut(s).brief = false;
+        }
+    } else {
+        toggle_form(s);
+    }
 }
 
 pub fn form_mut(s: &mut State) -> &mut Form {
@@ -666,6 +692,16 @@ pub fn save(s: &mut State) {
     // Before any chat the composer's choice is the coordinator.
     let started = s.chat.chat.as_ref().is_some_and(|c| !c.sessions.is_empty());
     let Some(f) = s.chat.form.as_mut().filter(|f| f.ready()) else { return };
+    let goal = Some(f.goal.text.trim().to_owned()).filter(|g| !g.is_empty());
+    if f.brief {
+        let links = f.links.clone();
+        f.busy = true;
+        f.error = None;
+        if !spawn_here(s, move |c, there| Msg::Saved { result: c.save_project_brief(&there, goal.as_deref(), &links).map_err(err), project }) {
+            form_mut(s).busy = false;
+        }
+        return;
+    }
     let instructions = f.instructions.text.trim();
     let memory = f.memory.text.trim();
     let memory_edited = memory != f.memory_base;
@@ -675,7 +711,7 @@ pub fn save(s: &mut State) {
         thread: f.thread.as_ref().map(Pick::choice),
         instructions: (!instructions.is_empty()).then(|| instructions.to_owned()),
         max_threads: f.max_threads,
-        goal: Some(f.goal.text.trim().to_owned()).filter(|g| !g.is_empty()),
+        goal,
         links: f.links.clone(),
         memory: memory_edited.then(|| (!memory.is_empty()).then(|| memory.to_owned())),
         memory_base: memory_edited.then(|| (!f.memory_base.is_empty()).then(|| f.memory_base.clone())),
@@ -843,6 +879,9 @@ fn loaded(s: &mut State, chat: ProjectChat) {
         return;
     }
     let Some(feature) = feature else {
+        if s.chat.page.compose.is_none() && s.chat.new_chat {
+            open_brief(&mut s.chat);
+        }
         if s.chat.page.compose.is_none() || fresh {
             let free = sessions::free_start(s);
             let compose = s.chat.chat.as_ref().map(|chat| first_message(chat, free));
@@ -853,6 +892,7 @@ fn loaded(s: &mut State, chat: ProjectChat) {
     };
     let machine = s.chat.machine.clone();
     let Some(o) = s.chat.page.open.as_ref().filter(|o| o.feature == feature && o.machine == machine) else {
+        close_brief(s);
         return sessions::open_on(s, machine.as_deref(), &feature);
     };
     // The coordinator is woken by its threads, so a run can start with nobody here asking.
@@ -932,18 +972,21 @@ mod tests {
             "sessions": [{"id": "old", "featureId": "existing", "title": "Previous workstream"}],
         })));
         assert!(!s.chat.listing && s.chat.page.open.is_none());
+        assert!(form_mut(&mut s).brief);
         s.chat.page.compose.as_mut().unwrap().prompt.text = "Workstream draft".into();
         new_chat(&mut s);
         assert_eq!(s.chat.page.compose.as_ref().unwrap().prompt.text, "Workstream draft");
     }
 
     #[test]
-    fn threads_and_pulls_are_hidden_until_a_workstream_is_open() {
+    fn drafts_show_the_project_brief_instead_of_threads_and_pulls() {
         let mut s = State::new();
         s.screen = Screen::Project;
-        s.chat.chat = Some(chat(json!({"maxThreads": 3,
+        let project = || chat(json!({"maxThreads": 3, "goal": "Ship the project",
+            "links": [{"title": "Spec", "url": "https://example.com/spec"}],
             "sessions": [{"id": "old", "featureId": "existing", "title": "Previous workstream"}],
-        })));
+        }));
+        s.chat.chat = Some(project());
         let t = crate::theme::tokens("bento", true, &[]);
         let k = crate::theme::kit(&t);
         let has_side = |s: &State| view::side(s, &t, &k, &mut Vec::new()).is_some();
@@ -953,12 +996,42 @@ mod tests {
         assert!(has_side(&s));
         s.chat.pulls_open = true;
         new_chat(&mut s);
+        assert!(has_side(&s));
+        let brief = form_mut(&mut s);
+        assert!(brief.brief);
+        assert_eq!(brief.goal.text, "Ship the project");
+        assert_eq!(brief.links[0].url, "https://example.com/spec");
+        toggle_form(&mut s);
+        loaded(&mut s, project());
         assert!(!has_side(&s));
-        s.chat.form = s.chat.chat.as_ref().map(Form::new);
-        assert!(has_side(&s));
-        s.chat.form = None;
+        new_chat(&mut s);
+        assert!(form_mut(&mut s).brief);
+        toggle_settings(&mut s);
+        assert!(!form_mut(&mut s).brief && has_side(&s));
+        toggle_settings(&mut s);
+        new_chat(&mut s);
         open_chat_on(&mut s, None, "existing");
-        assert!(has_side(&s));
+        assert!(s.chat.form.is_none() && has_side(&s));
+        new_chat(&mut s);
+        started(&mut s, None, "created");
+        assert!(s.chat.form.is_none());
+    }
+
+    #[test]
+    fn an_empty_project_still_offers_its_brief_once() {
+        for explicit in [false, true] {
+            let mut s = State::new();
+            s.screen = Screen::Project;
+            let project = || chat(json!({"maxThreads": 3}));
+            if explicit {
+                new_chat(&mut s);
+            }
+            loaded(&mut s, project());
+            assert!(form_mut(&mut s).brief);
+            toggle_form(&mut s);
+            loaded(&mut s, project());
+            assert!(s.chat.form.is_none());
+        }
     }
 
     #[test]

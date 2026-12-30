@@ -641,6 +641,8 @@ export const featureMessages = pgTable(
       .default("queued"),
     /** The run that consumed this message; null while it waits. */
     runId: uuid("run_id").references(() => agentRuns.id, { onDelete: "set null" }),
+    /** Files attached to this message, waiting in the artifact store until a run has a workspace for them. */
+    inputFiles: jsonb("input_files").$type<{ name: string; mime: string; key: string }[]>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     sentAt: timestamp("sent_at", { withTimezone: true }),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),

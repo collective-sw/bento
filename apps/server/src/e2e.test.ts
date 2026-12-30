@@ -753,6 +753,128 @@ test("files sent with a session's first message reach its workspace and its prom
   assert.equal(await readFile(path.join(workspace, inputs[0]!, "1-notes_one.txt"), "utf8"), "attached bytes");
 });
 
+test("files attached to a follow-up message wait for a run when the session has no workspace", { timeout: 90_000 }, async () => {
+  const { project } = await setupProject("Session follow-up files");
+  const started = await app.request(`/api/projects/${project.id}/sessions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ cli: "fake", model: "fake-session-followup", prompt: "First turn" }),
+  });
+  assert.equal(started.status, 201, await started.clone().text());
+  const { featureId, run: first } = (await started.json()) as { featureId: string; run: { id: string } };
+  assert.equal(await waitForRun(first.id), "succeeded");
+  await ctx.db.update(sandboxes).set({ status: "destroyed" }).where(eq(sandboxes.featureId, featureId));
+
+  const res = await app.request(`/api/features/${featureId}/message`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      text: "What is in this image?",
+      attachments: [{ name: "shot.png", mime: "image/png", data: Buffer.from("fake png").toString("base64") }],
+    }),
+  });
+  assert.equal(res.status, 201, await res.clone().text());
+  const { run } = (await res.json()) as { run: { id: string } };
+  assert.equal(await waitForRun(run.id), "succeeded");
+
+  const [message] = await ctx.db
+    .select({ inputFiles: featureMessages.inputFiles, status: featureMessages.status })
+    .from(featureMessages)
+    .where(eq(featureMessages.featureId, featureId));
+  assert.equal(message?.status, "delivered");
+  assert.equal(message?.inputFiles, null, "the stashed files are no longer waiting");
+  const workspace = ctx.worktrees.workspacePath(featureId);
+  const inputs = (await readdir(workspace)).filter((name) => name.startsWith(".bento-input-"));
+  assert.equal(inputs.length, 1, "the files are in one folder of the new workspace");
+  assert.equal(await readFile(path.join(workspace, inputs[0]!, "1-shot.png"), "utf8"), "fake png");
+  const prompt = await readFile(path.join(workspace, "fake-prompt.txt"), "utf8");
+  assert.match(prompt, /Attached files in your workspace/);
+  assert.match(prompt, /1-shot\.png/);
+});
+
+test("files attached while a session's run has no workspace yet wait for the next run", { timeout: 90_000 }, async () => {
+  const { project, stages } = await setupProject("Session queued files");
+  const feature = await createFeature(project.id, "Queued with a file");
+  const profile = await fakeProfile("queued-files-fake");
+  await ctx.db.update(features).set({ currentStageId: stages[0]!.id }).where(eq(features.id, feature.id));
+  const [first] = await ctx.db.insert(agentRuns).values({
+    type: "pipeline",
+    featureId: feature.id,
+    stageId: stages[0]!.id,
+    agentProfileId: profile.id,
+    prompt: "work",
+    status: "queued",
+    executor: "server",
+  }).returning();
+
+  const res = await app.request(`/api/features/${feature.id}/message`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      text: "Read this",
+      attachments: [{ name: "notes.txt", mime: "text/plain", data: Buffer.from("queued bytes").toString("base64") }],
+    }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(await res.json(), { queued: true });
+
+  await ctx.db.update(agentRuns).set({ status: "succeeded", endedAt: new Date() }).where(eq(agentRuns.id, first!.id));
+  await deliverQueuedMessage(ctx, first!.id);
+  let follow: { id: string } | undefined;
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline && !follow) {
+    const { runs } = await json<{ runs: { id: string }[] }>(await app.request(`/api/features/${feature.id}`));
+    follow = runs.find((r) => r.id !== first!.id);
+    if (!follow) await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  assert.ok(follow, "the queued message starts its own run");
+  assert.equal(await waitForRun(follow.id), "succeeded");
+
+  const workspace = ctx.worktrees.workspacePath(feature.id);
+  const inputs = (await readdir(workspace)).filter((name) => name.startsWith(".bento-input-"));
+  assert.equal(inputs.length, 1);
+  assert.equal(await readFile(path.join(workspace, inputs[0]!, "1-notes.txt"), "utf8"), "queued bytes");
+  const prompt = await readFile(path.join(workspace, "fake-prompt.txt"), "utf8");
+  assert.match(prompt, /1-notes\.txt/);
+});
+
+test("files attached before a live session starts reach its parked message", { timeout: 90_000 }, async () => {
+  const { project, stages } = await setupProject("Live parked files");
+  const feature = await createFeature(project.id, "Live with a file");
+  const profile = await fakeProfile("live-parked-files-fake");
+  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  const [first] = await ctx.db.insert(agentRuns).values({
+    type: "pipeline",
+    featureId: feature.id,
+    stageId: stages[0]!.id,
+    agentProfileId: profile.id,
+    prompt: "LIVE hello",
+    status: "queued",
+    executor: "server",
+  }).returning();
+
+  const res = await app.request(`/api/features/${feature.id}/message`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      text: "Read this",
+      attachments: [{ name: "shot.png", mime: "image/png", data: Buffer.from("live png").toString("base64") }],
+    }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(await res.json(), { queued: true });
+
+  await enqueueRun(ctx, first!.id);
+  assert.equal(await waitForRun(first!.id), "succeeded");
+  const transcript = await (await app.request(`/api/runs/${first!.id}/transcript`)).text();
+  assert.match(transcript, /Attached files in your workspace/);
+  assert.match(transcript, /1-shot\.png/);
+  const workspace = ctx.worktrees.workspacePath(feature.id);
+  const inputs = (await readdir(workspace)).filter((name) => name.startsWith(".bento-input-"));
+  assert.equal(inputs.length, 1);
+  assert.equal(await readFile(path.join(workspace, inputs[0]!, "1-shot.png"), "utf8"), "live png");
+});
+
 test("GET /api/projects/:id/artifacts aggregates pipeline cards without leaking content", async () => {
   const { project, stages: projectStages } = await setupProject("Artifact aggregate");
   const older = await createFeature(project.id, "Older card");
