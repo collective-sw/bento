@@ -14,6 +14,7 @@ use crate::model::LaneKind;
 use crate::pages;
 use crate::screens::drawer::changes;
 use crate::screens::inspector::{block, user};
+use crate::screens::parts::live_label;
 use crate::screens::message::Days;
 use crate::state::{Screen, State};
 use crate::theme::{Tokens, label, mono, Touch};
@@ -259,6 +260,9 @@ fn list_row(r: &ProjectSession, held: bool, open: Option<&str>, archived: bool, 
         .center_y()
         .child(label(r.title.clone(), 13.0, 500.0, t.text).truncate().grow(1.0).shrink())
         .child(label(time, 11.5, 400.0, t.faint));
+    let active = !held && run.status.is_active();
+    let words = format!("{who} {}", if held { "waiting" } else { run_words(run.status) });
+    let state = if active { live_label(words, 11.5, 400.0, t) } else { label(words, 11.5, 400.0, t.dim).truncate().shrink() };
     let sub = row()
         .w_full()
         .gap(6.0)
@@ -268,7 +272,7 @@ fn list_row(r: &ProjectSession, held: bool, open: Option<&str>, archived: bool, 
             status if status.is_active() => orb(metal::CHROME, 1.0, 9.0),
             status => dot(dot_color(status, t)),
         })
-        .child(label(format!("{who} {}", if held { "waiting" } else { run_words(run.status) }), 11.5, 400.0, t.dim).truncate().shrink())
+        .child(state)
         .child(spacer())
         .child(tail.help("This conversation's agent runs. Judge runs are not counted, and runs that report no cost are missing from the total, so it is a floor, not a total."));
     let mut item = row()
@@ -487,6 +491,8 @@ fn transcript(s: &State, o: &Open, t: &Tokens, k: &Kit) -> El {
         let mut b = block(live, tr.blocks.len(), &o.feature, Home::Session, &mut days, s, t, k).key("block-live");
         if !tr.draft.is_empty() {
             b = b.child(crate::view::draft(&tr.draft, Home::Session, s, t, k));
+        } else if !o.held() {
+            b = b.child(crate::screens::drawer::conversation::working(&live.agent, &live.entries, t));
         }
         c = c.child(b);
     }

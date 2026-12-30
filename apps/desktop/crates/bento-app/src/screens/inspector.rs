@@ -13,7 +13,7 @@ use crate::screens::card;
 use crate::screens::drawer::{self, Tab};
 use crate::screens::message::{self, Days};
 use crate::screens::thread_report;
-use crate::screens::parts::{metal_of, pill, status_color, tool_summary};
+use crate::screens::parts::{live_label, metal_of, pill, status_color, tool_summary};
 use crate::state::{Block, State};
 use crate::theme::{Tokens, Touch, label, linked_label, mix, pane_head};
 
@@ -147,7 +147,7 @@ pub(crate) fn entry(e: &Entry, n: &str, home: Home, s: &State, t: &Tokens, k: &K
         Entry::System(text) => linked_label(text.clone(), 11.5, 400.0, t.faint, t).wrap_anywhere().selectable(true).selection_color(k.selection()).key(format!("system-{n}")),
         Entry::Tools(calls) => tool_summary(calls.len(), tools_line(calls), t, k).key(format!("tools-{n}")),
         Entry::Failed(text) => linked_label(text.clone(), 12.0, 450.0, t.failed, t).wrap_anywhere().selectable(true).selection_color(k.selection()).key(format!("failed-{n}")),
-        Entry::Step(words) => crate::screens::parts::live_label(words.clone(), 12.0, 400.0, t).key(format!("step-{n}")),
+        Entry::Step(words) => live_label(words.clone(), 12.0, 400.0, t).key(format!("step-{n}")),
         Entry::ThreadTodos(_) => rune::el(),
     }
 }
@@ -205,7 +205,11 @@ pub(crate) fn block_head(b: &Block, t: &Tokens) -> El {
         RunStatus::Cancelled => "cancelled",
         RunStatus::Unknown => "",
     };
-    row().gap(8.0).child(label(b.agent.clone(), 11.5, 600.0, t.dim)).child(label(word, 11.5, 400.0, t.faint))
+    let active = matches!(b.status, RunStatus::Queued | RunStatus::Starting | RunStatus::Running);
+    row()
+        .gap(8.0)
+        .child(label(b.agent.clone(), 11.5, 600.0, t.dim))
+        .child(if active { live_label(word, 11.5, 400.0, t) } else { label(word, 11.5, 400.0, t.faint) })
 }
 
 /// A block's column under its header. A run that carries on the one before it
@@ -233,7 +237,8 @@ pub(crate) fn block(b: &Block, i: usize, scope: &str, home: Home, days: &mut Day
             }
             continue;
         }
-        if matches!(e, Entry::ThreadTodos(_)) || (matches!(e, Entry::Step(_)) && !running) {
+        // The live block's working line says it instead.
+        if matches!(e, Entry::ThreadTodos(_) | Entry::Step(_)) {
             continue;
         }
         c = c.child(match e {

@@ -198,7 +198,7 @@ fn finished(s: &State, b: &Block, i: usize, page: Option<&RunPage>, thread: bool
 }
 
 /// The agent is in its run and has nothing on the way yet. A boot step names where it is.
-fn working(agent: &str, entries: &[Entry], t: &Tokens) -> El {
+pub(crate) fn working(agent: &str, entries: &[Entry], t: &Tokens) -> El {
     let name = if agent.is_empty() { "The agent" } else { agent };
     let words = match Entry::trailing_step(entries) {
         Some(step) => step.to_owned(),
