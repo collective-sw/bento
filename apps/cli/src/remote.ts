@@ -25,7 +25,7 @@ export function connectionLines(token: string, port: number, host = "127.0.0.1")
   const machine = os.hostname();
   const lines = [
     `Access token (shown once, keep it somewhere safe): ${token}`,
-    `Over SSH, add ${user}@${machine} in the Bento app's Settings, Machines, with Bento port ${port} and this token. Machines is a beta feature: turn on beta features in the app first.`,
+    `Over SSH, add ${user}@${machine} in the Bento app's Settings, Server, with port ${port} and this token. Adding a server is a beta feature: turn on beta features in the app first.`,
   ];
   // Bound to loopback, only SSH reaches it, so a direct address would mislead.
   if (!isLoopbackBind(host)) {

@@ -13,6 +13,7 @@ mod browser;
 mod browser_use;
 mod fixtures;
 mod handoff;
+mod heartbeat;
 mod icons;
 mod instance;
 mod keychain;

@@ -129,7 +129,7 @@ A VM or a second computer can run Bento for you: its own database, sandboxes and
 bento remote setup
 ```
 
-It makes an access token, turns beta features on for that server, keeps `bento serve --remote` running as a systemd user service on `127.0.0.1:4400`, and prints the token once. Without systemd it prints the command to keep running yourself. Add the machine in the Bento app's Settings, Machines, or use it from scripts by forwarding the port over SSH and saving the token:
+It makes an access token, turns beta features on for that server, keeps `bento serve --remote` running as a systemd user service on `127.0.0.1:4400`, and prints the token once. Without systemd it prints the command to keep running yourself. Add the machine in the Bento app's Settings, Server, or use it from scripts by forwarding the port over SSH and saving the token:
 
 ```sh
 ssh -N -L 4400:127.0.0.1:4400 you@vm &

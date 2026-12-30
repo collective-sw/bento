@@ -1,5 +1,7 @@
-//! The Server section of Settings: the local Bento server and whether this
-//! app is connected to it.
+//! The Server section of Settings: the Bento server on this computer, whether this
+//! app is connected to it, and the servers added from other computers.
+
+use std::time::Duration;
 
 use bento_client::Health;
 use rune::color::Color;
@@ -7,15 +9,19 @@ use rune::{El, Tx, col, row};
 use rune_kit::Kit;
 
 use super::local;
-use super::{Load, heading, line, note, panel, title_row};
+use super::{Load, Section, heading, line, note, panel, title_row};
 use crate::data;
+use crate::heartbeat::Beat;
 use crate::icons;
-use crate::state::State;
+use crate::machines::CHECK_EVERY;
+use crate::state::{Screen, State};
 use crate::theme::{Tokens, label, mono};
 
 #[derive(Default)]
 pub struct Server {
     pub health: Load<Health>,
+    checking: bool,
+    pub next_check: f64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -26,6 +32,7 @@ pub enum Standing {
 }
 
 pub fn apply(s: &mut State, result: Result<Health, String>) {
+    s.settings.server.checking = false;
     s.settings.server.health = result.into();
 }
 
@@ -35,10 +42,29 @@ pub fn enter(s: &mut State) {
 
 pub fn load(s: &mut State) {
     s.settings.server.health = Load::Loading;
-    let started = s.conn.spawn(|c| super::Msg::ServerHealth(c.health().map_err(data::err)));
-    if !started {
+    check(s);
+}
+
+fn check(s: &mut State) {
+    s.settings.server.checking = s.conn.spawn(|c| super::Msg::ServerHealth(c.health().map_err(data::err)));
+    if !s.settings.server.checking {
         s.settings.server.health = Load::Failed("Not connected to a Bento server.".into());
     }
+}
+
+/// While the page shows, the heartbeat follows a health check, as an added server's does.
+pub fn poll(s: &mut State, now: f64, tx: &mut Tx) {
+    if s.screen != Screen::Settings || s.settings.section != Section::Server || s.conn.base_url().is_none() {
+        return;
+    }
+    let p = &mut s.settings.server;
+    if now >= p.next_check {
+        p.next_check = now + CHECK_EVERY;
+        if !p.checking {
+            check(s);
+        }
+    }
+    tx.wake_after(Duration::from_secs_f64((s.settings.server.next_check - now).max(0.5)));
 }
 
 /// Connected means the app has a server address and the server answered its health check.
@@ -81,10 +107,17 @@ pub fn view(s: &State, t: &Tokens, k: &Kit) -> El {
         Standing::Connected => ("Connected", t.succeeded),
         Standing::NotConnected => ("Not connected", t.failed),
     };
+    let beat = match standing {
+        Standing::Checking => Beat::Searching,
+        Standing::Connected => Beat::Beating,
+        Standing::NotConnected => Beat::Flat,
+    };
     let badge = row()
         .key("server-standing")
         .gap(7.0)
         .center_y()
+        .child(crate::heartbeat::trace(beat, standing_color, standing_text, t.still).key("server-heartbeat"))
+        .child(rune::el().w(4.0))
         .child(rune::el().size(7.0, 7.0).radius(4.0).fill(standing_color))
         .child(label(standing_text, 12.0, 500.0, t.dim));
     let summary = match (elsewhere, standing) {
@@ -109,10 +142,11 @@ pub fn view(s: &State, t: &Tokens, k: &Kit) -> El {
         .key("server-refresh");
     let head = row()
         .w_full()
-        .items_start()
+        .center_y()
         .gap(12.0)
-        .child(heading("Server", "The Bento server this app uses.", t).shrink().grow(1.0))
-        .child(refresh);
+        .child(heading("Server", "Where Bento and your agents run.", t).shrink().grow(1.0))
+        .child(refresh)
+        .children(super::machines::add_key(s, t));
     let mut panel = panel("server-local", t)
         .child(title_row(title, Some(badge), t))
         .child(note(summary, t).key("server-summary"))
@@ -139,7 +173,11 @@ pub fn view(s: &State, t: &Tokens, k: &Kit) -> El {
         }
         _ => {}
     }
-    col().w_full().gap(14.0).child(head).child(panel)
+    let mut out = col().w_full().gap(14.0).child(head).child(panel);
+    if s.settings.beta {
+        out = out.child(super::machines::servers(s, t, k));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -158,5 +196,32 @@ mod tests {
         assert_eq!(standing(&s), Standing::Connected);
         s.settings.server.health = Load::Failed("gone".into());
         assert_eq!(standing(&s), Standing::NotConnected);
+    }
+
+    #[test]
+    fn adding_a_server_starts_from_the_page_and_only_with_beta_on() {
+        let runtime = |beta: bool| {
+            let mut s = State::new();
+            crate::pages::settings::fixtures::servers_none(&mut s);
+            s.settings.beta = beta;
+            let see = |s: &State, _: &mut rune::Cx<State>| {
+                let t = crate::theme::tokens("bento", true, &[]);
+                view(s, &t, &crate::theme::kit(&t))
+            };
+            let mut rt = rune::Runtime::new(s, see, (640.0, 900.0), rune::Env::new(true, 1.0));
+            rt.frame(0.0);
+            rt.frame(0.016);
+            rt
+        };
+        assert!(runtime(false).find("machines-add-open").is_none());
+        let mut rt = runtime(true);
+        assert!(rt.find("machines-add").is_none());
+        let (x, y) = rt.find("machines-add-open").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.1);
+        rt.frame(0.2);
+        assert!(rt.state.machines.form.is_some());
+        assert!(rt.find("machines-add").is_some() && rt.find("machines-add-open").is_none());
     }
 }
