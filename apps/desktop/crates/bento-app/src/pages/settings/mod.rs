@@ -48,13 +48,12 @@ pub enum Section {
     Browser,
     Server,
     Local,
-    Machines,
     Appearance,
     Shortcuts,
     Account,
 }
 
-const SECTIONS: [(Section, &str, &str); 15] = [
+const SECTIONS: [(Section, &str, &str); 14] = [
     (Section::Agents, "agents", "Agents"),
     (Section::Skills, "skills", "Skills"),
     (Section::Projects, "projects", "Projects"),
@@ -66,7 +65,6 @@ const SECTIONS: [(Section, &str, &str); 15] = [
     (Section::Browser, "browser", "Browser"),
     (Section::Server, "server", "Server"),
     (Section::Local, "local", "Local Bento"),
-    (Section::Machines, "machines", "Machines"),
     (Section::Appearance, "appearance", "Appearance"),
     (Section::Shortcuts, "shortcuts", "Keyboard shortcuts"),
     (Section::Account, "account", "Account"),
@@ -423,6 +421,7 @@ pub fn leave(s: &mut State) {
 
 /// The page is already showing when a restart brings a new server, so it loads again here.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    server::poll(s, now, tx);
     if mcp::poll(s, tx) || browser::poll(s, now, tx) {
         return true;
     }
@@ -611,7 +610,6 @@ pub fn view(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, layer: &mut Vec
         Section::Browser => browser::view(s, t, k),
         Section::Server => server::view(s, t, k),
         Section::Local => local::view(s, t, k, layer),
-        Section::Machines => machines::view(s, t, k, layer),
         Section::Appearance => appearance(s, t, k),
         Section::Shortcuts => keyboard::view(t),
         Section::Account => crate::screens::onboarding::account(s, t, k),
@@ -639,7 +637,6 @@ fn nav_icon(section: Section) -> &'static rune::Icon {
         Section::Browser => &icons::GLOBE,
         Section::Server => &icons::SERVER,
         Section::Local => &icons::LAPTOP,
-        Section::Machines => &icons::MONITORS,
         Section::Appearance => &icons::PALETTE,
         Section::Shortcuts => &icons::KEYBOARD,
         Section::Account => &icons::PERSON,
@@ -666,10 +663,6 @@ fn nav_row(key: String, name: &str, glyph: &'static rune::Icon, on: bool, t: &To
 fn nav(s: &State, t: &Tokens) -> El {
     let mut n = col().key("settings-nav").w(196.0).h_full().padding(12.0).gap(2.0);
     for (section, id, name) in SECTIONS {
-        // Machines is a beta section.
-        if section == Section::Machines && !s.settings.beta {
-            continue;
-        }
         n = n.child(nav_row(format!("settings-nav-{id}"), name, nav_icon(section), s.settings.section == section, t).on_press(move |s: &mut State| {
             s.settings.section = section;
             s.settings.open_select = None;
@@ -971,10 +964,10 @@ const SCENES: &[Scene] = &[
     ("settings/server-not-connected", fixtures::server_not_connected),
     ("settings/local", fixtures::local),
     ("settings/local-changed", fixtures::local_changed),
-    ("settings/machines", fixtures::machines),
-    ("settings/machines-empty", fixtures::machines_empty),
-    ("settings/machines-add", fixtures::machines_add),
-    ("settings/machines-add-direct", fixtures::machines_add_direct),
+    ("settings/servers", fixtures::servers),
+    ("settings/servers-none", fixtures::servers_none),
+    ("settings/server-add", fixtures::server_add),
+    ("settings/server-add-direct", fixtures::server_add_direct),
     ("settings/appearance", fixtures::appearance),
     ("settings/appearance-light", fixtures::appearance_light),
     ("settings/appearance-glass", fixtures::appearance_glass),

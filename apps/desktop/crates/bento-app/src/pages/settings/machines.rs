@@ -1,9 +1,10 @@
-//! Settings, Machines: the other computers this app reaches, and adding one.
+//! The servers added from other computers, on the Server page, and adding one.
 
 use rune::{El, TextEdit, Tx, col, el, row, spacer};
 use rune_kit::{Field, IconButton, IconButtonVariant, Kit, SegmentedControl, TextInput};
 
-use super::{Confirm, Pending, heading, note, panel, title_row};
+use super::{Confirm, Pending, note, panel, title_row};
+use crate::heartbeat::Beat;
 use crate::icons;
 use crate::machines::{AddForm, DEFAULT_PORT, Machine, Status, Via};
 use crate::metal;
@@ -28,6 +29,14 @@ fn status_color(status: &Status, t: &Tokens) -> rune::color::Color {
     }
 }
 
+fn beat(status: &Status) -> Beat {
+    match status {
+        Status::Connected => Beat::Beating,
+        Status::Connecting => Beat::Searching,
+        _ => Beat::Flat,
+    }
+}
+
 fn dot(c: rune::color::Color) -> El {
     el().size(7.0, 7.0).radius(3.5).fill(c)
 }
@@ -44,59 +53,27 @@ fn fact(name: &str, value: El, t: &Tokens) -> El {
     row().w_full().gap(12.0).items_start().child(label(name.to_owned(), 12.0, 400.0, t.faint).w(84.0)).child(value.grow(1.0).shrink())
 }
 
-pub fn view(s: &State, t: &Tokens, k: &Kit, _layer: &mut Vec<El>) -> El {
+fn open(s: &mut State, _: &mut Tx) {
+    s.machines.form = Some(AddForm::new());
+}
+
+pub fn add_key(s: &State, t: &Tokens) -> Option<El> {
+    (s.settings.beta && s.machines.form.is_none()).then(|| icons::key(&icons::PLUS, "Add a server", metal::KEY, t, Some(open)).key("machines-add-open"))
+}
+
+/// The servers added here, and adding one, for the Server page.
+pub fn servers(s: &State, t: &Tokens, k: &Kit) -> El {
     let m = &s.machines;
-    let mut out = col().w_full().gap(14.0).child(heading(
-        "Machines",
-        "Run agents on another computer, such as a desktop at home or a cloud VM, and work with its sessions here beside this Mac's.",
-        t,
-    ));
-    out = out.child(this_mac(s, t));
+    let mut out = col().w_full().gap(14.0);
+    if let Some(f) = &m.form {
+        out = out.child(add_form(f, t, k));
+    } else if m.list.is_empty() {
+        out = out.child(note("Add a server to run agents on your own VM or another computer. They keep going when this Mac sleeps.", t));
+    }
     for machine in &m.list {
         out = out.child(machine_panel(s, machine, t, k));
     }
-    match &m.form {
-        Some(f) => out.child(add_form(f, t, k)),
-        None => {
-            let open = |s: &mut State, _: &mut Tx| {
-                s.machines.form = Some(AddForm::new());
-            };
-            let mut p = panel("machines-add", t).child(title_row("Add a machine", Some(icons::key(&icons::PLUS, "Add a machine", metal::KEY, t, Some(open)).key("machines-add-open")), t));
-            if m.list.is_empty() {
-                p = p.child(note("Any Mac or Linux computer you can reach over SSH works. The steps to set it up are here.", t));
-            }
-            out.child(p)
-        }
-    }
-}
-
-fn this_mac(s: &State, t: &Tokens) -> El {
-    let ready = s.phase == crate::state::Phase::Ready;
-    let status = if ready { Status::Connected } else { Status::Connecting };
-    let address = s.conn.base_url().map_or_else(|| "Local Bento".to_owned(), str::to_owned);
-    let head = row()
-        .w_full()
-        .gap(12.0)
-        .center_y()
-        .child(tile(&icons::LAPTOP, t))
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(3.0)
-                .child(label("This Mac", 13.5, 600.0, t.text))
-                .child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(dot(status_color(&status, t)))
-                        .child(label(if ready { "Running" } else { "Starting" }, 12.0, 450.0, t.dim))
-                        .child(label("·", 12.0, 400.0, t.faint))
-                        .child(mono(address, 11.5, t.faint).truncate().shrink()),
-                ),
-        );
-    panel("machine-this-mac", t).child(head)
+    out
 }
 
 fn machine_panel(s: &State, machine: &Machine, t: &Tokens, k: &Kit) -> El {
@@ -109,11 +86,11 @@ fn machine_panel(s: &State, machine: &Machine, t: &Tokens, k: &Kit) -> El {
         .build(k)
         .key(format!("machine-retry-{}", machine.id));
     let (id, name) = (machine.id.clone(), machine.name.clone());
-    let remove = icons::button(&icons::REMOVE, "Remove machine")
+    let remove = icons::button(&icons::REMOVE, "Remove server")
         .on_press(move |s: &mut State| {
             s.settings.confirm = Some(Confirm {
                 title: format!("Remove {name}?"),
-                description: "This Mac forgets the machine and its access token. Bento keeps running there, with its sessions, until you stop it.".into(),
+                description: "This Mac forgets the server and its access token. Bento keeps running there, with its sessions, until you stop it.".into(),
                 label: "Remove",
                 danger: true,
                 action: Pending::RemoveMachine(id.clone()),
@@ -134,6 +111,7 @@ fn machine_panel(s: &State, machine: &Machine, t: &Tokens, k: &Kit) -> El {
         .center_y()
         .child(tile(&icons::SERVER, t))
         .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0).child(label(machine.name.clone(), 13.5, 600.0, t.text).truncate()).child(line))
+        .child(crate::heartbeat::trace(beat(status), status_color(status, t), &status.sentence(), t.still).key(format!("machine-heartbeat-{}", machine.id)))
         .child(retry)
         .child(remove);
     let mut p = panel(&format!("machine-{}", machine.id), t).child(head);
@@ -230,30 +208,33 @@ fn command(text: &str, key: &str, t: &Tokens, k: &Kit) -> El {
         .w_full()
         .pl(12.0)
         .pr(4.0)
-        .py(4.0)
+        .py(3.0)
         .gap(8.0)
-        .radius(8.0)
         .center_y()
-        .fill(t.raised)
-        .border(1.0, t.line)
+        .child(mono("$", 12.5, t.faint))
         .child(mono(text.to_owned(), 12.5, t.text).selectable(true).grow(1.0).shrink())
         .child(copy)
 }
 
-fn step(n: u32, text: &str, t: &Tokens) -> El {
-    row()
+fn commands(start: (&str, &str), t: &Tokens, k: &Kit) -> El {
+    col()
         .w_full()
-        .gap(10.0)
-        .items_start()
-        .child(col().size(20.0, 20.0).radius(10.0).border(1.0, t.line).center().child(label(n.to_string(), 11.0, 600.0, t.dim)))
-        .child(label(text.to_owned(), 12.5, 450.0, t.text).wrap().grow(1.0).shrink().pt(2.0))
+        .radius(8.0)
+        .fill(t.raised)
+        .border(1.0, t.line)
+        .child(command(INSTALL, "install", t, k))
+        .child(super::line(t))
+        .child(command(start.0, start.1, t, k))
 }
 
-/// What a machine needs before Bento can start there.
-fn prepare(p: El, t: &Tokens, k: &Kit) -> El {
-    p.child(step(1, "On the machine, install Bento. It needs Node.js 22.19 or newer.", t))
-        .child(command(INSTALL, "install", t, k))
-        .child(step(2, "Sign in there to the agents you want to use, such as claude or codex, and give git access to your repositories.", t))
+/// A numbered step: its title, then what it holds, set in under it.
+fn stage(n: u32, title: &str, body: El, t: &Tokens) -> El {
+    row()
+        .w_full()
+        .gap(12.0)
+        .items_start()
+        .child(col().size(20.0, 20.0).radius(10.0).border(1.0, t.line).center().child(label(n.to_string(), 11.0, 600.0, t.dim)))
+        .child(col().grow(1.0).shrink().min_w(0.0).gap(10.0).child(label(title.to_owned(), 13.0, 550.0, t.text).wrap().pt(1.0)).child(body))
 }
 
 fn add_form(f: &AddForm, t: &Tokens, k: &Kit) -> El {
@@ -272,40 +253,52 @@ fn add_form(f: &AddForm, t: &Tokens, k: &Kit) -> El {
         .build(k)
         .key("machines-guide");
     let close = icons::button(&icons::CLOSE, "Cancel").on_press(|s: &mut State| s.machines.form = None).build(k).key("machines-add-cancel");
-    let mut p = panel("machines-add", t).child(title_row("Add a machine", Some(row().gap(8.0).center_y().child(via).child(guide).child(close)), t));
+    let mut p = panel("machines-add", t).child(title_row("Add a server", Some(row().gap(8.0).center_y().child(via).child(guide).child(close)), t));
     let name = input(&f.name, "Name", "Optional. Defaults to the host name", |f| &mut f.name, "machines-name", k);
+    let needs = "Needs Node.js 22.19 or newer. Sign in to git and to your agents there too, such as claude or codex.";
     match f.via {
         Via::Ssh => {
             let target = input(&f.target, "SSH address", "you@devbox", |f| &mut f.target, "machines-target", k);
-            let port = input(&f.port, "Bento port", &DEFAULT_PORT.to_string(), |f| &mut f.port, "machines-port", k);
+            let port = input(&f.port, "Port", &DEFAULT_PORT.to_string(), |f| &mut f.port, "machines-port", k);
             let token = secret(&f.token, "Access token", "bnt_…", f.revealed, |f| &mut f.token, "machines-token", k);
-            p = p.child(note("This Mac opens an SSH tunnel to the machine with your own SSH keys, so ssh you@devbox must work in Terminal without a password.", t));
-            p = prepare(p, t, k)
-                .child(step(3, "Run this once. It prints an access token and starts Bento as a service. Without systemd, such as on a Mac, it prints the command to keep running instead.", t))
-                .child(command(SETUP, "setup", t, k))
-                .child(step(4, "Fill in how this Mac reaches it, and paste the token.", t))
-                .child(
-                    row()
+            p = p
+                .child(stage(1, "Run on the server", col().w_full().gap(8.0).child(commands((SETUP, "setup"), t, k)).child(note(needs, t)), t))
+                .child(el().h(2.0))
+                .child(stage(
+                    2,
+                    "Connect with the token it prints",
+                    col()
                         .w_full()
-                        .gap(10.0)
-                        .items_end()
-                        .child(Field::new().label("SSH address").control(target).build(k).grow(1.0).shrink())
-                        .child(Field::new().label("Bento port").control(port).build(k).w(110.0)),
-                )
-                .child(Field::new().label("Access token").control(token).build(k))
-                .child(Field::new().label("Name").control(name).build(k));
+                        .gap(12.0)
+                        .child(
+                            row()
+                                .w_full()
+                                .gap(10.0)
+                                .items_end()
+                                .child(Field::new().label("SSH address").control(target).build(k).grow(1.0).shrink())
+                                .child(Field::new().label("Port").control(port).build(k).w(90.0)),
+                        )
+                        .child(Field::new().label("Access token").control(token).build(k))
+                        .child(Field::new().label("Name").control(name).build(k)),
+                    t,
+                ));
         }
         Via::Direct => {
             let connection = secret(&f.connection, "Connection string", "bento://192.168.1.20:4400#bnt_…", f.revealed, |f| &mut f.connection, "machines-connection", k);
-            p = p.child(note(
-                "For a machine on your own network or a private VPN such as Tailscale. The connection is not encrypted, so a public address is refused: use SSH for those.",
-                t,
-            ));
-            p = prepare(p, t, k)
-                .child(step(3, "Run this and keep it running. It prints a bento:// line to paste here.", t))
-                .child(command(SERVE, "serve", t, k))
-                .child(Field::new().label("Connection string").control(connection).build(k))
-                .child(Field::new().label("Name").control(name).build(k));
+            p = p
+                .child(stage(1, "Run on the server, and keep it running", col().w_full().gap(8.0).child(commands((SERVE, "serve"), t, k)).child(note(needs, t)), t))
+                .child(el().h(2.0))
+                .child(stage(
+                    2,
+                    "Paste the bento:// line it prints",
+                    col()
+                        .w_full()
+                        .gap(12.0)
+                        .child(Field::new().label("Connection string").control(connection).build(k))
+                        .child(note("Not encrypted, so use it only on your own network or a VPN such as Tailscale.", t))
+                        .child(Field::new().label("Name").control(name).build(k)),
+                    t,
+                ));
         }
     }
     if let Some(e) = &f.error {
@@ -316,5 +309,5 @@ fn add_form(f: &AddForm, t: &Tokens, k: &Kit) -> El {
         Via::Direct => !f.connection.text.trim().is_empty(),
     };
     let add = |s: &mut State, _: &mut Tx| crate::machines::add(s);
-    p.child(row().w_full().gap(8.0).center_y().child(spacer()).child(icons::key(&icons::PLUS, "Add machine", metal::KEY, t, ready.then_some(add)).key("machines-add-key")))
+    p.child(row().w_full().gap(8.0).center_y().child(spacer()).child(icons::key(&icons::PLUS, "Add server", metal::KEY, t, ready.then_some(add)).key("machines-add-key")))
 }
