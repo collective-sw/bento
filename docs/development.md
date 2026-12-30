@@ -15,7 +15,7 @@ pnpm dev
 
 The API listens on port 4400 and Postgres on 5439. Re-run `pnpm install` when dependencies change, and `pnpm db:migrate` after new migrations.
 
-`pnpm dev:cli serve` builds the packages and runs the CLI from the checkout. `pnpm watch` rebuilds packages as they change.
+`pnpm build:cli` builds the CLI and the packages it uses. Run it with `node apps/cli/dist/cli.js serve`. `pnpm watch` rebuilds packages as they change.
 
 ## Run the desktop app
 
