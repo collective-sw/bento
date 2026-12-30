@@ -594,7 +594,7 @@ pub fn publish(s: &mut State) {
     o.notes.clear();
     let feature = o.feature.clone();
     if spawn(s, move |c| Msg::Published { result: c.publish_feature(&feature).map_err(err), feature }) {
-        s.toast("Creating the pull request. It will show up here shortly.");
+        s.toast("Creating the pull request.");
     } else if let Some(o) = page!(s).open.as_mut() {
         o.publishing = false;
     }
@@ -1003,6 +1003,13 @@ pub fn apply(s: &mut State, m: Msg) {
                     return;
                 }
             };
+            if !p.uncommitted.is_empty() && open.is_some_and(|o| !o.busy) {
+                page!(s).open.as_mut().expect("a session is open").publishing = false;
+                if answer(s, crate::screens::card::pulls::COMMIT_AND_OPEN.into()) {
+                    s.toast(crate::screens::card::pulls::ASKED_TO_COMMIT);
+                    return;
+                }
+            }
             if let Some(note) = crate::screens::card::pulls::publish_toast(&p) {
                 s.toast(note);
             }

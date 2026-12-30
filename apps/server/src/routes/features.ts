@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { recordedRunEvent } from "../events.js";
 import { zValidator } from "@hono/zod-validator";
 import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
@@ -5,7 +6,7 @@ import { NOT_COORDINATOR, coordinatorFollowUp, isCoordinatorCard, personWroteToC
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { attachToMessage, messageAttachments } from "../message-attachments.js";
+import { attachToMessage, messageAttachments, stashMessageInputs, type RunInputFile } from "../message-attachments.js";
 import { z } from "zod";
 import { continuedRunIds, parentDeleteRefusal, withoutBootSteps, type AgentEvent } from "@bento/core";
 import {
@@ -674,20 +675,28 @@ export function featureRoutes(ctx: AppContext) {
         return c.json({ error: NO_REPOSITORIES }, 409);
       }
 
+      const messageId = randomUUID();
+      let inputFiles: RunInputFile[] | undefined;
       if (body.attachments?.length) {
         const [sandbox] = await db(c, ctx).select().from(sandboxes)
           .where(and(eq(sandboxes.featureId, feature.id), ne(sandboxes.status, "destroyed")))
           .orderBy(desc(sandboxes.createdAt)).limit(1);
-        const attached = await attachToMessage(ctx, sandbox, body.attachments, text);
-        if ("error" in attached) return c.json({ error: attached.error }, attached.status);
-        text = attached.text;
+        if (sandbox) {
+          const attached = await attachToMessage(ctx, sandbox, body.attachments, text);
+          if ("error" in attached) return c.json({ error: attached.error }, attached.status);
+          text = attached.text;
+        } else {
+          if (!ctx.artifacts) return c.json({ error: "This server has no file storage, so it cannot take files with a message." }, 409);
+          inputFiles = await stashMessageInputs(ctx, messageId, body.attachments);
+        }
       }
+      const stashed = inputFiles !== undefined;
 
       /**
        * Durable first: whatever delivery does, the lifecycle and boot sweep
        * find the row.
        */
-      const messageId = await enqueueMessage(db(c, ctx), feature.id, text, actor(c));
+      await enqueueMessage(db(c, ctx), feature.id, text, actor(c), { id: messageId, ...(inputFiles ? { inputFiles } : {}) });
       // Reports held past the unattended ceiling go out now that a person is here.
       if (isCoordinatorCard(feature)) {
         const coordinatorId = await personWroteToCoordinator(ctx, db(c, ctx), feature.id);
@@ -695,35 +704,39 @@ export function featureRoutes(ctx: AppContext) {
       }
 
       if (latest.status === "queued" || latest.status === "starting" || latest.status === "running") {
-        // A live session hears it now, steering (pi) or queued behind the
-        // turn (Claude Code). With none, it stays parked until the run ends.
-        const liveSession = ctx.liveInputs.get(latest.id);
-        if (liveSession && (await liveSession.deliver(text))) {
-          await db(c, ctx)
-            .update(featureMessages)
-            .set({ status: "sent", runId: latest.id, sentAt: new Date() })
-            .where(eq(featureMessages.id, messageId));
-          return c.json({ queued: false as const, live: true as const, delivery: liveSession.delivery });
-        }
-        /*
-         * The run may be live on another server: the row is committed, that
-         * server is told to claim it (run-ownership.ts), and the row is
-         * watched for about a second. Sent means live; otherwise it stays
-         * parked and the answer is queued.
-         */
-        respondAfterCommit(c, async () => {
-          const sent = await nudgeAndAwaitSent(ctx, latest.id, async () => {
-            const [row] = await ctx.db
-              .select({ status: featureMessages.status })
-              .from(featureMessages)
-              .where(eq(featureMessages.id, messageId))
-              .limit(1);
-            return row?.status === "sent";
+        // Stashed files wait for the run that will carry them, never for a
+        // live session that has no way to point at them yet.
+        if (!stashed) {
+          // A live session hears it now, steering (pi) or queued behind the
+          // turn (Claude Code). With none, it stays parked until the run ends.
+          const liveSession = ctx.liveInputs.get(latest.id);
+          if (liveSession && (await liveSession.deliver(text))) {
+            await db(c, ctx)
+              .update(featureMessages)
+              .set({ status: "sent", runId: latest.id, sentAt: new Date() })
+              .where(eq(featureMessages.id, messageId));
+            return c.json({ queued: false as const, live: true as const, delivery: liveSession.delivery });
+          }
+          /*
+           * The run may be live on another server: the row is committed, that
+           * server is told to claim it (run-ownership.ts), and the row is
+           * watched for about a second. Sent means live; otherwise it stays
+           * parked and the answer is queued.
+           */
+          respondAfterCommit(c, async () => {
+            const sent = await nudgeAndAwaitSent(ctx, latest.id, async () => {
+              const [row] = await ctx.db
+                .select({ status: featureMessages.status })
+                .from(featureMessages)
+                .where(eq(featureMessages.id, messageId))
+                .limit(1);
+              return row?.status === "sent";
+            });
+            if (!sent) return null;
+            const delivery = (await liveDeliveryOf(ctx, latest.id)) ?? "queue";
+            return c.json({ queued: false as const, live: true as const, delivery });
           });
-          if (!sent) return null;
-          const delivery = (await liveDeliveryOf(ctx, latest.id)) ?? "queue";
-          return c.json({ queued: false as const, live: true as const, delivery });
-        });
+        }
         return c.json({ queued: true as const });
       }
       // A follow-up continues the card's own work, never a judge's.
@@ -744,12 +757,14 @@ export function featureRoutes(ctx: AppContext) {
         // carries the message.
         return c.json({ queued: true as const });
       }
+      const claimedFiles = claimed.flatMap((m) => m.inputFiles ?? []);
       const run = await startRunIfIdle(db(c, ctx), {
         type: "pipeline" as const,
         featureId: feature.id,
         stageId: resumeFrom.stageId,
         agentProfileId: resumeFrom.agentProfileId,
         prompt: claimed.map((m) => m.text).join("\n"),
+        ...(claimedFiles.length > 0 ? { inputFiles: claimedFiles } : {}),
         cliSessionId: resumeFrom.cliSessionId,
         executor: resumeFrom.executor,
         // The person sending the message owns the hours the resumed run

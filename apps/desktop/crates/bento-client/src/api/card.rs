@@ -116,6 +116,9 @@ pub struct Published {
     /// The branch was behind; this run rebases it and publishes when it ends.
     #[serde(default)]
     pub rebase_run: Option<AgentRun>,
+    /// The repositories with edits nobody committed, when there was nothing to publish.
+    #[serde(default)]
+    pub uncommitted: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
