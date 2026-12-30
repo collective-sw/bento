@@ -13,7 +13,7 @@ use bento_client::{
 };
 use rune::Waker;
 
-use crate::model::{self, Entry};
+use crate::model::{self, Entry, LaneKind};
 use crate::pages::{self, analytics, artifacts, sessions, settings, swarms};
 use crate::sidecar::{self, Sidecar};
 use crate::state::{Block, Phase, ProjectRow, Screen, State, Transcript, WinId};
@@ -373,6 +373,7 @@ pub fn restart(s: &mut State, message: &str) {
         s.project = None;
         s.loaded = false;
         s.lanes.clear();
+        s.board_drop_lane = None;
         s.selected = None;
         s.transcript = Transcript::default();
     });
@@ -424,6 +425,7 @@ pub fn select_project(s: &mut State, id: &str) {
     }
     s.project = Some(id.to_owned());
     s.lanes.clear();
+    s.board_drop_lane = None;
     s.selected = None;
     s.transcript = Transcript::default();
     s.conn.here().run_stream = None;
@@ -495,6 +497,7 @@ fn follow_run(s: &mut State, run_id: &str, agent: String, continues: bool) {
 
 #[derive(Clone, Debug)]
 pub enum Action {
+    MoveToLane { lane: LaneKind, reopen: bool },
     Reopen,
     Stop { run: String },
 }
@@ -506,11 +509,35 @@ pub fn act(s: &mut State, feature: &str, action: Action) {
     s.conn.bus.spawn(move || {
         let f = &feature;
         let result = match action {
+            Action::MoveToLane { lane: LaneKind::Completed, .. } => c.finish_feature(f).map(drop),
+            Action::MoveToLane { lane, reopen } => (|| {
+                let stage = match &lane {
+                    LaneKind::Stage(id) => Some(id.as_str()),
+                    _ => None,
+                };
+                // File it before reopening so it appears directly in the chosen lane.
+                c.set_lane(f, stage)?;
+                if reopen {
+                    c.reopen_feature(f)?;
+                }
+                Ok(())
+            })(),
             Action::Reopen => c.reopen_feature(f).map(drop),
             Action::Stop { run } => c.cancel_run(&run).map(drop),
         };
         Msg::Acted { feature, result: result.map_err(err) }
     });
+}
+
+pub fn move_to_lane(s: &mut State, feature: &str, dest: &LaneKind) {
+    if s.busy || !s.lanes.iter().any(|lane| &lane.kind == dest) {
+        return;
+    }
+    let Some(source) = s.lane_of(feature) else { return };
+    if &source.kind != dest {
+        let reopen = source.kind == LaneKind::Completed;
+        act(s, feature, Action::MoveToLane { lane: dest.clone(), reopen });
+    }
 }
 
 /// The composer keeps the text until the server has it, so a refusal loses nothing.

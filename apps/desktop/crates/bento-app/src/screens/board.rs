@@ -1,10 +1,10 @@
 //! The board: one lane per stage between Backlog and Completed.
 
-use rune::{El, col, row, spacer};
+use rune::{Cursor, El, PayloadHoverPhase, col, row, spacer};
 
 use crate::data;
 use crate::metal::{self, ring};
-use crate::model::{Card, Lane, Status};
+use crate::model::{Card, Lane, LaneKind, Status};
 use crate::screens::parts::{key, pill, status_color};
 use crate::state::State;
 use crate::theme::{Tokens, label, mono, Touch};
@@ -14,6 +14,12 @@ const LANE_GAP: f32 = 12.0;
 const BOARD_PAD: f32 = 16.0;
 /// How far the right edge fades when lanes run past it, the sign that the board scrolls.
 const EDGE_FADE: f32 = 64.0;
+
+struct CardDrag {
+    project: String,
+    id: String,
+    source: LaneKind,
+}
 
 pub fn board(s: &State, t: &Tokens) -> El {
     if !s.loaded {
@@ -28,12 +34,13 @@ pub fn board(s: &State, t: &Tokens) -> El {
     let lanes = s
         .lanes
         .iter()
-        .fold(row().key("board").w_full().h_full().padding(BOARD_PAD).pr(pad_right).gap(LANE_GAP).items_start(), |b, l| b.child(lane(l, s, t)))
+        .fold(row().key("board").w_full().h_full().padding(BOARD_PAD).pr(pad_right).gap(LANE_GAP).items_stretch(), |b, l| b.child(lane(l, s, t)))
         .scroll_xy()
         .on_layout_tx(|s: &mut State, r: [f32; 4], tx: &mut rune::Tx| {
             s.enter_window(tx);
-            if (s.board_w - r[2]).abs() >= 1.0 {
+            if (s.board_w - r[2]).abs() >= 1.0 || (s.board_h - r[3]).abs() >= 1.0 {
                 s.board_w = r[2];
+                s.board_h = r[3];
             }
         });
     if overflows { lanes.clip_fade(0.0, 0.0, EDGE_FADE, 0.0) } else { lanes }
@@ -45,11 +52,39 @@ fn lane(l: &Lane, s: &State, t: &Tokens) -> El {
         .center_y()
         .child(label(l.name.clone(), 13.0, 600.0, t.text).truncate().shrink())
         .child(mono(l.cards.len().to_string(), 11.0, t.faint));
-    let mut lane = col().key(format!("lane-{}", l.key())).w(LANE_W).gap(10.0).child(head);
+    // A two-axis scroll gives its content unbounded height, so stretch alone cannot fill the viewport.
+    let mut lane = col().key(format!("lane-{}", l.key())).w(LANE_W).min_h((s.board_h - 2.0 * BOARD_PAD).max(0.0)).gap(10.0).child(head);
     for c in &l.cards {
-        lane = lane.child(card(c, s, t));
+        let mut el = card(c, s, t);
+        if let Some(project) = s.project.as_ref().filter(|_| !s.busy) {
+            el = el.cursor(Cursor::Grab).drag_payload(CardDrag { project: project.clone(), id: c.id.clone(), source: l.kind.clone() });
+        }
+        lane = lane.child(el);
     }
-    lane
+    if s.board_drop_lane.as_ref() == Some(&l.kind) && !s.busy {
+        lane = lane.radius(10.0).fill(t.brand.mix(t.panel, 0.84));
+    }
+    let Some(project) = s.project.clone().filter(|_| !s.busy) else { return lane };
+    let (target, hover_target, dest) = (l.kind.clone(), l.kind.clone(), l.kind.clone());
+    lane.accepts_payload(move |_: &State, payload| {
+        payload.downcast_ref::<CardDrag>().is_some_and(|drag| drag.project == project && drag.source != target)
+    })
+    .on_payload_hover(move |s: &mut State, hover, tx| {
+        s.enter_window(tx);
+        if hover.phase() == PayloadHoverPhase::Leave {
+            if s.board_drop_lane.as_ref() == Some(&hover_target) {
+                s.board_drop_lane = None;
+            }
+        } else if s.board_drop_lane.as_ref() != Some(&hover_target) {
+            s.board_drop_lane = Some(hover_target.clone());
+        }
+    })
+    .on_payload_drop_as(move |s: &mut State, drag: &CardDrag, _, tx| {
+        s.enter_window(tx);
+        if s.project.as_deref() == Some(&drag.project) {
+            data::move_to_lane(s, &drag.id, &dest);
+        }
+    })
 }
 
 fn card(c: &Card, s: &State, t: &Tokens) -> El {
@@ -144,6 +179,40 @@ fn pr_chip(number: u64, url: Option<String>, t: &Tokens) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dragging_highlights_empty_columns_without_interfering_with_clicks() {
+        let mut state = State::new();
+        crate::fixtures::board(&mut state);
+        state.selected = None;
+        state.lanes.truncate(2);
+        state.lanes[1].cards.clear();
+        let target = state.lanes[1].kind.clone();
+        let view = |s: &State, _: &mut rune::Cx<State>| board(s, &crate::theme::tokens("bento", true, &[]));
+        let mut rt = rune::Runtime::new(state, view, (590.0, 360.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.016);
+        assert!(rt.state.board_h > 230.0);
+        let (x, y) = rt.find("card-image").unwrap();
+        let dest = rt.find("lane-stage-investigation").unwrap();
+
+        rt.pointer_down(x, y);
+        rt.pointer_move(x + 24.0, y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.board_drop_lane, None, "source column is not a target");
+        rt.pointer_move(dest.0, dest.1);
+        rt.frame(0.0);
+        assert_eq!(rt.state.board_drop_lane.as_ref(), Some(&target));
+        rt.pointer_up(4.0, dest.1);
+        rt.frame(0.0);
+        assert_eq!(rt.state.board_drop_lane, None);
+        assert_eq!(rt.state.selected, None, "a drag is not a click");
+
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.selected.as_deref(), Some("image"));
+    }
 
     #[test]
     fn every_card_says_its_status_in_words() {

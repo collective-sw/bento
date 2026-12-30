@@ -39,16 +39,11 @@ fn act(s: &mut State, work: impl FnOnce(&Client) -> bento_client::Result<()> + S
 
 const LANE_SELECT: &str = "card-lane";
 
-/// Files the card under the lane with this name. A label only: nothing starts.
 fn file_under(s: &mut State, name: &str) {
     s.card.lane_open = false;
     let Some(dest) = s.lanes.iter().find(|l| l.name == name).map(|l| l.kind.clone()) else { return };
     let Some(id) = s.card.feature.clone() else { return };
-    act(s, move |c| match dest {
-        LaneKind::Backlog => c.set_lane(&id, None).map(drop),
-        LaneKind::Stage(stage) => c.set_lane(&id, Some(&stage)).map(drop),
-        LaneKind::Completed => c.finish_feature(&id).map(drop),
-    });
+    data::move_to_lane(s, &id, &dest);
 }
 
 pub fn actions(s: &State, c: &Card, k: &Kit, layer: &mut Vec<El>) -> El {
