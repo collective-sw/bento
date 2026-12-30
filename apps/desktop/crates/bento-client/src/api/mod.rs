@@ -16,6 +16,7 @@ pub mod machine;
 pub mod mcp;
 pub mod project_chat;
 pub mod providers;
+pub mod remote;
 pub mod review;
 pub mod sessions;
 pub mod settings;

@@ -2222,12 +2222,13 @@ test("a restart closes runs the sandbox cannot give back", { timeout: 60_000 }, 
       assert.equal(await waitForRun(run.id), "failed");
       const detail = await json<{ error: string | null }>(await app.request(`/api/runs/${run.id}`));
       assert.match(detail.error ?? "", /restart/);
-      const transcript = await (await app.request(`/api/runs/${run.id}/transcript`)).text();
-      assert.match(
-        transcript,
-        run === gone ? /restarted while this run was working/ : /restarted before the agent started/,
-        "the close still explains itself",
-      );
+      const explained = run === gone ? /restarted while this run was working/ : /restarted before the agent started/;
+      // The line is written just after the status, so the status alone does not mean it is there.
+      let transcript = "";
+      for (const deadline = Date.now() + 10_000; Date.now() < deadline && !explained.test(transcript); await new Promise((r) => setTimeout(r, 50))) {
+        transcript = await (await app.request(`/api/runs/${run.id}/transcript`)).text();
+      }
+      assert.match(transcript, explained, "the close still explains itself");
     }
     assert.equal(asked, 1, "a run that had not reached running is never attached");
   } finally {

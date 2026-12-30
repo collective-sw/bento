@@ -56,7 +56,8 @@ pub(crate) fn artifact_row(a: &RunArtifact, t: &Tokens, on_press: impl Fn(&mut S
 }
 
 fn reader(s: &State, r: &Review, a: &RunArtifact, t: &Tokens, k: &Kit) -> El {
-    let client = s.conn.client.as_ref();
+    let client = crate::data::selected_client(s);
+    let client = client.as_ref();
     let back = icons::button(&icons::BACK, "All artifacts").on_press(|s: &mut State| s.review.reading = None).build(k).key("drawer-artifact-back");
     let mut head = row().key("drawer-artifact-head").w_full().gap(8.0).center_y().child(back).child(
         col()

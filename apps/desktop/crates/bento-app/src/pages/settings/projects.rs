@@ -86,7 +86,10 @@ pub fn listed(s: &mut State, result: Result<Vec<Project>, String>) {
         if s.project.as_ref().is_some_and(|id| !list.iter().any(|p| &p.id == id)) {
             s.project = None;
             s.lanes.clear();
+            s.local_board = None;
+            s.machine_boards.clear();
             s.selected = None;
+            s.selected_machine = None;
             if let Some(first) = list.first().map(|p| p.id.clone()) {
                 data::select_project(s, &first);
             }

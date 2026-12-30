@@ -3,6 +3,7 @@
 use rune::{Cursor, El, PayloadHoverPhase, col, row, spacer};
 
 use crate::data;
+use crate::icons;
 use crate::metal::{self, ring};
 use crate::model::{Card, Lane, LaneKind, Status};
 use crate::screens::parts::{key, pill, status_color};
@@ -47,11 +48,15 @@ pub fn board(s: &State, t: &Tokens) -> El {
 }
 
 fn lane(l: &Lane, s: &State, t: &Tokens) -> El {
-    let head = row()
+    let mut head = row()
         .gap(8.0)
         .center_y()
         .child(label(l.name.clone(), 13.0, 600.0, t.text).truncate().shrink())
         .child(mono(l.cards.len().to_string(), 11.0, t.faint));
+    if let Some(m) = &l.machine {
+        let name = s.machines.name(m).to_owned();
+        head = head.child(spacer()).child(machine_mark(&format!("Only on {name}"), &format!("{name} has this lane and this Mac does not"), t).key("lane-machine"));
+    }
     // A two-axis scroll gives its content unbounded height, so stretch alone cannot fill the viewport.
     let mut lane = col().key(format!("lane-{}", l.key())).w(LANE_W).min_h((s.board_h - 2.0 * BOARD_PAD).max(0.0)).gap(10.0).child(head);
     for c in &l.cards {
@@ -65,9 +70,9 @@ fn lane(l: &Lane, s: &State, t: &Tokens) -> El {
         lane = lane.radius(10.0).fill(t.brand.mix(t.panel, 0.84));
     }
     let Some(project) = s.project.clone().filter(|_| !s.busy) else { return lane };
-    let (target, hover_target, dest) = (l.kind.clone(), l.kind.clone(), l.kind.clone());
-    lane.accepts_payload(move |_: &State, payload| {
-        payload.downcast_ref::<CardDrag>().is_some_and(|drag| drag.project == project && drag.source != target)
+    let (target, hover_target, dest) = (l.clone(), l.kind.clone(), l.clone());
+    lane.accepts_payload(move |s: &State, payload| {
+        payload.downcast_ref::<CardDrag>().is_some_and(|drag| drag.project == project && drag.source != target.kind && data::lane_at_home(s, &drag.id, &target).is_some())
     })
     .on_payload_hover(move |s: &mut State, hover, tx| {
         s.enter_window(tx);
@@ -81,7 +86,9 @@ fn lane(l: &Lane, s: &State, t: &Tokens) -> El {
     })
     .on_payload_drop_as(move |s: &mut State, drag: &CardDrag, _, tx| {
         s.enter_window(tx);
-        if s.project.as_deref() == Some(&drag.project) {
+        if s.project.as_deref() == Some(&drag.project)
+            && let Some(dest) = data::lane_at_home(s, &drag.id, &dest)
+        {
             data::move_to_lane(s, &drag.id, &dest);
         }
     })
@@ -106,7 +113,10 @@ fn card(c: &Card, s: &State, t: &Tokens) -> El {
         .fill(if selected { t.raised } else { t.panel })
         .border(1.0, edge)
         .role("button")
-        .label(spoken(c, s.card.asks(c)))
+        .label(match &c.machine {
+            Some(m) => format!("{}, on {}", spoken(c, s.card.asks(c)), s.machines.name(m)),
+            None => spoken(c, s.card.asks(c)),
+        })
         .focusable(true).touch(t)
         .on_press(move |s: &mut State| if s.selected.as_deref() == Some(&id) && !s.covered() { s.selected = None } else { data::select_card(s, &id) });
     // Metal says the card is alive (chrome, flowing) or waiting on a person (gold, still).
@@ -124,6 +134,10 @@ fn card(c: &Card, s: &State, t: &Tokens) -> El {
     let pill_status = if asks { Status::Gated } else { c.status };
     let word = if c.held && !asks { crate::screens::inspector::HELD } else { pill_word(c.status, c.run_status.is_some(), asks) };
     foot = foot.child(pill(word, status_color(pill_status, t), t));
+    if let Some(m) = &c.machine {
+        let name = s.machines.name(m).to_owned();
+        foot = foot.child(machine_mark(&name, &format!("On {name}"), t).key("card-machine"));
+    }
     if let Some((number, url)) = &c.pr {
         foot = foot.child(spacer()).child(pr_chip(*number, url.clone(), t));
     }
@@ -136,6 +150,17 @@ fn card(c: &Card, s: &State, t: &Tokens) -> El {
         foot = foot.child(answer.key("review"));
     }
     card.child(foot)
+}
+
+/// Which machine a card or a lane lives on, when it is not this Mac.
+pub fn machine_mark(text: &str, help: &str, t: &Tokens) -> El {
+    row()
+        .gap(4.0)
+        .center_y()
+        .shrink()
+        .child(rune::icon(&icons::SERVER, 11.0).color(t.faint))
+        .child(label(text.to_owned(), 11.5, 450.0, t.faint).truncate().shrink())
+        .help(help.to_owned())
 }
 
 /// The card's status in words.
@@ -212,6 +237,24 @@ mod tests {
         rt.pointer_up(x, y);
         rt.frame(0.0);
         assert_eq!(rt.state.selected.as_deref(), Some("image"));
+    }
+
+    #[test]
+    fn a_card_on_another_machine_goes_only_to_a_lane_that_machine_has() {
+        let lane = |id: &str, name: &str, machine: Option<&str>, cards: Vec<Card>| Lane { kind: LaneKind::Stage(id.into()), name: name.into(), cards, machine: machine.map(str::to_owned) };
+        let mut s = State::new();
+        crate::fixtures::board(&mut s);
+        s.selected = None;
+        let mut card = s.lanes[0].cards[0].clone();
+        card.id = "far".into();
+        s.local_board = None;
+        let theirs = vec![lane("r1", "Build", None, vec![card.clone()]), lane("r2", "review ", None, vec![])];
+        s.lanes = vec![lane("l1", "Build", None, vec![]), lane("l2", "Review", None, vec![]), lane("l3", "Only here", None, vec![])];
+        crate::model::merge(&mut s.lanes, "m", theirs.clone());
+        s.machine_boards.insert("m".into(), crate::placement::RemoteBoard { local: String::new(), project: String::new(), lanes: theirs, profiles: vec![] });
+        assert_eq!(data::lane_at_home(&s, "far", &s.lanes[1]), Some(LaneKind::Stage("r2".into())));
+        assert_eq!(data::lane_at_home(&s, "far", &s.lanes[2]), None);
+        assert_eq!(data::lane_at_home(&s, "far", &lane("r9", "Theirs", Some("other"), vec![])), None);
     }
 
     #[test]

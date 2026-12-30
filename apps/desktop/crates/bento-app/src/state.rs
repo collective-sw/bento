@@ -1,4 +1,5 @@
 use std::cell::{Cell, UnsafeCell};
+use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
 use bento_client::RunStatus;
@@ -118,6 +119,8 @@ impl Transcript {
 pub struct NewCard {
     pub message: TextEdit,
     pub busy: bool,
+    /// The machine its project is being put on, before the card can start there.
+    pub waiting: Option<String>,
     pub error: Option<String>,
 }
 
@@ -125,7 +128,7 @@ impl NewCard {
     pub fn new() -> NewCard {
         let mut message = TextEdit::new("");
         message.focused = true;
-        NewCard { message, busy: false, error: None }
+        NewCard { message, busy: false, waiting: None, error: None }
     }
 
     pub fn parts(&self) -> (String, String) {
@@ -201,7 +204,18 @@ pub struct Desk {
     /// The board for the open project has arrived at least once.
     pub loaded: bool,
     pub lanes: Vec<Lane>,
+    /// This Mac's board as last read, which `lanes` merges with the machines'.
+    pub local_board: Option<bento_client::Board>,
+    /// This Mac's lanes alone: what a card on this Mac can move to.
+    pub local_lanes: Vec<crate::model::Lane>,
     pub selected: Option<String>,
+    /// The machine the selected card lives on; None for this Mac.
+    pub selected_machine: Option<String>,
+    /// The open project's board on each machine that has it, and the streams following them.
+    pub machine_boards: HashMap<String, crate::placement::RemoteBoard>,
+    pub machine_streams: crate::placement::BoardStreams,
+    /// The menu of a composer's machine picker is open.
+    pub machine_picker: bool,
     pub transcript: Transcript,
     pub new_card: Option<NewCard>,
     pub composer: TextEdit,
@@ -255,7 +269,13 @@ impl Desk {
             creating_project: false,
             loaded: false,
             lanes: Vec::new(),
+            local_board: None,
+            local_lanes: Vec::new(),
             selected: None,
+            selected_machine: None,
+            machine_boards: HashMap::new(),
+            machine_streams: Default::default(),
+            machine_picker: false,
             transcript: Transcript::default(),
             new_card: None,
             composer: TextEdit::new(""),

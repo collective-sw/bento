@@ -35,6 +35,7 @@ import { modelProxyRoutes } from "./routes/model-proxy.js";
 import { accountRoutes } from "./routes/account.js";
 import { flagRoutes } from "./routes/flags.js";
 import { feedbackRoutes } from "./routes/feedback.js";
+import { cloneRoutes } from "./routes/clones.js";
 import { machineRoutes } from "./routes/machine.js";
 import { remoteAccessGuard } from "./middleware/remote-access.js";
 
@@ -100,6 +101,8 @@ export function createApp(ctx: AppContext) {
   app.route("/api/flags", flagRoutes(ctx));
   // Asks sandboxes and CLIs, so it sits outside the tenant transaction.
   app.route("/api/machine", new Hono().use("*", actorMiddleware(ctx)).route("/", machineRoutes(ctx)));
+  // A clone can take minutes, so it too sits outside the tenant transaction.
+  app.route("/api/clones", new Hono().use("*", actorMiddleware(ctx)).route("/", cloneRoutes(ctx)));
   app.route("/api/feedback", new Hono().use("*", actorMiddleware(ctx)).route("/", feedbackRoutes(ctx)));
 
   const api = new Hono()
