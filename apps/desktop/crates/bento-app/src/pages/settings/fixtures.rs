@@ -211,6 +211,17 @@ pub fn remove_project(s: &mut State) {
     s.settings.projects.remove = Some(Remove { id: "site".into(), name: "usebento.ai".into(), cards: Some(3), typed: TextEdit::new("usebento") });
 }
 
+pub fn server(s: &mut State) {
+    base(s, Section::Server);
+    s.conn.client = bento_client::Client::new("http://127.0.0.1:4400").ok();
+    s.settings.server.health = Load::Ready(from!(json!({"ok": true, "mode": "local", "driver": "local-process"})));
+}
+
+pub fn server_not_connected(s: &mut State) {
+    server(s);
+    s.settings.server.health = Load::Failed("The Bento server did not answer.".into());
+}
+
 pub fn local(s: &mut State) {
     base(s, Section::Local);
 }
