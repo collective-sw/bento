@@ -14,6 +14,11 @@ const platform = process.env.BENTO_CLI_PLATFORM ?? `${process.platform}-${proces
 if (!["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"].includes(platform)) {
   throw new Error(`Unsupported release platform: ${platform}`);
 }
+// The Node.js the release brings. One for another platform has to be named.
+const node = process.env.BENTO_NODE_BINARY ?? process.execPath;
+if (!process.env.BENTO_NODE_BINARY && platform !== `${process.platform}-${process.arch}`) {
+  throw new Error(`Set BENTO_NODE_BINARY to a Node.js for ${platform}.`);
+}
 const output = path.resolve(process.argv[3] ?? path.join(root, "release-dist"));
 await mkdir(output, { recursive: true });
 const temporary = await mkdtemp(path.join(tmpdir(), "bento-package-"));
@@ -64,6 +69,9 @@ try {
   // Keep this copy unpinned so bento update can resolve the latest stable release.
   await copyFile(path.join(root, "scripts/install.sh"), path.join(directory, "install.sh"));
   await chmod(path.join(directory, "bento"), 0o755);
+  await mkdir(path.join(directory, "bin"));
+  await copyFile(node, path.join(directory, "bin/node"));
+  await chmod(path.join(directory, "bin/node"), 0o755);
   await copyFile(path.join(root, "LICENSE"), path.join(directory, "LICENSE"));
   await mkdir(path.join(directory, "sandbox"));
   await copyFile(path.join(root, "infra/sandbox-image/Dockerfile"), path.join(directory, "sandbox/Dockerfile"));

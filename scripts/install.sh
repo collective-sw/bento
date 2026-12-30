@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the Bento CLI from a GitHub release. No pnpm or checkout required.
+# Install the Bento CLI from a GitHub release. It brings its own Node.js and Postgres.
 # curl -fsSL https://usebento.ai/install.sh | sh
 # Pin a release: sh install.sh v1.2.3
 set -eu
@@ -10,37 +10,44 @@ REPO="${BENTO_GITHUB_REPO:-collective-sw/bento}"
 VERSION="${1:-${BENTO_VERSION:-$RELEASE_VERSION}}"
 
 err() { echo "error: $*" >&2; exit 1; }
-for command in curl tar node; do
+for command in curl tar; do
   command -v "$command" >/dev/null 2>&1 || err "$command is required"
 done
-node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 19) ? 0 : 1)' \
-  || err "Node.js 22.19 or newer is required (found $(node -v)). Install Node.js, then run this installer again."
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -c 1-64
+}
+# The first string value of a key in a JSON file or stream.
+json_string() { grep -o "\"$1\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/'; }
 
-# Match the Node runtime, including when it runs under Rosetta on an Apple Mac.
-PLATFORM="$(node -p 'process.platform + "-" + process.arch')"
-case "$PLATFORM" in
-  darwin-arm64|darwin-x64|linux-arm64|linux-x64) ;;
-  *) err "Unsupported platform: $PLATFORM. Use macOS or Linux (x64 or arm64)." ;;
+OS="$(uname -s)"
+ARCH="$(uname -m)"
+# A shell under Rosetta calls an Apple Silicon Mac x86_64.
+if [ "$OS" = Darwin ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then ARCH=arm64; fi
+case "$OS-$ARCH" in
+  Darwin-arm64) PLATFORM=darwin-arm64 ;;
+  Darwin-x86_64) PLATFORM=darwin-x64 ;;
+  Linux-aarch64|Linux-arm64) PLATFORM=linux-arm64 ;;
+  Linux-x86_64|Linux-amd64) PLATFORM=linux-x64 ;;
+  *) err "Unsupported platform: $OS $ARCH. Use macOS or Linux (x64 or arm64)." ;;
 esac
-case "$PLATFORM" in linux-*)
-  node -e 'process.exit(process.report.getReport().header.glibcVersionRuntime ? 0 : 1)' \
-    || err "This release requires glibc Linux. Alpine/musl is not supported."
-;; esac
+if [ "$OS" = Linux ] && ls /lib/ld-musl-* >/dev/null 2>&1; then
+  err "This release requires glibc Linux. Alpine/musl is not supported."
+fi
 
 if [ -z "$VERSION" ]; then
   # Check the download separately. POSIX sh does not provide pipefail.
   RELEASE_METADATA="$(curl --fail --silent --show-error --location --retry 3 \
     "https://api.github.com/repos/$REPO/releases/latest")" \
     || err "Could not resolve the latest release for $REPO. Specify a version explicitly."
-  VERSION="$(printf '%s' "$RELEASE_METADATA" \
-    | node -e 'let data="";process.stdin.on("data", x => data+=x);process.stdin.on("end", () => {const tag=JSON.parse(data).tag_name;if(typeof tag!=="string")process.exit(1);console.log(tag)})')" \
-    || err "Could not resolve the latest release for $REPO. Specify a version explicitly."
+  VERSION="$(printf '%s' "$RELEASE_METADATA" | json_string tag_name)"
+  [ -n "$VERSION" ] || err "Could not resolve the latest release for $REPO. Specify a version explicitly."
 fi
-node -e 'process.exit(/^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$/.test(process.argv[1]) ? 0 : 1)' "$VERSION" \
+case "$VERSION" in *[!0-9A-Za-z.-]*) VERSION_OK="" ;; *) VERSION_OK=1 ;; esac
+[ -n "$VERSION_OK" ] && printf '%s\n' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$' \
   || err "Invalid version. Use a tag such as v1.2.3 or v1.2.3-rc.1."
 
-if [ "${BENTO_UPDATE:-}" = 1 ] && [ -n "${BENTO_INSTALL_DIR:-}" ]; then
-  CURRENT_VERSION="$(node -e 'try { console.log(require(process.argv[1]).version) } catch {}' "$BENTO_INSTALL_DIR/package.json")"
+if [ "${BENTO_UPDATE:-}" = 1 ] && [ -f "${BENTO_INSTALL_DIR:-}/package.json" ]; then
+  CURRENT_VERSION="$(json_string version < "$BENTO_INSTALL_DIR/package.json")"
   if [ "$CURRENT_VERSION" = "${VERSION#v}" ]; then
     echo "Bento $CURRENT_VERSION is already up to date."
     exit 0
@@ -73,18 +80,10 @@ else
 fi
 curl --fail --silent --show-error --location --retry 3 "$RELEASE_URL/SHA256SUMS" -o "$TMP/SHA256SUMS"
 echo "Verifying download..."
-node - "$TMP/$ASSET" "$TMP/SHA256SUMS" "$ASSET" <<'NODE'
-const fs = require('node:fs');
-const crypto = require('node:crypto');
-const [archive, sums, name] = process.argv.slice(2);
-const row = fs.readFileSync(sums, 'utf8').split(/\r?\n/).find(line => line.endsWith(`  ${name}`));
-const expected = row?.slice(0, 64);
-const actual = crypto.createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
-if (!expected || !/^[a-f0-9]{64}$/.test(expected) || expected !== actual) {
-  console.error('error: Release checksum verification failed. The existing installation was not changed.');
-  process.exit(1);
-}
-NODE
+EXPECTED="$(awk -v name="$ASSET" '$2 == name { print $1; exit }' "$TMP/SHA256SUMS")"
+if [ "${#EXPECTED}" -ne 64 ] || [ "$EXPECTED" != "$(sha256 "$TMP/$ASSET")" ]; then
+  err "Release checksum verification failed. The existing installation was not changed."
+fi
 
 if [ -n "${BENTO_INSTALL_DIR:-}" ]; then
   INSTALL_ROOT="$BENTO_INSTALL_DIR"
@@ -106,13 +105,10 @@ esac
 [ ! -L "$INSTALL_ROOT" ] || err "BENTO_INSTALL_DIR must be a directory, not a symlink."
 [ ! -e "$INSTALL_ROOT" ] || [ -d "$INSTALL_ROOT" ] || err "BENTO_INSTALL_DIR is not a directory."
 if [ -d "$INSTALL_ROOT" ] && [ -n "$(ls -A "$INSTALL_ROOT")" ]; then
-  node - "$INSTALL_ROOT/package.json" <<'NODE' || err "BENTO_INSTALL_DIR contains files from another application. Choose a dedicated directory."
-try {
-  const manifest = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
-  // Installs before the terminal board was removed were named @bento/tui.
-  if (manifest.name !== '@bento/cli' && manifest.name !== '@bento/tui') process.exit(1);
-} catch { process.exit(1); }
-NODE
+  # Installs before the terminal board was removed were named @bento/tui.
+  NAME="$(json_string name 2>/dev/null < "$INSTALL_ROOT/package.json" || true)"
+  [ "$NAME" = "@bento/cli" ] || [ "$NAME" = "@bento/tui" ] \
+    || err "BENTO_INSTALL_DIR contains files from another application. Choose a dedicated directory."
 fi
 [ -w "$(dirname "$INSTALL_ROOT")" ] && [ -w "$BIN_DIR" ] \
   || err "Install paths are not writable. Set BENTO_INSTALL_DIR and BENTO_BIN_DIR to user-owned directories."
@@ -122,15 +118,16 @@ STAGING="$(mktemp -d "$(dirname "$INSTALL_ROOT")/.bento-install.XXXXXX")"
 # Extract onto the destination filesystem once. Copying the unpacked dependency
 # tree from TMP used to duplicate every file before the atomic rename.
 echo "Extracting Bento..."
+# mktemp makes it private, and an install by root is for every account.
+chmod 755 "$STAGING"
 tar -xzf "$TMP/$ASSET" -C "$STAGING" --strip-components=1
 [ -f "$STAGING/dist/cli.js" ] && [ -x "$STAGING/bento" ] || err "The release archive is missing the CLI."
+[ -x "$STAGING/bin/node" ] || command -v node >/dev/null 2>&1 \
+  || err "Bento $VERSION does not include Node.js. Install a newer release, or install Node.js 22.19 or newer first."
 echo "Checking installation..."
 INSTALLED_VERSION="$("$STAGING/bento" --version)" || err "The downloaded CLI could not start."
 [ "$INSTALLED_VERSION" = "$VERSION" ] || err "The downloaded CLI reports the wrong version: $INSTALLED_VERSION"
-node - "$STAGING/.bento-install.json" "$BIN_DIR" <<'NODE'
-const fs = require('node:fs');
-fs.writeFileSync(process.argv[2], JSON.stringify({ version: 1, binDir: process.argv[3] }) + '\n');
-NODE
+printf '{"version":1,"binDir":"%s"}\n' "$(printf '%s' "$BIN_DIR" | sed 's/[\\"]/\\&/g')" > "$STAGING/.bento-install.json"
 LINK_STAGING="$BIN_DIR/.bento-link-$(basename "$STAGING")"
 ln -s "$INSTALL_ROOT/bento" "$LINK_STAGING"
 if [ -d "$INSTALL_ROOT" ]; then
@@ -142,12 +139,41 @@ STAGING=""
 mv -f "$LINK_STAGING" "$BIN_DIR/bento"
 LINK_STAGING=""
 
+# Root, or sudo that asks for no password: this never prompts.
+as_root() {
+  if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi </dev/null >/dev/null 2>&1
+}
+# Bento works in git checkouts, and a new server often has no git.
+if [ "$OS" = Linux ] && ! command -v git >/dev/null 2>&1; then
+  if as_root true; then
+    echo "Installing git..."
+    if command -v apt-get >/dev/null 2>&1; then
+      as_root apt-get update || true
+      as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y git || true
+    elif command -v dnf >/dev/null 2>&1; then as_root dnf install -y git || true
+    elif command -v yum >/dev/null 2>&1; then as_root yum install -y git || true
+    fi
+  fi
+  command -v git >/dev/null 2>&1 || echo "Bento works in git checkouts. Install git before you start it."
+fi
+# A command the shell cannot find is no use to the next step, so link it where it looks.
+if [ "$BIN_DIR" = "$HOME/.local/bin" ] && [ -z "${BENTO_BIN_DIR:-}" ] && [ ! -e /usr/local/bin/bento ]; then
+  case ":$PATH:" in
+    *":$BIN_DIR:"*) ;;
+    *:/usr/local/bin:*) if as_root ln -s "$BIN_DIR/bento" /usr/local/bin/bento; then LINKED=1; fi ;;
+  esac
+fi
+
 echo "Installed Bento $VERSION"
 echo "  files: $INSTALL_ROOT"
 echo "  command: $BIN_DIR/bento"
 case ":$PATH:" in
   *":$BIN_DIR:"*) echo "Run: bento --help" ;;
-  *) echo "Add this to your shell profile: export PATH=\"$BIN_DIR:\$PATH\"" ;;
+  *)
+    if [ -n "${LINKED:-}" ]; then echo "Run: bento --help"; else
+      echo "Your shell does not find bento yet. Run this, and add it to your shell profile:"
+      echo "  export PATH=\"$BIN_DIR:\$PATH\""
+    fi ;;
 esac
 if [ "${BENTO_UPDATE:-}" = 1 ]; then
   echo "Restart Bento to use the new version."
