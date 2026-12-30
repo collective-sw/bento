@@ -48,6 +48,7 @@ export async function ensureEmbeddedPostgres(
   const bin = path.join(await resolveInstallDir(options.installDir), "bin");
   await fs.mkdir(dataDir, { recursive: true, mode: 0o700 });
   const account = process.getuid?.() === 0 ? await unprivilegedAccount() : undefined;
+  if (account) await checkReadable(bin, account);
   const home = account ? await homeOutsideRoot(dataDir, account) : dataDir;
   const pgdata = path.join(home, "postgres");
 
@@ -103,6 +104,13 @@ async function unprivilegedAccount(): Promise<Account> {
   const made = await lookup();
   if (made) return made;
   throw new Error("Postgres does not run as root, and an account for it could not be made. Start Bento from an ordinary account.");
+}
+
+async function checkReadable(bin: string, account: Account): Promise<void> {
+  await run(path.join(bin, "initdb"), ["--version"], () => {}, account).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== "EACCES") throw err;
+    throw new Error(`Postgres does not run as root, and its own account cannot read ${bin}. Move Bento out of root's home, for example to /opt/bento, or start it from an ordinary account.`);
+  });
 }
 
 /**
