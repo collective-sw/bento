@@ -4,7 +4,7 @@ The `bento` command runs a Bento server, or a server's agents, on a machine you 
 
 ## Install
 
-Requirements: **Node.js 22.19+**, `curl`, `tar`, and **macOS or glibc Linux** (x64/ARM64). Windows users can use [WSL 2](#windows-wsl-2); Alpine/musl is unsupported. A server on this machine, and agents on this machine, also need **Docker running**.
+Requirements: `curl`, `tar`, and **macOS or glibc Linux** (x64/ARM64). The release brings its own Node.js. Windows users can use [WSL 2](#windows-wsl-2); Alpine/musl is unsupported. A server on this machine, and agents on this machine, also need **Docker running**.
 
 ### Release installation
 
@@ -49,22 +49,10 @@ Bento runs inside Ubuntu on WSL 2. Native PowerShell and Command Prompt installa
    After restart, open Ubuntu (run `wsl`), finish the first-run username and password prompts, then confirm WSL 2 in PowerShell:
    The `VERSION` column for Ubuntu should be `2`.
 
-2. Inside **Ubuntu**, install Git, `curl`, and Node.js. See full instructions at **[Linux Node.js 22.19+](https://learn.microsoft.com/en-us/windows/dev-environment/javascript/nodejs-on-wsl)**:
+2. Inside **Ubuntu**, install Git and `curl`:
   ```sh
-  wsl
-  sudo apt-get install curl
-  curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/master/install.sh | bash # restart powershell or open a new window
-  command -v nvm # should return 'nvm'. if you get no response or see 'command not found', re-open terminal
-  nvm install --lts
-  nvm install node
-
-  # confirm install
-  which node
-  which npm
-
-  node -p 'process.platform' # should print 'linux'
+  sudo apt-get install git curl
   ```
-   `process.platform` should print `linux`. `node --version` should be v22.19.0 or newer.
 
 3. For local agents, install [Docker Desktop on Windows](https://docs.docker.com/desktop/setup/install/windows-install/), enable **Use the WSL 2 based engine**, then enable **Settings → Resources → WSL Integration → Ubuntu**. See [Docker's WSL guide](https://docs.docker.com/desktop/features/wsl/). Or install Docker via PowerShell:
   ```powershell

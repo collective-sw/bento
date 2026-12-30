@@ -46,6 +46,8 @@ if (process.argv[2] === 'update') {
     await copyFile(path.join(root, "scripts/install.sh"), path.join(fixture, "install.sh"));
     await copyFile(path.join(root, "scripts/bento-launcher.sh"), path.join(fixture, "bento"));
     await chmod(path.join(fixture, "bento"), 0o755);
+    await mkdir(path.join(fixture, "bin"));
+    await writeFile(path.join(fixture, "bin/node"), `#!/bin/sh\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 });
     await execFile("tar", ["-czf", archive, "-C", temporary, `bento-${tag}`]);
   }
   const bytes = await readFile(archive);
@@ -174,15 +176,22 @@ test("unsafe destinations and invalid versions fail without replacing the instal
   assert.equal(await installedVersion(), tag);
 });
 
-test("old Node versions and unsupported platforms fail before download", async () => {
+test("the release runs its own Node.js, whatever the machine has", async () => {
   const directory = path.join(temporary, "node-shim");
   await mkdir(directory);
-  const shim = path.join(directory, "node");
-  await writeFile(shim, `#!/bin/sh\nif [ "$1" = -e ]; then exit 1; fi\necho v20.0.0\n`, { mode: 0o755 });
+  await writeFile(path.join(directory, "node"), "#!/bin/sh\necho 'the machine has an old Node.js' >&2\nexit 1\n", { mode: 0o755 });
+  const overrides = { PATH: `${directory}:${env.PATH}` };
+  await install([tag], overrides);
+  const { stdout } = await execFile(path.join(env.BENTO_BIN_DIR, "bento"), ["--version"], { cwd: temporary, env: { ...env, ...overrides } });
+  assert.equal(stdout.trim(), tag);
+});
+
+test("unsupported platforms fail before download", async () => {
+  const directory = path.join(temporary, "uname-shim");
+  await mkdir(directory);
+  await writeFile(path.join(directory, "uname"), "#!/bin/sh\necho FreeBSD\n", { mode: 0o755 });
   requests = [];
-  await assert.rejects(install([tag], { PATH: `${directory}:${env.PATH}` }), (error) => /22.19 or newer/.test(error.stderr));
-  await writeFile(shim, `#!/bin/sh\nif [ "$1" = -p ]; then echo freebsd-x64; else exec "$BENTO_TEST_NODE" "$@"; fi\n`);
-  await assert.rejects(install([tag], { PATH: `${directory}:${env.PATH}`, BENTO_TEST_NODE: process.execPath }), (error) => /Unsupported platform/.test(error.stderr));
+  await assert.rejects(install([tag], { PATH: `${directory}:${env.PATH}` }), (error) => /Unsupported platform/.test(error.stderr));
   assert.deepEqual(requests, []);
 });
 
