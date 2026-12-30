@@ -56,6 +56,9 @@ export function remoteEnv(options: Pick<CliOptions, "remote">, env: NodeJS.Proce
   return { BENTO_REMOTE_ACCESS: "true", BENTO_BETA_FEATURES: env.BENTO_BETA_FEATURES || "true" };
 }
 
+const ROOT_NOTE =
+  "You are root, where Claude Code refuses to run agents. To use Claude Code, set Bento up from an ordinary account instead.";
+
 /** The command a service runs: this CLI, as it was invoked, serving remotely. */
 export function serveCommand(options: Pick<CliOptions, "port" | "dataDir" | "sandbox" | "db">): string[] {
   const entry = process.argv[1] ? path.resolve(process.argv[1]) : "bento";
@@ -151,10 +154,14 @@ async function setup(options: CliOptions): Promise<void> {
     // A restart picks up a changed unit when the service was already running.
     await run("systemctl", ["--user", "restart", SERVICE_NAME]);
     console.log(`Bento is running as the systemd user service ${SERVICE_NAME}, on 127.0.0.1:${options.port}.`);
-    console.log(`To keep it running after you log out: loginctl enable-linger ${os.userInfo().username}`);
+    const user = os.userInfo().username;
+    // Without this the service stops when the person logs out.
+    const lingers = await run("loginctl", ["enable-linger", user], { timeout: 10_000 }).then(() => true, () => false);
+    if (!lingers) console.log(`To keep it running after you log out: sudo loginctl enable-linger ${user}`);
   }
   if (created) for (const line of connectionLines(created, options.port)) console.log(line);
   else console.log(tokenKeptLine());
+  if (process.getuid?.() === 0) console.log(ROOT_NOTE);
 }
 
 interface MachineInfo {
