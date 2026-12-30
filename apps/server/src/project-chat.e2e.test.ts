@@ -827,6 +827,7 @@ test("a thread's session gets a reminder only when its commands are missing or o
   assert.equal(resumed.run.cliSessionId, opened!.cliSessionId);
   assert.doesNotMatch(resumed.prompt, /BENTO_PROJECT_URL/, "a session that has its commands is not told them again");
   assert.match(resumed.prompt, /run your open_pull_request command, and again after each later commit/, "but every resumed turn says who publishes");
+  assert.match(resumed.prompt, /commit what you have and run the command first/, "and that a plain ask for the pull request comes before more testing");
   assert.equal(resumed.run.threadTools, true);
 
   // A pre-upgrade run knew the old commands but not update_todos.
