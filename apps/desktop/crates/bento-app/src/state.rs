@@ -247,6 +247,8 @@ pub struct Desk {
     pub new_project: Option<crate::screens::new_project::Form>,
     /// The skill dialog, while it is open.
     pub skill: Option<crate::skills::Editor>,
+    /// The Move to machine sheet.
+    pub moving: Option<crate::handoff::Sheet>,
 }
 
 impl Desk {
@@ -298,6 +300,7 @@ impl Desk {
             feedback: None,
             new_project: None,
             skill: None,
+            moving: None,
         }
     }
 

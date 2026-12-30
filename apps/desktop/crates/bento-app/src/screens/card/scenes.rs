@@ -75,6 +75,7 @@ fn stageless(s: &mut State) {
             pr: None,
             session: true,
             machine: None,
+            moved_to: None,
             held: false,
         },
     );

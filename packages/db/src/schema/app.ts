@@ -229,6 +229,13 @@ export const features = pgTable(
     .default({}),
   /** The browser its agents may use: Bento's own panel, the person's browser, or none. A thread takes its chat's choice when it starts. */
   browser: text("browser", { enum: ["bento", "own"] }),
+  /** Locked while it is exported to another machine; lapses (`handoff/lock.ts`). */
+  movingSince: timestamp("moving_since", { withTimezone: true }),
+  /** The machine it moved to, as the app named it. Set: this row is a pointer and starts nothing. */
+  movedTo: text("moved_to"),
+  movedAt: timestamp("moved_at", { withTimezone: true }),
+  /** The move this card last took part in, leaving or arriving. */
+  handoffId: uuid("handoff_id"),
   /** Sessions lists the card only under Archived when set. */
   archivedAt: timestamp("archived_at", { withTimezone: true }),
   ...timestamps,

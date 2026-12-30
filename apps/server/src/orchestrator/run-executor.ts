@@ -188,6 +188,7 @@ import { SWARM_LAND_QUEUE, resumeClaimedLandings } from "./swarm/landing.js";
 import { SWARM_PUSH_QUEUE, ensureSwarmPushWorker, remoteBranchBundles } from "./swarm/remote-branches.js";
 import { reapIdleCardSandboxes } from "./idle-card-sandbox.js";
 import { archiveIdleSessions } from "./session-auto-archive.js";
+import { reapMovedCardWorkspaces } from "../handoff/sweep.js";
 import { SWARM_START_OVER_QUEUE } from "./swarm/start-over.js";
 import {
   claimQueuedMessages,
@@ -3894,6 +3895,7 @@ export async function registerJobs(ctx: AppContext): Promise<void> {
         ["swarm_reap", () => reapFinishedSwarmSandboxes(ctx)],
         ["session_auto_archive", () => archiveIdleSessions(ctx)],
         ["card_idle_reap", () => reapIdleCardSandboxes(ctx)],
+        ["moved_card_reap", () => reapMovedCardWorkspaces(ctx)],
       ];
       for (const [source, step] of steps) {
         try {
@@ -3919,6 +3921,10 @@ export async function registerJobs(ctx: AppContext): Promise<void> {
     .catch((err: unknown) => {
       console.warn("the idle card sandbox sweep did not finish:", err);
       ctx.analytics?.captureException(err, null, null, { queue: "sandbox.sweep", source: "card_idle_reap" });
+    })
+    .then(() => reapMovedCardWorkspaces(ctx))
+    .catch((err: unknown) => {
+      console.warn("the moved card sweep did not finish:", err);
     });
 
   /**

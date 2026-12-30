@@ -154,6 +154,7 @@ fn open_thread(s: &mut State) {
         pr: None,
         session: true,
         machine: None,
+        moved_to: None,
         held: false,
     };
     if let Some(lane) = s.lanes.first_mut() {

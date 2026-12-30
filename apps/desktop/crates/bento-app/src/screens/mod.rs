@@ -11,6 +11,7 @@ pub(crate) mod machine_picker;
 pub(crate) mod menu;
 pub(crate) mod message;
 pub(crate) mod model_picker;
+pub(crate) mod move_card;
 pub(crate) mod new_card;
 pub(crate) mod new_project;
 pub(crate) mod onboarding;
@@ -226,6 +227,7 @@ fn shell(s: &State, cx: &mut Cx<State>, t: &Tokens, k: &Kit, layer: &mut Vec<El>
     onboarding::walkthrough(s, t, k, layer);
     onboarding::warning(s, t, k, layer);
     feedback::dialog(s, t, k, layer);
+    move_card::sheet(s, t, k, layer);
     crate::skills::dialog(s, t, k, layer);
     new_project::dialog(s, t, k, layer);
     crate::media::lightbox(s, k, layer);

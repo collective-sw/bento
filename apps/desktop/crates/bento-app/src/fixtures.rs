@@ -24,6 +24,7 @@ pub(crate) fn card(id: &str, title: &str, note: &str, status: Status) -> Card {
         pr: None,
         session: true,
         machine: None,
+        moved_to: None,
         held: false,
     }
 }

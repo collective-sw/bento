@@ -1,5 +1,6 @@
 import { zValidator } from "@hono/zod-validator";
 import { and, asc, desc, eq, gt, isNull, lt, sql } from "drizzle-orm";
+import { moveRefusal } from "../handoff/lock.js";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
@@ -39,6 +40,8 @@ export function runRoutes(ctx: AppContext) {
       const body = c.req.valid("json");
       const feature = await getAccessibleFeature(ctx, c, body.featureId);
       if (!feature) return c.json({ error: "feature not found" }, 404);
+      const moved = moveRefusal(feature);
+      if (moved) return c.json(moved, 409);
       // A pipeline run names a lane. A card filed under none borrows the first, as a session does.
       const stageId =
         body.stageId ??
@@ -108,6 +111,8 @@ export function runRoutes(ctx: AppContext) {
       if (!TERMINAL.has(previous.status)) return c.json({ error: "run is still active" }, 409);
       // Same rule as starting a run: not on a card that has already finished.
       const [owner] = await db(c, ctx).select().from(features).where(eq(features.id, previous.featureId));
+      const moved = owner ? moveRefusal(owner) : null;
+      if (moved) return c.json(moved, 409);
       if (owner && (owner.status === "done" || owner.status === "cancelled")) {
         return c.json({ error: `feature is ${owner.status}; reopen it first` }, 409);
       }

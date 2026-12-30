@@ -49,6 +49,8 @@ pub struct Card {
     pub session: bool,
     /// The machine the card lives on; None for this Mac. Every action on it goes there.
     pub machine: Option<String>,
+    /// Where the card moved; this one is only a pointer.
+    pub moved_to: Option<String>,
     /// Its agent finished a turn and is held open for the next message.
     pub held: bool,
 }
@@ -105,13 +107,17 @@ pub fn lanes(board: &Board) -> Vec<Lane> {
             id: f.id.clone(),
             title: f.title.clone(),
             description: f.description.clone(),
-            note: run.and_then(|r| r.output.clone()).unwrap_or_default(),
+            note: match &f.moved_to {
+                Some(place) => format!("Moved to {place}."),
+                None => run.and_then(|r| r.output.clone()).unwrap_or_default(),
+            },
             status,
             run_id: run.and_then(|r| r.run_id.clone()),
             run_status: run.map(|r| r.status),
             pr: f.pr_number.map(|n| (n, f.pr_url.clone())),
             session: f.standalone && f.current_stage_id.is_none(),
             machine: None,
+            moved_to: f.moved_to.clone(),
             held: status == Status::Running && run.is_some_and(|r| r.waiting),
         }
     };
@@ -159,6 +165,30 @@ pub fn merge(lanes: &mut Vec<Lane>, machine: &str, theirs: Vec<Lane>) {
                 lanes.insert(at, lane);
             }
         }
+    }
+}
+
+/// A card that moved leaves a pointer on its old machine. Once the card itself
+/// is on the board from its new machine, it is drawn where the pointer was,
+/// and the pointer is not drawn at all.
+pub fn drop_pointers(lanes: &mut [Lane]) {
+    let live: std::collections::HashSet<String> = lanes.iter().flat_map(|l| &l.cards).filter(|c| c.moved_to.is_none()).map(|c| c.id.clone()).collect();
+    for lane in lanes.iter_mut() {
+        let mut out: Vec<Card> = Vec::with_capacity(lane.cards.len());
+        let cards = std::mem::take(&mut lane.cards);
+        let mut twins: HashMap<String, Card> = cards.iter().filter(|c| c.moved_to.is_none()).map(|c| (c.id.clone(), c.clone())).collect();
+        for c in &cards {
+            if c.moved_to.is_some() {
+                if let Some(twin) = twins.remove(&c.id) {
+                    out.push(twin);
+                } else if !live.contains(&c.id) {
+                    out.push(c.clone());
+                }
+            } else if twins.remove(&c.id).is_some() {
+                out.push(c.clone());
+            }
+        }
+        lane.cards = out;
     }
 }
 
