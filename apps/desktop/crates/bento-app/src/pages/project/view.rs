@@ -1097,9 +1097,11 @@ pub fn toolbar(s: &State, _cx: &mut Cx<State>, _t: &Tokens, k: &Kit) -> Option<E
     }
     s.chat.chat.as_ref()?;
     let name = match (&s.chat.form, &s.chat.page.open) {
+        (Some(f), _) if f.brief => "Project settings",
         (Some(_), Some(_)) => "Show threads",
         (Some(_), None) => "Close project settings",
         (None, _) => "Project settings",
     };
-    Some(icons::button(&icons::SETTINGS, name).on_press(super::toggle_form).build(k).key("project-settings-toggle"))
+    let busy = s.chat.form.as_ref().is_some_and(|f| f.busy);
+    Some(icons::button(&icons::SETTINGS, name).disabled(busy).on_press(super::toggle_settings).build(k).key("project-settings-toggle"))
 }
