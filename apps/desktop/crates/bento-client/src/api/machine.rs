@@ -1,4 +1,4 @@
-//! `GET /api/machine`: the computer a local server runs on, for the Machines
+//! `GET /api/machine`: the computer a local server runs on, for the Server
 //! page. A server started with `bento serve --remote` answers it only with
 //! its access token.
 

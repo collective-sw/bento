@@ -185,7 +185,7 @@ Examples
 
   bento remote setup
       On a VM: keep a server running for your Mac to connect to, over SSH.
-      The Bento app's Settings, Machines takes user@host and the token.
+      The Bento app's Settings, Server takes user@host and the token.
 
   bento login --server bento://10.0.0.5:4400#bnt_...
       Use a machine on your private network, or over Tailscale.

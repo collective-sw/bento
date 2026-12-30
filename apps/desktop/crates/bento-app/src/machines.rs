@@ -18,7 +18,7 @@ use crate::tunnel::{self, Tunnel};
 
 /// What `bento remote setup` serves on unless told otherwise.
 pub const DEFAULT_PORT: u16 = 4400;
-const CHECK_EVERY: f64 = 15.0;
+pub const CHECK_EVERY: f64 = 15.0;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "via", rename_all = "camelCase")]

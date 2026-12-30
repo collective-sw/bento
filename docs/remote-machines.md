@@ -45,7 +45,7 @@ Remote machines are a beta feature. Serving with `--remote` turns beta features 
 
 The server listens on loopback only, so nothing on the network can reach it, and SSH carries every request. Your SSH keys and config are used as they are: if `ssh you@devbox` works in Terminal without a password, the app can connect.
 
-**Bento app.** Turn on beta features, then open Settings, Machines, Add a machine. Type the SSH address (`you@devbox`, or `you@devbox:2222` for another SSH port), the Bento port if it is not 4400, and the token. The app opens `ssh -N -L` to the machine on a free local port, reconnects with backoff when the connection drops, and stops trying when the host key changed or the machine refused your keys, because only you can fix those. A first connection to a host trusts its key the way answering "yes" in Terminal would.
+**Bento app.** Turn on beta features, then open Settings, Server and press the plus. Type the SSH address (`you@devbox`, or `you@devbox:2222` for another SSH port), the Bento port if it is not 4400, and the token. The app opens `ssh -N -L` to the machine on a free local port, reconnects with backoff when the connection drops, and stops trying when the host key changed or the machine refused your keys, because only you can fix those. A first connection to a host trusts its key the way answering "yes" in Terminal would. Each server on the page has a heartbeat that follows a check every 15 seconds: it beats while the server answers and goes flat when it does not.
 
 **Terminal.**
 
@@ -135,4 +135,4 @@ The machine it left keeps a pointer row ("Moved to devbox. It continues there.")
 
 - Swarms, Artifacts and Analytics show this Mac only.
 - No TLS. Use SSH anywhere that is not a private network.
-- The Bento app does not install or update Bento on the machine. When the versions differ, Settings, Machines says so.
+- The Bento app does not install or update Bento on the machine. When the versions differ, Settings, Server says so.
