@@ -9,6 +9,7 @@ use rune_kit::Kit;
 use crate::icons;
 use crate::metal::{self, orb};
 use crate::pages::sessions::{ago, now_unix};
+use crate::screens::parts::live_label;
 use crate::state::{Screen, State};
 use crate::theme::{Tokens, Touch, label};
 
@@ -62,6 +63,10 @@ fn chip(text: String, color: rune::color::Color, t: &Tokens) -> El {
     row().px(7.0).py(2.0).radius(5.0).fill(t.raised).child(label(text, 11.5, 500.0, color))
 }
 
+fn live_chip(text: String, t: &Tokens) -> El {
+    row().px(7.0).py(2.0).radius(5.0).fill(t.raised).child(live_label(text, 11.5, 500.0, t))
+}
+
 fn plural(n: usize, one: &str, many: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
 }
@@ -95,8 +100,8 @@ fn card(s: &State, x: &ChatSession, threads: &[ChatThread], now: i64, t: &Tokens
             None => label(crate::agent_marks::letters(&a.cli), 9.5, 650.0, t.faint),
         };
         let model = crate::screens::model_picker::model_name(s, &a.cli, &a.model);
-        let line = if running { format!("{model} · working") } else { model };
-        text = text.child(row().gap(6.0).center_y().child(mark).child(label(line, 11.5, 400.0, t.faint).truncate().shrink().min_w(0.0)));
+        let line = if running { live_label(format!("{model} · working"), 11.5, 400.0, t) } else { label(model, 11.5, 400.0, t.faint).truncate().shrink().min_w(0.0) };
+        text = text.child(row().gap(6.0).center_y().child(mark).child(line));
     }
     let mut chips = row().gap(6.0).center_y().flex_wrap().mt(6.0);
     if x.waiting_for_person {
@@ -106,7 +111,7 @@ fn card(s: &State, x: &ChatSession, threads: &[ChatThread], now: i64, t: &Tokens
         chips = chips.child(chip(format!("{needs} needs you"), t.gated, t));
     }
     if working > 0 {
-        chips = chips.child(chip(format!("{working} working"), t.running, t));
+        chips = chips.child(live_chip(format!("{working} working"), t));
     }
     if review > 0 {
         chips = chips.child(chip(format!("{review} to review"), t.succeeded, t));

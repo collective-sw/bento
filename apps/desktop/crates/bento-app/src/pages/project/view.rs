@@ -7,6 +7,7 @@ use crate::icons;
 use crate::metal::{self, orb};
 use crate::pages::sessions::view::{composer, harness_name, session_with};
 use crate::pages::sessions::{HARNESSES, ago, now_unix};
+use crate::screens::parts::live_label;
 use crate::state::State;
 use crate::theme::{Tokens, Touch, label};
 
@@ -338,9 +339,9 @@ fn threads(p: &super::PageState, chat: &ProjectChat, t: &Tokens, k: &Kit) -> El 
         if rows.is_empty() {
             continue;
         }
-        list = list.child(
-            el().key(format!("project-group-{name}")).pt(14.0).pb(4.0).px(10.0).child(label(format!("{name} · {}", rows.len()), 11.0, 500.0, t.faint)),
-        );
+        let words = format!("{name} · {}", rows.len());
+        let heading = if state == ThreadState::Working { live_label(words, 11.0, 500.0, t) } else { label(words, 11.0, 500.0, t.faint) };
+        list = list.child(el().key(format!("project-group-{name}")).pt(14.0).pb(4.0).px(10.0).child(heading));
         for thread in rows {
             list = list.child(thread_row(thread, open == Some(thread.id.as_str()), now, t));
         }
@@ -492,7 +493,7 @@ fn pull_row(pr: &ProjectPull, p: &super::PageState, now: i64, t: &Tokens, k: &Ki
     let mut facts = row().gap(6.0).center_y().grow(1.0).shrink().min_w(0.0).pl(20.0);
     facts = facts.child(label(format!("#{} · {}", pr.number, pr.repository), 11.5, 400.0, t.dim).truncate().shrink());
     if pr.working {
-        facts = facts.child(label("· its thread is working", 11.5, 400.0, t.dim).truncate().shrink());
+        facts = facts.child(live_label("· its thread is working", 11.5, 400.0, t));
     } else if let Some((words, color)) = status {
         facts = facts.child(label("·", 11.5, 400.0, t.dim)).child(label(words, 11.5, 450.0, color).truncate().shrink());
     }
@@ -664,7 +665,8 @@ fn started_group<'a>(titles: &[&str], find: &dyn Fn(&str) -> Option<&'a ChatThre
             .child(el().w(12.0).center().child(x.map_or_else(|| rune::icon(&icons::CHAT, 11.0).color(t.dim), |x| mark(x.state, t))))
             .child(label((*title).to_owned(), 12.5, 500.0, t.text).truncate().grow(1.0).shrink());
         if let Some(x) = x {
-            r = r.child(label(state_word(x.state), 11.5, 400.0, t.dim));
+            let word = state_word(x.state);
+            r = r.child(if x.state == ThreadState::Working { live_label(word, 11.5, 400.0, t) } else { label(word, 11.5, 400.0, t.dim) });
         }
         r = r.child(icons::chevron(false, 10.0, t.faint));
         if open {

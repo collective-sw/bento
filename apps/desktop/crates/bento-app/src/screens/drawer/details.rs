@@ -8,6 +8,7 @@ use super::Review;
 use crate::model::LaneKind;
 use crate::pages::artifacts::{Load, created_label};
 use crate::pages::sessions::{ago, now_unix, run_words, token_count};
+use crate::screens::parts::live_label;
 use crate::state::State;
 use crate::theme::{Tokens, label, mono};
 
@@ -112,13 +113,15 @@ fn run_row(r: &Review, run: &AgentRun, now: i64, t: &Tokens) -> El {
     if let Some(cost) = run.cost_usd {
         tail = format!("{tail} · ${cost:.2}");
     }
+    let words = format!("{agent} {}", run_words(run.status));
+    let state = if run.status.is_active() { live_label(words, 12.5, 400.0, t) } else { label(words, 12.5, 400.0, t.text).truncate().shrink() };
     let mut c = col().key(format!("run-{}", run.id)).w_full().gap(3.0).child(
         row()
             .w_full()
             .gap(8.0)
             .center_y()
             .child(dot(color))
-            .child(label(format!("{agent} {}", run_words(run.status)), 12.5, 400.0, t.text).truncate().shrink())
+            .child(state)
             .child(spacer())
             .child(label(tail, 11.5, 400.0, t.faint)),
     );
