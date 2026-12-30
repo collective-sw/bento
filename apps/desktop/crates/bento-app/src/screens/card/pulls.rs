@@ -13,6 +13,10 @@ use crate::theme::{Tokens, label};
 
 const NOTHING_TO_PUBLISH: &str = "Nothing to publish: the branch has no commits beyond the base branch.";
 const NOT_COMMITTED: &str = "Nothing to publish yet: the agent's changes are not committed. Ask it to commit them, then create the pull request.";
+/// What Create PR asks a session's agent when its work is not committed. The agent opens the
+/// pull request with its own command; a card in a stage has none.
+pub const COMMIT_AND_OPEN: &str = "Commit your work and open the pull request.";
+pub const ASKED_TO_COMMIT: &str = "Nothing is committed yet, so the agent was asked to commit its work and open the pull request.";
 pub const REPOSITORY_SETUP_MESSAGE: &str = "This project has no repositories, so agents cannot run. Open Repositories in the top bar and add one.";
 const NO_BRANCH: &str = "Run an agent on this card first.";
 const NO_GITHUB: &str = "Needs a GitHub connection. Save a GitHub token under Settings, GitHub.";
@@ -110,6 +114,13 @@ pub fn published(s: &mut State, feature: &str, result: Result<Published, String>
             return;
         }
     };
+    let session = s.card.feature.as_deref() == Some(feature)
+        && s.selected.as_deref() == Some(feature)
+        && s.card.detail.as_ref().is_some_and(|d| d.feature.standalone && d.feature.current_stage_id.is_none());
+    if session && !p.uncommitted.is_empty() && crate::data::answer(s, COMMIT_AND_OPEN.into()) {
+        s.toast(ASKED_TO_COMMIT);
+        return;
+    }
     if let Some(note) = publish_toast(&p) {
         s.toast(note);
     }
