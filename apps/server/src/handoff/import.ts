@@ -30,7 +30,7 @@ import { artifactStorageKey } from "../orchestrator/capture-artifacts.js";
 import { workBranch } from "../orchestrator/branch-rotation.js";
 import { firstRemoteUrl } from "../orchestrator/repo-remote.js";
 import { repositoryKey } from "../repository-identity.js";
-import { localLoginStatus } from "../routes/settings.js";
+import { agentSignIn, savedAccess, signInRefusal } from "../agent-sign-in.js";
 import { toolAvailability } from "../tool-availability.js";
 import {
   ArchiveReader,
@@ -235,10 +235,10 @@ export async function checkHandoff(ctx: AppContext, input: CheckInput): Promise<
       refuse("agent", `${agent.cli} is not a harness ${here} knows.`);
     } else {
       const found = await toolAvailability(ctx, ctx.drivers.default, [guidance.binary]);
-      const login = await localLoginStatus(cli.data, os.homedir()).catch(() => null);
+      const access = await agentSignIn(cli.data, await savedAccess(ctx), agent.model);
       if (found && found[guidance.binary] === false) refuse("agent", `${guidance.label} is not installed on ${here}. Install it there, sign in, then try again.`);
-      else if (!login?.signedIn) refuse("agent", `${guidance.label} is not signed in on ${here}. Sign in there, then try again.`);
-      else ok("agent", `${guidance.label} is installed and signed in on ${here}.`);
+      else if (access.signedIn === false) refuse("agent", signInRefusal(guidance.label, access.needs, here));
+      else ok("agent", access.signedIn ? `${guidance.label} is installed and signed in on ${here}.` : `${guidance.label} is installed on ${here}.`);
     }
   }
   if (agent) {
