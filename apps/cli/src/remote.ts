@@ -173,7 +173,14 @@ interface MachineInfo {
   remoteAccess: boolean;
   dataDirFreeBytes: number | null;
   migrations: { applied: number; known: number } | null;
-  agents: { label: string; installed: boolean | null; signedIn: boolean }[];
+  agents: { label: string; installed: boolean | null; signedIn: boolean | null; needs?: string | null }[];
+}
+
+function signInWords(agent: MachineInfo["agents"][number]): string {
+  if (agent.signedIn === null) return "sign in unknown";
+  if (agent.signedIn) return "signed in";
+  if (agent.needs === "key") return "needs an API key";
+  return agent.needs === "sharing" ? "login sharing is off" : "not signed in";
 }
 
 async function printStatus(options: CliOptions): Promise<void> {
@@ -202,6 +209,6 @@ async function printStatus(options: CliOptions): Promise<void> {
   console.log(`token\t${hasRemoteToken(options.dataDir) ? "set" : "none"}`);
   for (const agent of info.agents) {
     const installed = agent.installed === null ? "unknown" : agent.installed ? "installed" : "not installed";
-    console.log(`${agent.label}\t${installed}\t${agent.signedIn ? "signed in" : "not signed in"}`);
+    console.log(`${agent.label}\t${installed}\t${signInWords(agent)}`);
   }
 }
