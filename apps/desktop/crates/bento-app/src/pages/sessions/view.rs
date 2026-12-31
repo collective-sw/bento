@@ -873,7 +873,7 @@ pub(crate) fn composer(s: &State, c: &Compose, alone: bool, heading: &str, t: &T
     if let Some(e) = &c.error {
         card = card.child(label(e.clone(), 12.5, 450.0, t.failed).wrap().selectable(true).key("compose-error"));
     }
-    if let Some(line) = crate::screens::machine_picker::progress(s, "compose-machine-progress", Some(cli), t, k) {
+    if let Some(line) = crate::screens::machine_picker::progress(s, "compose-machine-progress", Some(cli), super::start, t, k) {
         card = card.child(line);
     }
     card = crate::attach::drop_target(card.child(tools), Target::Compose, c.busy);

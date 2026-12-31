@@ -20,7 +20,7 @@ Any Mac or Linux computer works. On that machine:
 
 2. **Sign in to the agents you want there.** Install each CLI and sign in once, for example by running `claude` or `codex`. Your sign ins stay on your own computer and are never copied, so the machine needs its own.
 
-3. **Give git access to your repositories.** Repositories are cloned and pushed there with the machine's own git credentials. For GitHub, `gh auth login` followed by `gh auth setup-git` is enough, and so is an SSH key that GitHub knows. Check it with `git ls-remote <your repository's address>`: it has to answer without asking for a password.
+3. **Give git access to your repositories.** You can leave this until Bento asks. The first time the machine may not read a repository, the app shows that machine's SSH public key: copy it, add it to your GitHub account, and press Try again. You do this once per machine. The machine makes the key itself (`~/.ssh/id_ed25519`, never replacing one that is there), and the private half never leaves it. A repository whose address on your computer is `https://` is then cloned over SSH. If the machine's git can already read your repositories, for example through `gh auth login` and `gh auth setup-git`, nothing is asked.
 
 4. **Start Bento there.**
 
@@ -83,7 +83,7 @@ Once a machine is added, the new session composer, the board's New card and a ne
 
 The first time you pick a machine for a project it does not have yet, the app puts the project there before it starts the work, and the composer says what it is doing ("Cloning app on devbox: receiving objects 45%"):
 
-1. The machine clones each of the project's repositories into `repos/<name>` in its data directory, from the same remote this Mac's checkout uses, with the machine's own git credentials (its SSH keys, its credential helper). Nothing from this Mac is sent: no keys, no tokens, no sign ins. Git never prompts: a clone that needs a password fails and says why.
+1. The machine clones each of the project's repositories into `repos/<name>` in its data directory, from the same remote this Mac's checkout uses, with the machine's own git credentials (its credential helper, or its SSH key, which is tried for an `https://` address too). Nothing from this Mac is sent: no keys, no tokens, no sign ins. Git never prompts: when the machine may not read a repository, the app shows its public key to add to your git host.
 2. It creates the project there with the same repository names and default branches.
 3. It gives the new project this project's lanes, and adds your agents (harness, model, skill) that the machine does not have. An agent it already has under the same name is left as it is.
 
@@ -107,7 +107,7 @@ A session or a card can move to another machine and come back: the button with a
 
 The sheet names what moves, says what the move carries, and lists where it can go, each place that cannot take it with the reason. Before anything moves the chosen machine is asked whether it can take it, and the sheet shows only what stops the move: another branch of the same name with other commits, an agent that is not installed or signed in there, Bento versions or databases that do not match, or no room.
 
-A machine that does not have the project yet says "Clones the project there first". The move then starts by cloning each repository there with the machine's own git credentials and creating the project, the same way starting a session on that machine does. If the clone fails, nothing is moved: the session stays where it was, and the sheet says why in one sentence and to clone the repository on the machine, then try again.
+A machine that does not have the project yet says "Clones the project there first". The move then starts by cloning each repository there with the machine's own git credentials and creating the project, the same way starting a session on that machine does. If the clone fails, nothing is moved: the session stays where it was, and the sheet says why, or shows the machine's SSH key when that is what is missing.
 
 Where the machine lacks the commit the branch starts from, even after a fetch, the whole history travels. The agent's own session travels too where it can (Claude Code on the local process driver, on both sides); otherwise the agent starts a new session there, given the conversation so far. A card whose lane the machine does not have arrives without one.
 

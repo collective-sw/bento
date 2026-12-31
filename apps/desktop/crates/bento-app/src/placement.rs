@@ -191,7 +191,27 @@ pub enum Step {
     Creating,
     Copying,
     Done(String),
-    Failed(String),
+    Failed(Failure),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Failure {
+    Said(String),
+    NoAccess(GitAccess),
+}
+
+impl From<String> for Failure {
+    fn from(why: String) -> Failure {
+        Failure::Said(why)
+    }
+}
+
+/// A repository a machine's git may not read, and the machine's SSH key that would let it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitAccess {
+    pub repo: String,
+    pub host: String,
+    pub key: String,
 }
 
 #[derive(Clone, Debug)]
@@ -207,7 +227,8 @@ pub fn step_words(step: &Step, machine: &str) -> String {
         Step::Creating => format!("Creating the project on {machine}"),
         Step::Copying => format!("Copying the lanes and agents to {machine}"),
         Step::Done(_) => format!("Ready on {machine}"),
-        Step::Failed(why) => format!("Could not set up the project on {machine}. {why}"),
+        Step::Failed(Failure::Said(why)) => format!("Could not set up the project on {machine}. {why}"),
+        Step::Failed(Failure::NoAccess(a)) => crate::screens::git_access::title(a, machine),
     }
 }
 
@@ -268,7 +289,7 @@ pub fn provision(s: &mut State, machine: &str) -> bool {
 }
 
 /// `stop` is asked between polls of a clone; the machine finishes a clone it started either way.
-pub fn put_on(local: &Client, remote: &Client, mine: &Catalogued, send: &impl Fn(Step), stop: &dyn Fn() -> bool) -> Result<String, String> {
+pub fn put_on(local: &Client, remote: &Client, mine: &Catalogued, send: &impl Fn(Step), stop: &dyn Fn() -> bool) -> Result<String, Failure> {
     // A project made there since the last check is used, not made twice.
     let there = catalogue(remote)?;
     if let Some(id) = match_projects(std::slice::from_ref(mine), &there).remove(&mine.id) {
@@ -282,15 +303,18 @@ pub fn put_on(local: &Client, remote: &Client, mine: &Catalogued, send: &impl Fn
         while job.status == CloneStatus::Cloning {
             std::thread::sleep(std::time::Duration::from_millis(600));
             if stop() {
-                return Err(STOPPED.into());
+                return Err(STOPPED.to_owned().into());
             }
             job = remote.clone_status(&job.id).map_err(err)?;
             send(Step::Cloning { repo: r.name.clone(), phase: job.phase.clone(), percent: job.percent });
         }
         if job.status == CloneStatus::Failed {
-            return Err(job.error.unwrap_or_else(|| "Git did not say why.".into()));
+            return Err(match job.access {
+                Some(a) => Failure::NoAccess(GitAccess { repo: r.name.clone(), host: a.host, key: a.public_key }),
+                None => job.error.unwrap_or_else(|| "Git did not say why.".into()).into(),
+            });
         }
-        let path = job.path.ok_or("The clone finished without a folder.")?;
+        let path = job.path.ok_or_else(|| "The clone finished without a folder.".to_owned())?;
         repositories.push(ClonedRepository { local_path: path, name: r.name.clone(), default_branch: r.default_branch.clone() });
     }
     send(Step::Creating);
@@ -447,6 +471,12 @@ pub type BoardStreams = HashMap<(String, String, String), StreamHandle>;
 
 /// For fixture scenes: this Mac's "bento" is on devbox as "bento", gpu-box has no
 /// copy, and `machine` (if any) is the one picked for it.
+impl GitAccess {
+    pub fn sample(repo: &str) -> GitAccess {
+        GitAccess { repo: repo.into(), host: "github.com".into(), key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDcgcDvdYUPdf36ukozFQHaQ4qB5HPbzCFlBWJHoAl6 bento@gpu-box".into() }
+    }
+}
+
 pub fn sample(s: &mut State, machine: Option<&str>) {
     let repo = |id: &str| RepositoryIdentity {
         id: id.into(),
@@ -508,7 +538,7 @@ mod tests {
         let s = Step::Cloning { repo: "app".into(), phase: Some("Receiving objects".into()), percent: Some(45) };
         assert_eq!(step_words(&s, "devbox"), "Cloning app on devbox: receiving objects 45%");
         assert_eq!(step_words(&Step::Cloning { repo: "app".into(), phase: None, percent: None }, "devbox"), "Cloning app on devbox");
-        assert!(step_words(&Step::Failed("Permission denied (publickey).".into()), "devbox").ends_with("Permission denied (publickey)."));
+        assert!(step_words(&Step::Failed(Failure::Said("Permission denied (publickey).".into())), "devbox").ends_with("Permission denied (publickey)."));
     }
 
     /// Against two real servers: BENTO_PLACEMENT_TEST_LOCAL (this Mac's, with

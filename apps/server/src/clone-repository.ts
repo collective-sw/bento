@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { machinePublicKey } from "./machine-key.js";
 import { remoteParts, repositoryKey } from "./repository-identity.js";
 
 const run = promisify(execFile);
@@ -29,8 +30,15 @@ export interface CloneJob {
   path: string | null;
   /** Git's last words when it failed. */
   error: string | null;
+  /** Set when git was refused: the host, and this machine's key to add to the person's account there. */
+  access: CloneAccess | null;
   /** An earlier clone of the same remote was already there. */
   reused: boolean;
+}
+
+export interface CloneAccess {
+  host: string;
+  publicKey: string;
 }
 
 const MAX_URL = 1000;
@@ -92,6 +100,8 @@ export interface CloneOptions {
   timeoutMs?: number;
   /** The longest git may say nothing before the clone is stopped. */
   quietMs?: number;
+  /** Where this machine's SSH key is, for a test. */
+  sshFolder?: string;
 }
 
 const DEFAULT_TIMEOUT_MS = 30 * 60_000;
@@ -128,13 +138,13 @@ export class CloneJobs {
       const target = path.join(root, name);
       if (await exists(target)) {
         if (key !== null && (await originKey(target)) === key) {
-          const job: CloneJob = { id, url, name, status: "done", phase: null, percent: 100, path: target, error: null, reused: true };
+          const job: CloneJob = { id, url, name, status: "done", phase: null, percent: 100, path: target, error: null, access: null, reused: true };
           this.jobs.set(id, { job, key, finishedAt: Date.now() });
           return job;
         }
         continue;
       }
-      const job: CloneJob = { id, url, name, status: "cloning", phase: null, percent: null, path: null, error: null, reused: false };
+      const job: CloneJob = { id, url, name, status: "cloning", phase: null, percent: null, path: null, error: null, access: null, reused: false };
       const entry = { job, key, finishedAt: null as number | null };
       this.jobs.set(id, entry);
       void this.clone(job, path.join(root, `.cloning-${id}`), target).finally(() => {
@@ -152,11 +162,18 @@ export class CloneJobs {
       "protocol.ssh.allow=always",
       ...(this.options.gitConfig ?? []),
     ].flatMap((setting) => ["-c", setting]);
-    const args = [...config, "clone", "--progress", "--no-recurse-submodules", "--", job.url, partial];
-    const outcome = await runGit(args, this.options, (phase, percent) => {
-      job.phase = phase;
-      job.percent = percent;
-    });
+    const cloneFrom = (url: string) =>
+      runGit([...config, "clone", "--progress", "--no-recurse-submodules", "--", url, partial], this.options, (phase, percent) => {
+        job.phase = phase;
+        job.percent = percent;
+      });
+    let outcome = await cloneFrom(job.url);
+    // An SSH key is the one credential that needs nothing installed, so it serves an https address too.
+    const ssh = sshAddress(job.url);
+    if (!outcome.ok && outcome.refused && ssh) {
+      const second = await cloneFrom(ssh);
+      if (second.ok) outcome = second;
+    }
     let failure = outcome.ok ? null : outcome.error;
     if (outcome.ok) {
       try {
@@ -170,8 +187,13 @@ export class CloneJobs {
       }
     }
     await rm(partial, { recursive: true, force: true }).catch(() => {});
-    job.status = "failed";
+    if (!outcome.ok && outcome.refused) {
+      const host = remoteParts(job.url)?.host;
+      const publicKey = await machinePublicKey(this.options.sshFolder).catch(() => null);
+      if (host && publicKey) job.access = { host, publicKey };
+    }
     job.error = failure;
+    job.status = "failed";
   }
 
   private prune(): void {
@@ -189,7 +211,7 @@ function runGit(
   args: string[],
   options: CloneOptions,
   onProgress: (phase: string, percent: number) => void,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<{ ok: true } | { ok: false; refused: boolean; error: string }> {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     GIT_TERMINAL_PROMPT: "0",
@@ -238,24 +260,36 @@ function runGit(
     child.on("error", (error) => {
       clearTimeout(total);
       clearTimeout(quiet);
-      resolve({ ok: false, error: `Could not run git: ${error.message}` });
+      resolve({ ok: false, refused: false, error: `Could not run git: ${error.message}` });
     });
     child.on("close", (code) => {
       clearTimeout(total);
       clearTimeout(quiet);
       if (buffer.trim() && !PROGRESS.test(buffer.trim())) said.push(buffer.trim());
       if (code === 0 && !stopped) return resolve({ ok: true });
-      if (stopped) return resolve({ ok: false, error: stopped });
+      if (stopped) return resolve({ ok: false, refused: false, error: stopped });
       const words = said.slice(-6).join(" ");
-      resolve({ ok: false, error: cloneFailureWords(words) || `git clone exited with code ${code}.` });
+      resolve({ ok: false, refused: REFUSED.test(words), error: cloneFailureWords(words) || `git clone exited with code ${code}.` });
     });
   });
 }
 
+const REFUSED = /could not read Username|Authentication failed|terminal prompts disabled|Permission denied \(publickey/i;
+
+/** The ssh form of an https address, or null when it has none that can be worked out. */
+export function sshAddress(url: string): string | null {
+  const parts = url.includes("://") ? remoteParts(url) : null;
+  if (parts?.scheme !== "https" || parts.port !== null) return null;
+  return `git@${parts.host}:${parts.path.replace(/^\/+/, "")}`;
+}
+
 /** Git's refusal in words a person can act on, when it is one of the common ones. */
 export function cloneFailureWords(said: string): string {
-  if (/could not read Username|Authentication failed|terminal prompts disabled|Permission denied \(publickey|Host key verification failed/i.test(said)) {
-    return "This machine has no git credentials that can read the repository. Check the address, then give the machine access: sign in with gh auth login, or add its SSH key to your git host.";
+  if (REFUSED.test(said)) {
+    return "This machine has no git credentials that can read the repository. Add an SSH key without a passphrase there, and to your account on the git host, then try again.";
+  }
+  if (/Host key verification failed/i.test(said)) {
+    return "The git host's SSH key is not the one this machine knows. Check that it changed, remove the old one there with ssh-keygen -R, then try again.";
   }
   if (/Repository not found|repository '.*' not found|does not appear to be a git repository/i.test(said)) {
     return "The repository was not found from this machine. Check the address, and that the machine's git account can see it.";
