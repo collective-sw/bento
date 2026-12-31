@@ -163,6 +163,12 @@ export async function agentSignIn(
   return own === false ? no("login") : { signedIn: own, needs: null };
 }
 
+export function signInRefusal(label: string, needs: AgentSignIn["needs"], here: string): string {
+  if (needs === "key") return `${label} needs an API key on ${here}.`;
+  if (needs === "sharing") return `${label} cannot use the logins on ${here}. Turn on login sharing there, then try again.`;
+  return `${label} is not signed in on ${here}. Sign in there, then try again.`;
+}
+
 function keyNames(adapter: AgentAdapter, model?: string): string[] {
   const names = credentialNamesFor(adapter, model);
   if (model) return [...names.required, ...names.alternatives, ...(names.ollama === "never" ? [] : ["OLLAMA_API_KEY", "OLLAMA_BASE_URL"])];

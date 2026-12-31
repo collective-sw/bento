@@ -22,6 +22,7 @@ import { PROJECT_FILES_MAX, projectFileKey } from "../orchestrator/project-conte
 import { HandoffRefused, WORKSTREAM_FORMAT, type WorkstreamCardRows } from "./archive.js";
 import { agentCwd, ignoredSentence, sessionFile } from "./export.js";
 import {
+  type Say,
   checkAgent,
   checkDisk,
   checkMcp,
@@ -218,8 +219,15 @@ export async function checkWorkstream(ctx: AppContext, input: WorkstreamCheckInp
   if (plan.threads.length) {
     ok("threads", `${plural(plan.threads.length, "thread moves", "threads move")} with the chat${done ? `, ${done} of them finished` : ""}.`);
   }
-  const harnesses = new Set([...(plan.agent ? [plan.agent.cli] : []), ...working.flatMap((t) => (t.agent ? [t.agent.cli] : []))]);
-  for (const cli of harnesses) await checkAgent(ctx, cli, here, { refuse, ok });
+  const agents = [plan.agent, ...working.map((t) => t.agent)].filter((a) => a !== null);
+  const said = new Set<string>();
+  const once = (say: Say): Say => (kind, message) => {
+    if (!said.has(message)) say(kind, message);
+    said.add(message);
+  };
+  for (const agent of new Map(agents.map((a) => [`${a.cli} ${a.model}`, a])).values()) {
+    await checkAgent(ctx, agent, here, { refuse: once(refuse), ok: once(ok) });
+  }
   if (plan.agent) {
     if (plan.sessionRecord && takesSessionRecords(ctx, plan.agent.cli)) ok("session", "The chat's agent session moves too, so it remembers the conversation.");
     else warn("session", `The chat's agent starts a new session on ${here}, given the conversation so far.`);

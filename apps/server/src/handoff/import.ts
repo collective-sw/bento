@@ -30,7 +30,7 @@ import { artifactStorageKey } from "../orchestrator/capture-artifacts.js";
 import { workBranch } from "../orchestrator/branch-rotation.js";
 import { firstRemoteUrl } from "../orchestrator/repo-remote.js";
 import { repositoryKey } from "../repository-identity.js";
-import { localLoginStatus } from "../routes/settings.js";
+import { agentSignIn, savedAccess, signInRefusal } from "../agent-sign-in.js";
 import { toolAvailability } from "../tool-availability.js";
 import {
   ArchiveReader,
@@ -243,7 +243,7 @@ export async function checkHandoff(ctx: AppContext, input: CheckInput): Promise<
   }
 
   const agent = plan.agent;
-  if (agent) await checkAgent(ctx, agent.cli, here, { refuse, ok });
+  if (agent) await checkAgent(ctx, agent, here, { refuse, ok });
   if (agent) {
     const record = plan.sessionRecord && takesSessionRecords(ctx, agent.cli);
     if (record) ok("session", "The agent's own session moves too, so it remembers the conversation.");
@@ -256,7 +256,7 @@ export async function checkHandoff(ctx: AppContext, input: CheckInput): Promise<
   return result;
 }
 
-type Say = (kind: CheckItem["kind"], message: string) => void;
+export type Say = (kind: CheckItem["kind"], message: string) => void;
 
 export async function checkVersions(ctx: AppContext, plan: { migrations: number; version: string | null }, source: string, here: string, refuse: Say): Promise<void> {
   const migrations = await migrationStatus(ctx.pool).then((m) => m.applied, () => 0);
@@ -268,16 +268,16 @@ export async function checkVersions(ctx: AppContext, plan: { migrations: number;
 }
 
 /** Whether this machine can run the harness: installed, and signed in. */
-export async function checkAgent(ctx: AppContext, harness: string, here: string, say: { refuse: Say; ok: Say }): Promise<void> {
-  if (harness === "fake") return;
-  const cli = agentCli.safeParse(harness);
-  const guidance = modelGuidanceFor(harness);
-  if (!cli.success || !guidance) return say.refuse("agent", `${harness} is not a harness ${here} knows.`);
+export async function checkAgent(ctx: AppContext, agent: { cli: string; model: string }, here: string, say: { refuse: Say; ok: Say }): Promise<void> {
+  if (agent.cli === "fake") return;
+  const cli = agentCli.safeParse(agent.cli);
+  const guidance = modelGuidanceFor(agent.cli);
+  if (!cli.success || !guidance) return say.refuse("agent", `${agent.cli} is not a harness ${here} knows.`);
   const found = await toolAvailability(ctx, ctx.drivers.default, [guidance.binary]);
-  const login = await localLoginStatus(cli.data, os.homedir()).catch(() => null);
+  const access = await agentSignIn(cli.data, await savedAccess(ctx), agent.model);
   if (found && found[guidance.binary] === false) say.refuse("agent", `${guidance.label} is not installed on ${here}. Install it there, sign in, then try again.`);
-  else if (!login?.signedIn) say.refuse("agent", `${guidance.label} is not signed in on ${here}. Sign in there, then try again.`);
-  else say.ok("agent", `${guidance.label} is installed and signed in on ${here}.`);
+  else if (access.signedIn === false) say.refuse("agent", signInRefusal(guidance.label, access.needs, here));
+  else say.ok("agent", access.signedIn ? `${guidance.label} is installed and signed in on ${here}.` : `${guidance.label} is installed on ${here}.`);
 }
 
 export async function checkMcp(ctx: AppContext, names: string[], here: string, warn: Say): Promise<void> {
