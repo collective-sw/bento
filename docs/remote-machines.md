@@ -30,6 +30,8 @@ Any Mac or Linux computer works. On that machine:
 
 This creates an access token, installs `bento serve --remote` as a systemd user service on `127.0.0.1:4400`, starts it, and prints the token once. Keep the token: only its sha256 hash is stored, in `remote-access.json` in the data directory, readable by you alone. Without systemd, `setup` prints the command to keep running yourself (under tmux, launchd, or your own service manager). The service keeps running after you log out. If the account may not turn that on, `setup` prints the command that does.
 
+Agents there use the sign ins you made on that machine, or API keys. To keep agents on API keys only, start the server with `BENTO_SHARE_AGENT_AUTH=false`. `bento remote status` says how each agent stands.
+
 `bento serve --remote` does the same thing in the foreground, and `--port` changes the port.
 
 Remote machines are a beta feature. Serving with `--remote` turns beta features on for that machine. In the app on your own computer, turn them on yourself: Settings, Local Bento, "Try beta and experimental features".
