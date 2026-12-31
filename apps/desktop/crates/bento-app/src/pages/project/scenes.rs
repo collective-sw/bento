@@ -330,6 +330,10 @@ pub const SCENES: &[Scene] = &[
         }
         s.chat.current = Some("chat-billing".into());
     }),
+    ("machines/workstream-open", |s| {
+        workstreams_on_machines(s);
+        s.chat.listing = false;
+    }),
     ("machines/workstream-open-moved", |s| {
         workstreams_on_machines(s);
         s.chat.listing = false;

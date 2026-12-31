@@ -334,6 +334,7 @@ pub const SCENES: &[Scene] = &[
             }
         }
     }),
+    ("sessions/machines-open-local", machines_open),
     ("sessions/archived-footer", base),
     ("sessions/agent-menu", |s| agent_typed(s, "/agent-")),
     ("sessions/agent-menu-typed", |s| agent_typed(s, "/agent-re")),
