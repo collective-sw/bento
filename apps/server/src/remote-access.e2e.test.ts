@@ -188,7 +188,7 @@ test("with remote access on, the right token is accepted", async () => {
 
   const machine = await fetch(`${guardedUrl}/api/machine`, { headers: bearer(token) });
   assert.equal(machine.status, 200);
-  const info = (await machine.json()) as Record<string, unknown> & { agents: { cli: string; installed: boolean | null; signedIn: boolean }[] };
+  const info = (await machine.json()) as Record<string, unknown> & { agents: { cli: string; installed: boolean | null; signedIn: boolean | null; needs: string | null }[] };
   assert.equal(info.version, "v9.9.9-test");
   assert.equal(info.mode, "local");
   assert.equal(info.remoteAccess, true);
@@ -198,7 +198,8 @@ test("with remote access on, the right token is accepted", async () => {
   assert.equal(typeof info.dataDirFreeBytes, "number");
   assert.deepEqual(info.migrations && Object.keys(info.migrations as object).sort(), ["applied", "known", "latest"]);
   assert.ok(info.agents.some((agent) => agent.cli === "claude-code"));
-  assert.ok(info.agents.every((agent) => typeof agent.signedIn === "boolean"));
+  assert.ok(info.agents.every((agent) => agent.signedIn === null || typeof agent.signedIn === "boolean"));
+  assert.ok(info.agents.every((agent) => (agent.signedIn === false) === (agent.needs !== null)));
   assert.ok(!info.agents.some((agent) => agent.cli === "fake"));
 });
 

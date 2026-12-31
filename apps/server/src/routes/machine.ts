@@ -2,10 +2,10 @@ import os from "node:os";
 import { Hono } from "hono";
 import { MODEL_GUIDANCE, agentCli } from "@bento/core";
 import { migrationStatus } from "@bento/db";
+import { agentSignIn, savedAccess } from "../agent-sign-in.js";
 import type { AppContext } from "../context.js";
 import { readHostFree } from "../disk-space.js";
 import { remoteAccessEnabled } from "../env.js";
-import { localLoginStatus } from "./settings.js";
 import { toolAvailability } from "../tool-availability.js";
 
 /**
@@ -16,16 +16,17 @@ export function machineRoutes(ctx: AppContext) {
   return new Hono().get("/", async (c) => {
     const driver = ctx.drivers.default;
     const tools = MODEL_GUIDANCE.filter((tool) => tool.cli !== "fake");
-    const home = os.homedir();
     const [migrations, freeBytes, installed, logins] = await Promise.all([
       migrationStatus(ctx.pool).catch(() => null),
       readHostFree(ctx.env.BENTO_DATA_DIR).catch(() => null),
       toolAvailability(ctx, driver, tools.map((tool) => tool.binary)),
-      Promise.all(
-        tools.map((tool) => {
-          const cli = agentCli.safeParse(tool.cli);
-          return cli.success ? localLoginStatus(cli.data, home).catch(() => null) : null;
-        }),
+      savedAccess(ctx).then((saved) =>
+        Promise.all(
+          tools.map((tool) => {
+            const cli = agentCli.safeParse(tool.cli);
+            return cli.success ? agentSignIn(cli.data, saved) : null;
+          }),
+        ),
       ),
     ]);
     return c.json({
@@ -43,8 +44,9 @@ export function machineRoutes(ctx: AppContext) {
         label: tool.label,
         // Null when the sandbox could not be asked, which is not "missing".
         installed: installed ? (installed[tool.binary] ?? false) : null,
-        signedIn: logins[i]?.signedIn ?? false,
-        detail: logins[i]?.detail ?? null,
+        // Null when nothing here can tell, which is not "signed out".
+        signedIn: logins[i]?.signedIn ?? null,
+        needs: logins[i]?.needs ?? null,
       })),
     });
   });
