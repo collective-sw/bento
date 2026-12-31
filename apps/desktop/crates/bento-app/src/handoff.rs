@@ -41,6 +41,8 @@ pub enum Phase {
     Moving(Step),
     Cancelling,
     Failed(String),
+    /// The destination's git may not read a repository of the project.
+    NoAccess(placement::GitAccess),
     /// The destination has the card; the source has not been told yet.
     Unfinished(String),
 }
@@ -82,6 +84,7 @@ pub enum Msg {
     Step { generation: u64, step: Step },
     Cloning { generation: u64, words: String },
     Working { generation: u64 },
+    NoAccess { generation: u64, access: placement::GitAccess },
     TurnEnded { generation: u64 },
     Stopped { generation: u64, result: Result<(), String> },
     Finished { generation: u64, route: Route, result: Result<HandoffImported, String> },
@@ -455,7 +458,7 @@ pub fn confirm(s: &mut State) {
                 }
                 move_card(&from_client, &to_client, &subject, &request, &source, &cancel, step)
             }
-            Err(why) => Err(Failure::Failed(why)),
+            Err(failure) => Err(failure),
         };
         journal::release(&request.handoff_id);
         // Only a move the destination has and the source does not know of is left for later.
@@ -464,6 +467,7 @@ pub fn confirm(s: &mut State) {
         }
         match result {
             Err(Failure::Working) => bus.send(Msg::Working { generation }),
+            Err(Failure::NoAccess(access)) => bus.send(Msg::NoAccess { generation, access }),
             Err(Failure::Unfinished(imported, why)) => bus.send(Msg::Unfinished { generation, route, imported, why }),
             result => bus.send(Msg::Finished { generation, route, result: result.map_err(|f| f.to_string()) }),
         }
@@ -480,25 +484,29 @@ fn clone_project(
     destination: &str,
     cancel: &AtomicBool,
     said: &impl Fn(String),
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, Failure> {
     let keys: std::collections::BTreeSet<&str> = plan.repositories.iter().map(|r| r.key.as_str()).collect();
-    let mine = placement::catalogue(from)?
+    let mine = placement::catalogue(from)
+        .map_err(Failure::Failed)?
         .into_iter()
         .find(|p| p.keys().as_ref() == Some(&keys))
-        .ok_or_else(|| format!("Bento could not find this project on {source}."))?;
+        .ok_or_else(|| Failure::Failed(format!("Bento could not find this project on {source}.")))?;
     let send = |step: placement::Step| said(placement::step_words(&step, destination));
-    if let Err(why) = placement::put_on(from, to, &mine, &send, &|| cancel.load(Ordering::Relaxed)) {
+    if let Err(failure) = placement::put_on(from, to, &mine, &send, &|| cancel.load(Ordering::Relaxed)) {
         if cancel.load(Ordering::Relaxed) {
-            return Err(CANCELLED.into());
+            return Err(Failure::Failed(CANCELLED.into()));
         }
-        return Err(clone_failed(destination, &why));
+        return Err(match failure {
+            placement::Failure::Said(why) => Failure::Failed(clone_failed(destination, &why)),
+            placement::Failure::NoAccess(access) => Failure::NoAccess(access),
+        });
     }
-    let check = to.check_handoff(plan, source, destination).map_err(err)?;
+    let check = to.check_handoff(plan, source, destination).map_err(|e| Failure::Failed(err(e)))?;
     if check.project_missing {
-        return Err(clone_failed(destination, "The project is still not there."));
+        return Err(Failure::Failed(clone_failed(destination, "The project is still not there.")));
     }
     if let Some(refused) = check.items.iter().find(|i| i.status == CheckStatus::Refused) {
-        return Err(refused.message.clone());
+        return Err(Failure::Failed(refused.message.clone()));
     }
     Ok(check.full_bundle)
 }
@@ -517,6 +525,7 @@ pub enum Failure {
     /// The agent is mid turn; nothing was locked.
     Working,
     Failed(String),
+    NoAccess(placement::GitAccess),
     /// The destination took the card and the source could not be told.
     Unfinished(HandoffImported, String),
 }
@@ -525,6 +534,7 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Failure::Working => f.write_str("The agent is in the middle of a turn."),
+            Failure::NoAccess(a) => write!(f, "The machine cannot read {}.", a.repo),
             Failure::Failed(why) | Failure::Unfinished(_, why) => f.write_str(why),
         }
     }
@@ -752,6 +762,7 @@ fn ended_unseen(s: &mut State, msg: Msg) {
     match msg {
         Msg::Finished { route, result: Ok(imported), .. } => landed(s, &route, &imported),
         Msg::Finished { result: Err(why), .. } if why != CANCELLED => s.toast(why),
+        Msg::NoAccess { access, .. } => s.toast(format!("The move stopped: the server cannot read {}.", access.repo)),
         Msg::Unfinished { route, imported, .. } => {
             let (to, from) = (place_name(s, route.to.as_deref()), place_name(s, route.from.as_deref()));
             follow_route(s, &route, &imported.feature_id);
@@ -779,6 +790,7 @@ pub fn apply(s: &mut State, msg: Msg) {
         | Msg::Step { generation, .. }
         | Msg::Cloning { generation, .. }
         | Msg::Working { generation }
+        | Msg::NoAccess { generation, .. }
         | Msg::TurnEnded { generation }
         | Msg::Stopped { generation, .. }
         | Msg::Finished { generation, .. }
@@ -815,6 +827,10 @@ pub fn apply(s: &mut State, msg: Msg) {
         Msg::Finished { route, result: Ok(imported), .. } => {
             s.moving = None;
             landed(s, &route, &imported);
+        }
+        Msg::NoAccess { access, .. } => {
+            m.landed = None;
+            m.phase = Phase::NoAccess(access);
         }
         Msg::Unfinished { imported, why, .. } => {
             m.landed = Some(imported);

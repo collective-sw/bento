@@ -53,6 +53,16 @@ pub struct CloneJob {
     pub path: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    /// Set when the machine's git was refused: its key, to add to the host's account.
+    #[serde(default)]
+    pub access: Option<CloneAccess>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloneAccess {
+    pub host: String,
+    pub public_key: String,
 }
 
 #[derive(Serialize)]
@@ -114,5 +124,9 @@ mod tests {
         .unwrap();
         assert_eq!(job.status, CloneStatus::Failed);
         assert_eq!(job.percent, Some(45));
+        assert_eq!(job.access, None);
+        let refused: CloneJob =
+            serde_json::from_str(r#"{"id":"c","name":"app","status":"failed","error":"no","access":{"host":"github.com","publicKey":"ssh-ed25519 AAAA me@devbox"}}"#).unwrap();
+        assert_eq!(refused.access.unwrap().public_key, "ssh-ed25519 AAAA me@devbox");
     }
 }

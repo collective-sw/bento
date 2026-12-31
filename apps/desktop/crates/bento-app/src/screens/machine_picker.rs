@@ -81,7 +81,8 @@ pub fn picker(s: &State, key: &str, cli: Option<&str>, disabled: bool, t: &Token
 
 /// Under a composer: the project being put on the chosen machine, why that
 /// failed, or why the chosen machine cannot take this work.
-pub fn progress(s: &State, key: &str, cli: Option<&str>, t: &Tokens, k: &Kit) -> Option<El> {
+/// `again` starts the work over, once the machine can read the repository.
+pub fn progress(s: &State, key: &str, cli: Option<&str>, again: fn(&mut State), t: &Tokens, k: &Kit) -> Option<El> {
     let line = row().key(key.to_owned()).w_full().gap(8.0).center_y();
     let failed = |words: String| line.clone().child(rune::icon(&icons::SERVER, 13.0).color(t.failed)).child(label(words, 12.5, 450.0, t.failed).wrap().selectable(true).grow(1.0).shrink());
     let Some((machine, p)) = placement::provision_shown(s) else {
@@ -89,6 +90,9 @@ pub fn progress(s: &State, key: &str, cli: Option<&str>, t: &Tokens, k: &Kit) ->
         return placement::refusal(s, &chosen, s.project.as_deref(), cli).map(failed);
     };
     let words = placement::step_words(&p.step, &machine);
+    if let placement::Step::Failed(placement::Failure::NoAccess(access)) = &p.step {
+        return Some(crate::screens::git_access::line(access, &machine, key, again, t, k));
+    }
     if matches!(p.step, placement::Step::Failed(_)) {
         return Some(failed(words));
     }

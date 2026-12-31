@@ -203,7 +203,7 @@ pub fn view(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
     if let Some(machine) = machine {
         composer = composer.child(row().key("new-card-where").w_full().gap(8.0).center_y().child(label("Runs on", 12.5, 450.0, t.faint)).child(machine));
     }
-    if let Some(line) = crate::screens::machine_picker::progress(s, "new-card-machine-progress", Some(now.cli), t, k) {
+    if let Some(line) = crate::screens::machine_picker::progress(s, "new-card-machine-progress", Some(now.cli), submit, t, k) {
         composer = composer.child(line);
     }
     let composer = composer.child(controls);

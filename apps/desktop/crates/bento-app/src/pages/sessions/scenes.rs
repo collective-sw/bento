@@ -308,8 +308,9 @@ pub const SCENES: &[Scene] = &[
         provisioning(s, crate::placement::Step::Cloning { repo: "bento".into(), phase: Some("Receiving objects".into()), percent: Some(45) })
     }),
     ("machines/clone-failed", |s| {
-        provisioning(s, crate::placement::Step::Failed("git@github.com: Permission denied (publickey). fatal: Could not read from remote repository.".into()))
+        provisioning(s, crate::placement::Step::Failed(crate::placement::Failure::Said("This machine could not reach the repository's host. Check its network, then try again.".into())))
     }),
+    ("machines/no-git-access", |s| provisioning(s, crate::placement::Step::Failed(crate::placement::Failure::NoAccess(crate::placement::GitAccess::sample("bento"))))),
     ("machines/sessions-merged", |s| {
         machines(s);
         crate::placement::sample(s, None);

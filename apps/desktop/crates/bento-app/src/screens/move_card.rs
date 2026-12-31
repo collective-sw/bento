@@ -9,6 +9,7 @@ use rune_kit::{Button, ButtonVariant, Dialog, Kit, Spinner};
 use crate::handoff::{self, Phase, Sheet, Step};
 use crate::icons;
 use crate::placement;
+use crate::screens::git_access;
 use crate::screens::parts::{primary, tx};
 use crate::state::State;
 use crate::theme::{Tokens, Touch, label};
@@ -50,6 +51,15 @@ pub fn sheet(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) {
         Phase::Moving(step) => (format!("Moving to {dest}"), Some(m.title.clone()), steps(Some(*step), m.cloning.as_deref(), &dest, t, k), moving_buttons(Some(*step), k)),
         Phase::Cancelling => (format!("Moving to {dest}"), Some(format!("Cancelling. The {what} stays where it was.")), steps(None, m.cloning.as_deref(), &dest, t, k), moving_buttons(None, k)),
         Phase::Failed(why) => (format!("Could not move to {dest}"), Some(format!("The {what} is still where it was, and works as before.")), failed(why, t), failed_buttons("Retry", t, k)),
+        Phase::NoAccess(a) => (
+            git_access::title(a, &dest),
+            Some(format!("The {what} is still where it was, and works as before.")),
+            col().key("move-body"),
+            footer()
+                .child(Button::new("Close").variant(ButtonVariant::Ghost).on_press(handoff::close).build(k).key("move-close"))
+                .child(git_access::add_key(a, "move-add-key", k))
+                .child(primary("Try again", t, true, |s: &mut State, _: &mut Tx| handoff::retry(s)).key("move-retry")),
+        ),
         Phase::Unfinished(why) => (
             format!("Almost on {dest}"),
             Some(format!("The {what} is set up on {dest}, but {} could not be told it moved. Finish the move so only one copy takes work.", handoff::place_name(s, m.from.as_deref()))),
@@ -352,9 +362,10 @@ pub const SCENES: &[crate::pages::Scene] = &[
         }
     }),
     ("move/clone-failed", |s| {
-        let why = "This machine has no git credentials that can read the repository. Check the address, then give the machine access: sign in with gh auth login, or add its SSH key to your git host.";
+        let why = "This machine could not reach the repository's host. Check its network, then try again.";
         scene(s, Phase::Failed(handoff::clone_failed("devbox", why)), clean())
     }),
+    ("move/no-git-access", |s| scene(s, Phase::NoAccess(placement::GitAccess::sample("bento")), clean())),
     ("move/moving", |s| scene(s, Phase::Moving(Step::Sending(18_400_000)), clean())),
     ("move/setting-up", |s| scene(s, Phase::Moving(Step::SettingUp), clean())),
     ("move/failed", |s| {

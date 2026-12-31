@@ -255,7 +255,7 @@ fn add_form(f: &AddForm, t: &Tokens, k: &Kit) -> El {
     let close = icons::button(&icons::CLOSE, "Cancel").on_press(|s: &mut State| s.machines.form = None).build(k).key("machines-add-cancel");
     let mut p = panel("machines-add", t).child(title_row("Add a server", Some(row().gap(8.0).center_y().child(via).child(guide).child(close)), t));
     let name = input(&f.name, "Name", "Optional. Defaults to the host name", |f| &mut f.name, "machines-name", k);
-    let needs = "Needs Node.js 22.19 or newer. Sign in to git and to your agents there too, such as claude or codex.";
+    let needs = "Needs Node.js 22.19 or newer. Sign in to your agents there too, such as claude or codex.";
     match f.via {
         Via::Ssh => {
             let target = input(&f.target, "SSH address", "you@devbox", |f| &mut f.target, "machines-target", k);
