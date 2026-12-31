@@ -113,8 +113,8 @@ pub fn refusal(s: &State, machine: &str, project: Option<&str>, cli: Option<&str
         if agent.installed == Some(false) {
             return Some(format!("{} is not installed on {name}.", agent.label));
         }
-        if !agent.signed_in {
-            return Some(format!("{} is not signed in on {name}. Sign in there, then try again.", agent.label));
+        if let Some(why) = agent.sign_in_refusal(name) {
+            return Some(why);
         }
     }
     let project = project?;
