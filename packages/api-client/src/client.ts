@@ -1425,7 +1425,7 @@ export class BentoClient {
       gitAuthorEmail?: string;
       /** What a commit would actually say, from whichever source wins. */
       gitIdentity?: { name: string; email: string } | null;
-      logins: { cli: string; signedIn: boolean; detail?: string }[];
+      logins: { cli: string; signedIn: boolean | null }[];
       /** False when the server runs in a container. Only an explicit false hides it. */
       canShareMachineLogin?: boolean;
       claude?: { loggedIn: boolean; subscriptionType?: string; email?: string } | null;
