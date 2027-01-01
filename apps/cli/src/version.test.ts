@@ -10,16 +10,16 @@ import { cliVersion } from "./version.js";
 test("a source checkout reports its tag, commit, and dirty state", async () => {
   const checkout = await mkdtemp(path.join(tmpdir(), "bento-version-"));
   try {
-    const tui = path.join(checkout, "apps", "tui");
-    await mkdir(path.join(tui, "dist"), { recursive: true });
-    await writeFile(path.join(tui, "package.json"), '{"version":"0.0.1"}');
+    const cli = path.join(checkout, "apps", "cli");
+    await mkdir(path.join(cli, "dist"), { recursive: true });
+    await writeFile(path.join(cli, "package.json"), '{"version":"0.0.1"}');
     await writeFile(path.join(checkout, "README.md"), "first\n");
     const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
     git("init", "-q");
     git("add", ".");
     git("-c", "user.name=Bento Test", "-c", "user.email=test@example.com", "commit", "-qm", "first");
     git("tag", "v1.2.3");
-    const moduleUrl = pathToFileURL(path.join(tui, "dist", "cli.js")).href;
+    const moduleUrl = pathToFileURL(path.join(cli, "dist", "cli.js")).href;
     assert.equal(cliVersion(moduleUrl), "v1.2.3");
 
     await writeFile(path.join(checkout, "README.md"), "second\n");

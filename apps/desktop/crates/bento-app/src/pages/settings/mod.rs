@@ -12,6 +12,7 @@ mod github;
 mod keyboard;
 mod linear;
 mod local;
+mod machines;
 mod mcp;
 mod projects;
 mod providers;
@@ -108,6 +109,7 @@ pub enum Pending {
     /// A custom theme, by id.
     RemoveTheme(String),
     Restart,
+    RemoveMachine(String),
 }
 
 pub struct Confirm {
@@ -176,7 +178,8 @@ pub enum Msg {
     Cards { project: String, result: Result<usize, String> },
     Health(Result<Health, String>),
     ServerHealth(Result<Health, String>),
-    Flags(bool),
+    /// None when the server could not be asked: nothing changes on a failed read.
+    Flags(Option<bool>),
     /// Something under the themes folder changed.
     ThemesChanged,
     /// A shader on trial has drawn its time (`theme::trial`).
@@ -230,7 +233,15 @@ pub fn apply(s: &mut State, m: Msg) {
         }
         Msg::Health(r) => s.settings.local.health = r.into(),
         Msg::ServerHealth(r) => server::apply(s, r),
-        Msg::Flags(beta) => s.settings.beta = beta,
+        Msg::Flags(None) => {}
+        Msg::Flags(Some(beta)) => {
+            s.settings.beta = beta;
+            if beta {
+                crate::machines::start(s);
+            } else {
+                crate::machines::stop(s);
+            }
+        }
         Msg::ThemesChanged => themes::reload(s),
         Msg::ShaderSettled(trial) => theme::trial::settled(trial),
         // A failed read keeps what was known: an older server has no answer, and none is no fallback.
@@ -339,7 +350,7 @@ pub fn enter(s: &mut State) {
     config::enter(s);
     providers::enter(s);
     crate::screens::onboarding::load_flag(s);
-    s.conn.spawn(|c| Msg::Flags(c.flags().is_ok_and(|f| f.beta_testers)));
+    s.conn.spawn(|c| Msg::Flags(c.flags().ok().map(|f| f.beta_testers)));
 }
 
 /// The API key each provider tab is lit by, as the console's
@@ -410,6 +421,7 @@ pub fn leave(s: &mut State) {
 
 /// The page is already showing when a restart brings a new server, so it loads again here.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    server::poll(s, now, tx);
     if mcp::poll(s, tx) || browser::poll(s, now, tx) {
         return true;
     }
@@ -677,6 +689,7 @@ fn confirm(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) {
             Pending::RemoveSkill(at) => spawn(s, Reload::Skills, Box::new(move |c| c.delete_skill(&at).map_err(data::err))),
             Pending::RemoveTheme(id) => themes::remove(s, &id),
             Pending::Restart => local::check_and_restart(s),
+            Pending::RemoveMachine(id) => crate::machines::remove(s, &id),
         }
     };
     let buttons = row()
@@ -951,6 +964,10 @@ const SCENES: &[Scene] = &[
     ("settings/server-not-connected", fixtures::server_not_connected),
     ("settings/local", fixtures::local),
     ("settings/local-changed", fixtures::local_changed),
+    ("settings/servers", fixtures::servers),
+    ("settings/servers-none", fixtures::servers_none),
+    ("settings/server-add", fixtures::server_add),
+    ("settings/server-add-direct", fixtures::server_add_direct),
     ("settings/appearance", fixtures::appearance),
     ("settings/appearance-light", fixtures::appearance_light),
     ("settings/appearance-glass", fixtures::appearance_glass),

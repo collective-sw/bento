@@ -48,6 +48,7 @@ pub enum Msg {
     BrowserUse(crate::browser_use::Msg),
     Browser(crate::browser::Msg),
     Restarted(u64),
+    Machines(crate::machines::Msg),
 }
 
 impl Msg {
@@ -63,6 +64,7 @@ impl Msg {
                 | Msg::Media(_)
                 | Msg::Backdrop(_)
                 | Msg::Browser(_)
+                | Msg::Machines(_)
                 | Msg::Restarted(_)
                 | Msg::UsageSummary { .. }
         )
@@ -175,7 +177,7 @@ impl Bus {
         }
     }
 
-    fn spawn(&self, work: impl FnOnce() -> Msg + Send + 'static) {
+    pub(crate) fn spawn(&self, work: impl FnOnce() -> Msg + Send + 'static) {
         let bus = self.clone();
         std::thread::spawn(move || bus.send(work()));
     }
@@ -261,6 +263,19 @@ impl Conn {
         let bus = self.bus.clone();
         std::thread::spawn(move || bus.send(work(c)));
         true
+    }
+
+    /// `spawn` with a given client, such as another machine's. False when there is none.
+    pub fn spawn_on<M: Into<Msg> + Send + 'static>(&self, client: Option<Client>, work: impl FnOnce(Client) -> M + Send + 'static) -> bool {
+        let Some(c) = client else { return false };
+        let bus = self.bus.clone();
+        std::thread::spawn(move || bus.send(work(c)));
+        true
+    }
+
+    #[cfg(test)]
+    pub fn next(&self, wait: std::time::Duration) -> Option<Msg> {
+        self.rx.recv_timeout(wait).ok().map(|(_, m)| m)
     }
 
     pub fn base_url(&self) -> Option<&str> {
@@ -407,7 +422,7 @@ fn connected(s: &mut State, url: &str) {
                 });
             }
             crate::pages::settings::load_free_models(s);
-            s.conn.spawn(|c| crate::pages::settings::Msg::Flags(c.flags().is_ok_and(|f| f.beta_testers)));
+            s.conn.spawn(|c| crate::pages::settings::Msg::Flags(c.flags().ok().map(|f| f.beta_testers)));
         }
         Err(e) => failed(s, err(e)),
     }
@@ -589,6 +604,19 @@ pub fn drain(s: &mut State) -> bool {
     }
     s.enter(back);
     changed
+}
+
+/// The machine a card or session lives on, when that is not this one.
+pub fn machine_of(s: &State, feature: &str) -> Option<String> {
+    crate::pages::sessions::showing(s).open.as_ref().filter(|o| o.feature == feature).and_then(|o| o.machine.clone())
+}
+
+/// The server `feature`'s id belongs to. Whatever reads or acts on one goes through it.
+pub fn card_client(s: &State, feature: &str) -> Option<Client> {
+    match machine_of(s, feature) {
+        Some(m) => s.machines.client(&m),
+        None => s.conn.client.clone(),
+    }
 }
 
 pub(crate) fn apply(s: &mut State, m: Msg) {
@@ -817,6 +845,7 @@ pub(crate) fn apply(s: &mut State, m: Msg) {
         Msg::Onboarding(m) => crate::screens::onboarding::apply(s, m),
         Msg::Skill(m) => crate::skills::apply(s, m),
         Msg::Feedback(m) => crate::screens::feedback::apply(s, m),
+        Msg::Machines(m) => crate::machines::apply(s, m),
         m @ (Msg::Sessions(_) | Msg::Project(_) | Msg::Artifacts(_) | Msg::Swarms(_) | Msg::Analytics(_) | Msg::Settings(_)) => pages::apply(s, m),
     }
 }

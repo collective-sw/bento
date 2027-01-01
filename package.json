@@ -10,7 +10,7 @@
   "scripts": {
     "build": "turbo run build",
     "dev": "turbo run dev",
-    "dev:cli": "./scripts/dev-cli.sh",
+    "build:cli": "turbo run build --filter=@bento/cli...",
     "docker:up": "docker compose up --build",
     "docker:down": "docker compose down",
     "docker:logs": "docker compose logs -f server",
@@ -21,6 +21,12 @@
     "models:update": "pnpm --filter @bento/core exec tsx ../../scripts/update-models.ts",
     "db:generate": "pnpm --filter @bento/db db:generate",
     "db:migrate": "pnpm --filter @bento/db db:migrate"
+  },
+  "pnpm": {
+    "neverBuiltDependencies": [
+      "cpu-features",
+      "ssh2"
+    ]
   },
   "devDependencies": {
     "turbo": "^2.5.0",

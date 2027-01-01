@@ -101,7 +101,7 @@ impl Reader {
 /// Opens `path` of the card's work, at `line` when one is given.
 pub fn open_file(s: &mut State, feature: String, path: String, line: Option<usize>) {
     let (f, asked) = (feature.clone(), path.clone());
-    let load = if s.conn.spawn(move |c| Msg::File { result: c.feature_file(&f, &asked), feature: f, asked }) { Load::Loading } else { Load::Failed("Bento is not connected.".into()) };
+    let load = if s.conn.spawn_on(crate::data::card_client(s, &feature), move |c| Msg::File { result: c.feature_file(&f, &asked), feature: f, asked }) { Load::Loading } else { Load::Failed("Bento is not connected.".into()) };
     s.reader.show(Reading::File(FileRead { feature, asked: path, line, load }));
 }
 
@@ -111,6 +111,8 @@ pub fn open_view(s: &mut State, view: LargeView) {
 
 pub fn apply(s: &mut State, m: Msg) {
     let Msg::File { feature, asked, result } = m;
+    // Another machine's path names nothing on this one.
+    let here = crate::data::machine_of(s, &feature).is_none();
     let Some(Reading::File(file)) = s.reader.shown.as_mut().filter(|r| matches!(r, Reading::File(f) if f.feature == feature && f.asked == asked)) else { return };
     file.load = match result {
         Ok(found) => {
@@ -118,7 +120,7 @@ pub fn apply(s: &mut State, m: Msg) {
             if let Some(line) = file.line {
                 edit.set_caret(line_start(&edit.text, line));
             }
-            Load::Ready(Opened { name: found.path, host_path: found.host_path, edit, layout: CodeLayoutHandle::new() })
+            Load::Ready(Opened { name: found.path, host_path: found.host_path.filter(|_| here), edit, layout: CodeLayoutHandle::new() })
         }
         Err(e) if e.is_not_found() => Load::Missing,
         Err(e) => Load::Failed(e.to_string()),

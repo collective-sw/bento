@@ -387,6 +387,8 @@ pub struct State {
     pub backdrop: crate::backdrop::Backdrop,
     pub app_icon: crate::app_icon::AppIcon,
     pub browsing: crate::browser::Host,
+    /// Other computers' Bento, with beta features on.
+    pub machines: crate::machines::Machines,
     /// The window that last had focus, which the menu bar acts on.
     pub focused: WinId,
     desks: Desks,
@@ -545,6 +547,7 @@ impl State {
             backdrop: crate::backdrop::Backdrop::default(),
             app_icon: crate::app_icon::AppIcon::default(),
             browsing: Default::default(),
+            machines: Default::default(),
             focused: 0,
             desks: Desks::new(Desk::new()),
         }

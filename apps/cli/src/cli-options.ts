@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { parseRemoteConnection } from "@bento/server/remote-access";
 import os from "node:os";
 import path from "node:path";
 
@@ -6,7 +7,10 @@ import path from "node:path";
 export type Mode = "client" | "runner" | "local";
 
 /** "help" is what a bare `bento` runs. */
-export type Command = "help" | "serve" | "runner" | "update" | "uninstall" | "repos" | "agents" | "spend" | "sessions" | "mcp" | "swarm";
+export type Command = "help" | "serve" | "runner" | "login" | "update" | "uninstall" | "repos" | "agents" | "spend" | "sessions" | "mcp" | "swarm" | "remote";
+
+/** The port `bento serve --remote` and `bento remote setup` use unless told otherwise. */
+export const REMOTE_DEFAULT_PORT = 4400;
 
 export interface CliOptions {
   command: Command;
@@ -34,6 +38,14 @@ export interface CliOptions {
   agentName?: string;
   url?: string;
   mcpKey?: string;
+  /** `serve --remote`: every API request needs the access token. */
+  remote: boolean;
+  /** Address `serve` binds. Loopback unless given. */
+  host?: string;
+  /** For `login`: a local server's access token, from --token or a bento:// string. */
+  token?: string;
+  /** For `remote token`. */
+  rotate: boolean;
   quiet: boolean;
   help: boolean;
   version: boolean;
@@ -57,6 +69,25 @@ Commands
                        Source checkouts use Git.
   uninstall            Remove this CLI installation after confirming with Y.
                        Keep your projects, settings, and credentials.
+  serve --remote [--port <number>] [--host <address>]
+                       Serve this machine to another one. Every request needs
+                       an access token, made and printed the first time.
+                       Binds 127.0.0.1 unless --host says otherwise, so reach
+                       it over SSH.
+  remote setup [--port <number>]
+                       Make the access token and keep \`bento serve --remote\`
+                       running as a systemd user service. Prints what to
+                       enter on the other machine.
+  remote token [--rotate]
+                       Whether a token exists. --rotate makes a new one and
+                       prints it; the old one stops working at once.
+  remote status [--port <number>]
+                       Ask the server on this machine what it reports to
+                       other machines: version, agents, and free disk.
+  login --server <url> --token <token>
+  login --server bento://host:port#<token>
+                       Save another machine's access token, for a server
+                       started with \`bento serve --remote\`.
   repos [list]         Repositories the project spans, one per line.
   repos add <path> [--setup <cmd>] [--test <cmd>] [--base-branch <branch>]
                        Add a checkout. A session's workspace then holds a
@@ -101,7 +132,10 @@ Options
   --db <url>           Postgres for local data. Without this, bento manages its
                        own Postgres container.
   --data-dir <path>    Where worktrees and state live (default ~/.bento)
-  --port <number>      Port for the local server (default: any free port)
+  --port <number>      Port for the local server (default: any free port, or
+                       ${REMOTE_DEFAULT_PORT} with --remote)
+  --host <address>     Address serve --remote binds (default 127.0.0.1)
+  --token <token>      A remote server's access token, for login
   --share-agent-auth   Let agents use the Claude, Codex, Cursor, opencode,
                        pi or Muse Code login already on this machine, instead
                        of an API key. Local mode saves this choice; Settings can
@@ -145,6 +179,13 @@ Examples
       Agents for that server run in containers on this machine against
       your local checkouts. Your code and agent keys stay here.
 
+  bento remote setup
+      On a VM: keep a server running for your Mac to connect to, over SSH.
+      The Bento app's Settings, Server takes user@host and the token.
+
+  bento login --server bento://10.0.0.5:4400#bnt_...
+      Use a machine on your private network, or over Tailscale.
+
   bento repos add ../api --project Checkout
       Make the project span a second repository. Sessions then get a
       worktree of each.
@@ -163,6 +204,7 @@ export function parseCliOptions(argv: string[]): CliOptions {
     if (
       first !== "serve" &&
       first !== "runner" &&
+      first !== "login" &&
       first !== "update" &&
       first !== "uninstall" &&
       first !== "repos" &&
@@ -170,10 +212,11 @@ export function parseCliOptions(argv: string[]): CliOptions {
       first !== "spend" &&
       first !== "sessions" &&
       first !== "mcp" &&
-      first !== "swarm"
+      first !== "swarm" &&
+      first !== "remote"
     ) {
       throw new Error(
-        `unknown command "${first}". Use serve, runner, update, uninstall, repos, agents, spend, sessions, or mcp.`,
+        `unknown command "${first}". Use serve, runner, login, update, uninstall, repos, agents, spend, sessions, mcp, or remote.`,
       );
     }
     command = first;
@@ -188,7 +231,8 @@ export function parseCliOptions(argv: string[]): CliOptions {
   if (
     command === "repos" ||
     command === "agents" ||
-    command === "mcp"
+    command === "mcp" ||
+    command === "remote"
   ) {
     while (args[0] && !args[0].startsWith("-")) {
       positionals.push(args[0]);
@@ -223,6 +267,10 @@ export function parseCliOptions(argv: string[]): CliOptions {
       "base-branch": { type: "string" },
       url: { type: "string" },
       key: { type: "string" },
+      remote: { type: "boolean" },
+      host: { type: "string" },
+      token: { type: "string" },
+      rotate: { type: "boolean" },
     },
     allowPositionals: false,
   });
@@ -232,7 +280,29 @@ export function parseCliOptions(argv: string[]): CliOptions {
     throw new Error(`--sandbox must be "docker", "sandbox-runtime" or "local-process", not "${sandbox}"`);
   }
 
-  const server = values.server ?? process.env.BENTO_URL;
+  let server = values.server ?? process.env.BENTO_URL;
+  let token = values.token;
+  // A connection string names the address and carries the token after #.
+  if (server?.startsWith("bento://")) {
+    const parsed = parseRemoteConnection(server);
+    server = parsed.url;
+    token ??= parsed.token ?? undefined;
+  }
+  if (values.remote && command !== "serve") throw new Error("--remote applies to bento serve");
+  if (values.host !== undefined && !(command === "serve" && values.remote)) {
+    throw new Error("--host applies to bento serve --remote: without a token a server stays on 127.0.0.1");
+  }
+  if (values.token !== undefined && command !== "login") throw new Error("--token applies to bento login");
+  if (values.rotate && !(command === "remote" && positionals[0] === "token")) {
+    throw new Error("--rotate applies to bento remote token");
+  }
+  if (command === "remote" && !["setup", "token", "status"].includes(positionals[0] ?? "")) {
+    throw new Error("remote needs an action: bento remote setup, bento remote token, or bento remote status");
+  }
+  if (command === "login") {
+    if (!server) throw new Error("login needs --server <url>");
+    if (!token) throw new Error("login needs the machine's access token: --token <token>, or a bento://host:port#token address");
+  }
   const agents = values["run-agents"] ?? values.agents ?? (server ? "server" : "local");
   if (agents !== "local" && agents !== "server") {
     throw new Error(`--run-agents must be "local" or "server", not "${agents}"`);
@@ -244,7 +314,7 @@ export function parseCliOptions(argv: string[]): CliOptions {
     throw new Error("runner needs --server <url>: it executes work that a server is holding");
   }
 
-  const port = values.port ? Number(values.port) : 0;
+  const port = values.port ? Number(values.port) : values.remote || command === "remote" ? REMOTE_DEFAULT_PORT : 0;
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`--port must be a port number, not "${values.port}"`);
   }
@@ -271,6 +341,10 @@ export function parseCliOptions(argv: string[]): CliOptions {
     ...(values.name ? { agentName: values.name } : {}),
     ...(values.url ? { url: values.url } : {}),
     ...(values.key ? { mcpKey: values.key } : {}),
+    remote: values.remote ?? false,
+    ...(values.host ? { host: values.host } : {}),
+    ...(token ? { token } : {}),
+    rotate: values.rotate ?? false,
     positionals,
     quiet: values.quiet ?? false,
     help: values.help ?? false,

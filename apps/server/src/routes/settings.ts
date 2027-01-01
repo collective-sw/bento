@@ -1,18 +1,17 @@
 import { execFile } from "node:child_process";
 import { access } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
-import { getAdapter } from "@bento/agents";
 import { agentCli } from "@bento/core";
+import { machineLogin } from "../agent-sign-in.js";
 import type { AppContext } from "../context.js";
 import { readSettings, writeSettings, shouldShareAgentAuth } from "../settings.js";
 import { installBrowse } from "../browse-install.js";
 import { browseCommand, browserSetup, connectBrowse } from "../orchestrator/browser-access.js";
-import { gitIdentityEnv, localAgentAuthEnv } from "../orchestrator/agent-auth.js";
+import { gitIdentityEnv } from "../orchestrator/agent-auth.js";
 import {
   cleanPickedPath,
   folderPickerCommand,
@@ -48,6 +47,8 @@ export function settingsRoutes(
     inContainer?: () => Promise<boolean>;
   } = {},
 ) {
+  /** Through an SSH tunnel the Host is loopback too, so remote access closes the dialog outright. */
+  const pickerOff = (url: string) => Boolean(ctx.remoteAccess) || !isLoopbackHost(url);
   const pickerCommand = picker.command ?? (() => folderPickerCommand());
   const pick = picker.run ?? runPicker;
   const inContainer = picker.inContainer ?? runsInContainer;
@@ -55,16 +56,12 @@ export function settingsRoutes(
   let picking = false;
 
   return new Hono()
-    /**
-     * The setting, plus this machine's agent logins. A config directory alone
-     * is not proof of a usable login.
-     */
+    /** The setting, plus this machine's agent logins. */
     .get("/", async (c) => {
       const settings = await readSettings(ctx);
-      const home = homedir();
 
       const logins = await Promise.all(
-        agentCli.options.filter((cli) => cli !== "fake").map((cli) => localLoginStatus(cli, home)),
+        agentCli.options.filter((cli) => cli !== "fake").map(async (cli) => ({ cli, signedIn: await machineLogin(cli) })),
       );
 
       const identity = await gitIdentityEnv(ctx);
@@ -120,11 +117,11 @@ export function settingsRoutes(
       return c.json(await browserSetup(ctx));
     })
     .get("/folder-picker", async (c) => {
-      if (!isLoopbackHost(c.req.url) || (await inContainer())) return c.json({ available: false });
+      if (pickerOff(c.req.url) || (await inContainer())) return c.json({ available: false });
       return c.json({ available: (await pickerCommand()) !== null });
     })
     .post("/folder-picker", async (c) => {
-      if (!isLoopbackHost(c.req.url) || (await inContainer())) return c.json({ error: "not found" }, 404);
+      if (pickerOff(c.req.url) || (await inContainer())) return c.json({ error: "not found" }, 404);
       // Checked by hand: the JSON validator accepts a form post as an empty
       // object, and a cross-origin page can send a form without a preflight.
       if (!/^application\/json\b/i.test(c.req.header("content-type") ?? "")) {
@@ -143,37 +140,6 @@ export function settingsRoutes(
         picking = false;
       }
     });
-}
-
-export async function localLoginStatus(
-  cli: Parameters<typeof getAdapter>[0],
-  home: string,
-  readAuth = localAgentAuthEnv,
-): Promise<{ cli: string; signedIn: boolean; detail: string }> {
-  const adapter = getAdapter(cli);
-  if (cli === "cursor" || cli === "claude-code") {
-    const signedIn = Object.keys(await readAuth(adapter)).length > 0;
-    return {
-      cli,
-      signedIn,
-      detail: signedIn ? "Ready to share" : "Sign in again or set an API key",
-    };
-  }
-  const present = await Promise.all(
-    (adapter.configPaths ?? []).map(async (relative) => {
-      try {
-        await access(path.join(home, relative));
-        return true;
-      } catch {
-        return false;
-      }
-    }),
-  );
-  return {
-    cli,
-    signedIn: false,
-    detail: present.some(Boolean) ? "Configuration found; sign-in unverified" : "Not configured",
-  };
 }
 
 /** Whether this process runs in a container. Any one signal is enough. Cached. */

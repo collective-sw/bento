@@ -1,10 +1,12 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { unwrapError } from "@bento/api-client";
+import { ApiError, unwrapError } from "@bento/api-client";
 import { checkAgentPairing, planFileIsBinary, planFileMime } from "@bento/core";
 import { LocalRunner } from "./runner.js";
 import { startEmbedded } from "./embedded.js";
 import { FileTokenStore } from "./credentials.js";
+import { connectionLines, tokenKeptLine } from "./remote.js";
+import { ensureRemoteToken } from "@bento/server/remote-access";
 import type { CliOptions } from "./cli-options.js";
 import { prepareRepositoryPath, repositoryPathOwnerForMode } from "./repository-path.js";
 
@@ -32,9 +34,16 @@ function emit(event: HeadlessEvent, detail = ""): void {
 /** Runs the whole stack, serving the API over HTTP. */
 export async function runServe(options: CliOptions): Promise<void> {
   try {
+    // Made before the server starts, which refuses remote access without one.
+    const created = options.remote ? ensureRemoteToken(options.dataDir) : null;
     const handle = await startEmbedded(options, (message) => emit("status", message));
     emit("ready", handle.url);
     emit("sandbox", handle.sandbox);
+    if (options.remote) {
+      emit("status", `Remote access is on: every request needs the access token. Listening on ${options.host ?? "127.0.0.1"}:${handle.port}.`);
+      if (created) for (const line of connectionLines(created, handle.port, options.host)) emit("status", line);
+      else emit("status", tokenKeptLine());
+    }
 
     const shutdown = async () => {
       emit("stopping");
@@ -395,6 +404,10 @@ function bootProgress(options: CliOptions): (message: string) => void {
 /** Shows the sentence inside the API's `{"error":"..."}` envelope. */
 function readableError(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err);
+  // A 401 has one fix, so name it instead of printing "Unauthorized".
+  if (err instanceof ApiError && err.code === "REMOTE_TOKEN") {
+    return "That machine needs its access token. Save it first: bento login --server <url> --token <token>";
+  }
   // An error from elsewhere can also carry a response body, so unwrap it the
   // same way.
   return unwrapError(message);
@@ -520,4 +533,36 @@ export async function runAgents(options: CliOptions): Promise<void> {
   } finally {
     await embedded?.stop().catch(() => {});
   }
+}
+/**
+ * Saves another machine's access token, once that server accepts it.
+ */
+export async function runLogin(options: CliOptions): Promise<void> {
+  const server = options.server!;
+  const token = options.token!;
+  let res: Response;
+  try {
+    res = await fetch(`${server.replace(/\/$/, "")}/api/machine`, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (err) {
+    emit("error", `Could not reach ${server}: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+  if (res.status === 401) {
+    emit("error", `${server} did not accept that token. On that machine, \`bento remote token --rotate\` prints a new one.`);
+    process.exit(1);
+  }
+  if (res.status === 404) {
+    emit("error", `${server} is not a local Bento server with remote access.`);
+    process.exit(1);
+  }
+  if (!res.ok) {
+    emit("error", `${server} answered ${res.status}.`);
+    process.exit(1);
+  }
+  const info = (await res.json()) as { hostname?: string; version?: string | null };
+  await new FileTokenStore(server).set(token);
+  emit("status", `Saved the access token for ${info.hostname ?? server}${info.version ? ` (Bento ${info.version})` : ""}. Other commands will use it with --server ${server}.`);
 }

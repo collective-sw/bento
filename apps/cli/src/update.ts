@@ -23,7 +23,7 @@ export async function runUpdate(installationRoot = fileURLToPath(new URL("../", 
   } catch {
     throw new Error(
       "Use a release installed with Bento's install.sh to run bento update. " +
-      "For a source checkout, pull updates with Git, run pnpm install, then restart ./scripts/dev-cli.sh.",
+      "For a source checkout, pull updates with Git, run pnpm install and pnpm build:cli, then restart.",
     );
   }
   try {

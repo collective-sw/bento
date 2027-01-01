@@ -124,6 +124,13 @@ jobs:
             # rather than pnpm reusing what this runner compiled for itself.
             npm pkg set --json "pnpm.supportedArchitectures={\"os\":[\"$OS\"],\"cpu\":[\"$ARCH\"]}"
             export npm_config_arch="$ARCH" npm_config_side_effects_cache=false
+            VERSION="$(node -v)"
+            NAME="node-$VERSION-$BENTO_CLI_PLATFORM"
+            (cd "$RUNNER_TEMP"
+              curl -fsSL --retry 3 -O "https://nodejs.org/dist/$VERSION/$NAME.tar.gz"
+              curl -fsSL --retry 3 "https://nodejs.org/dist/$VERSION/SHASUMS256.txt" | grep " $NAME.tar.gz\$" | shasum -a 256 --check
+              tar -xzf "$NAME.tar.gz")
+            export BENTO_NODE_BINARY="$RUNNER_TEMP/$NAME/bin/node"
           fi
           node scripts/package-cli.mjs "$TAG"
       # This runner cannot start the Apple Silicon CLI, which is the same JavaScript as Intel's.
@@ -132,8 +139,9 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/cli"
           tar -xzf release-dist/bento-cli-*.tar.gz -C "$RUNNER_TEMP/cli"
-          find "$RUNNER_TEMP/cli" -type f \( -name '*.node' -o -name postgres -o -name initdb -o -name pg_ctl \) > binaries.txt
+          find "$RUNNER_TEMP/cli" -type f \( -name '*.node' -o -name node -o -name postgres -o -name initdb -o -name pg_ctl \) > binaries.txt
           grep -q '/darwin-arm64/native/bin/postgres$' binaries.txt
+          grep -q '/bin/node$' binaries.txt
           while IFS= read -r FILE; do
             echo "$FILE: $(lipo -archs "$FILE")"
             lipo "$FILE" -verify_arch arm64
@@ -227,7 +235,7 @@ jobs:
             echo 'bento --version'
             echo '```'
             echo
-            echo 'Requires Node.js 22.19 or newer. The installer selects macOS or glibc Linux, x64 or arm64, and verifies SHA-256 checksums.'
+            echo 'It brings its own Node.js and Postgres. The installer selects macOS or glibc Linux, x64 or arm64, and verifies SHA-256 checksums.'
             echo 'No pnpm or source checkout is required. Run the installer again to update.'
             echo
             echo "See [the CLI guide](https://github.com/$REPO/blob/$TAG/docs/cli.md) for running a server or a runner on your own machine."

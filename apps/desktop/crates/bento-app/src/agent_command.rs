@@ -119,8 +119,17 @@ pub fn refusal(text: &str, profiles: &[AgentProfile], has_files: bool) -> Option
     }
 }
 
+/// The open conversation when it lives on another machine, whose agents and skills are its own.
+fn elsewhere(s: &State) -> Option<&crate::pages::sessions::Open> {
+    let page = crate::pages::sessions::showing(s);
+    page.open.as_ref().filter(|o| o.machine.is_some() && page.compose.is_none())
+}
+
 /// The saved agents, read once a composer that offers them opens.
 pub fn profiles(s: &State) -> &[AgentProfile] {
+    if let Some(o) = elsewhere(s) {
+        return &o.profiles;
+    }
     match &s.settings.agents.profiles {
         Load::Ready(all) => all,
         _ => &[],
@@ -128,7 +137,7 @@ pub fn profiles(s: &State) -> &[AgentProfile] {
 }
 
 fn read(s: &State) -> bool {
-    matches!(s.settings.agents.profiles, Load::Ready(_))
+    elsewhere(s).is_some_and(|o| o.detail.is_some()) || matches!(s.settings.agents.profiles, Load::Ready(_))
 }
 
 pub fn load(s: &mut State) {
@@ -216,7 +225,11 @@ fn open_on(s: &State, text: &str, menu: &Menu) -> Option<Vec<Choice>> {
     if menu.closed_on.as_deref() == Some(text) {
         return None;
     }
-    let found = choices(profiles(s), skills::listed(s), text);
+    let found = match elsewhere(s) {
+        // This machine's skills are not on that one.
+        Some(o) => choices(&o.profiles, &[], text).into_iter().filter(|c| *c != Choice::NewSkill).collect(),
+        None => choices(profiles(s), skills::listed(s), text),
+    };
     (!found.is_empty() || typing(text).is_some()).then_some(found)
 }
 

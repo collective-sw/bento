@@ -215,6 +215,8 @@ pub fn server(s: &mut State) {
     base(s, Section::Server);
     s.conn.client = bento_client::Client::new("http://127.0.0.1:4400").ok();
     s.settings.loaded_for = Some("http://127.0.0.1:4400".into());
+    // No scene asks a real server.
+    s.settings.server.next_check = 1e9;
     s.settings.server.health = Load::Ready(from!(json!({"ok": true, "mode": "local", "driver": "local-process"})));
 }
 
@@ -230,6 +232,32 @@ pub fn local(s: &mut State) {
 pub fn local_changed(s: &mut State) {
     local(s);
     s.settings.local.draft = Some(Options { sandbox: super::local::Sandbox::Sandboxed, beta: true, model_proxy: true });
+}
+
+pub fn servers(s: &mut State) {
+    server(s);
+    s.settings.beta = true;
+    crate::machines::sample(s, Vec::new(), Vec::new());
+}
+
+pub fn servers_none(s: &mut State) {
+    server(s);
+    s.settings.beta = true;
+    s.settings.beta = true;
+}
+
+pub fn server_add(s: &mut State) {
+    servers_none(s);
+    let mut f = crate::machines::AddForm::new();
+    f.target = TextEdit::new("me@devbox.tail1234.ts.net");
+    f.token = TextEdit::new("bnt_q4XyZb0exampleexampleexample00");
+    s.machines.form = Some(f);
+}
+
+pub fn server_add_direct(s: &mut State) {
+    servers_none(s);
+    let f = crate::machines::AddForm { via: crate::machines::Via::Direct, ..crate::machines::AddForm::new() };
+    s.machines.form = Some(f);
 }
 
 pub fn appearance(s: &mut State) {
