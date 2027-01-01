@@ -5,3 +5,5 @@ export { ensureEmbeddedPostgres, type EmbeddedPostgres, type EmbeddedPostgresOpt
 export { cannotRenewClaudeLogin, claudeLogins } from "./orchestrator/claude-login.js";
 export { localAgentAuthEnv, localAgentAuthMounts } from "./orchestrator/agent-auth.js";
 export { sameRepositoryLocation, duplicateRepositoryLocation } from "./repository-identity.js";
+// The remote access token helpers are the "@bento/server/remote-access" entry,
+// which loads no part of the server.

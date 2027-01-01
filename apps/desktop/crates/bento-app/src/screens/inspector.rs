@@ -45,18 +45,28 @@ fn pane(s: &State, t: &Tokens, k: &Kit, mut layer: Option<&mut Vec<El>>, surface
     let lane = if surface == Surface::WorkstreamThread { s.lane_of(&c.id).map(|l| l.name.clone()).unwrap_or_default() } else { String::new() };
     let asks = s.card.asks(c);
     let word = if held && !asks { HELD } else { crate::screens::board::pill_word(c.status, c.run_status.is_some(), asks) };
-    let place = row().gap(8.0).center_y().child(pill(
+    let mut place = row().gap(8.0).center_y().child(pill(
         word,
         status_color(if asks { crate::model::Status::Gated } else { c.status }, t),
         t,
     ));
+    if let Some(m) = &c.machine {
+        let name = s.machines.name(m);
+        place = place.child(crate::screens::board::machine_mark(name, &format!("On {name}. Everything done here goes to {name}."), t).key("inspector-machine"));
+    }
     let mut title = row().gap(10.0).center_y();
     if surface == Surface::WorkstreamThread {
         title = title.child(icons::button(&icons::BACK, "Back to threads").on_press(crate::pages::project::close_thread).build(k).key("thread-back"));
     }
     title = title.child(orb(material, flow, 18.0)).child(label(c.title.clone(), 14.0, 600.0, t.text).wrap().selectable(true).shrink());
     if surface == Surface::Board {
-        title = title.child(spacer()).child(icons::button(&icons::CLOSE, "Close").on_press(|s: &mut State| s.selected = None).build(k).key("drawer-close"));
+        title = title.child(spacer());
+        if c.moved_to.is_none()
+            && let Some(b) = crate::screens::move_card::button(s, c.machine.as_deref(), &c.id, &c.title, "drawer-move", k)
+        {
+            title = title.child(b);
+        }
+        title = title.child(icons::button(&icons::CLOSE, "Close").on_press(|s: &mut State| s.selected = None).build(k).key("drawer-close"));
     }
     let mut head = col().key("inspector-head").w_full().gap(10.0).child(place.child(label(lane, 11.5, 400.0, t.faint)));
     if !c.description.trim().is_empty() {

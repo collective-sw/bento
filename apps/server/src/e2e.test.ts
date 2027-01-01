@@ -2409,12 +2409,13 @@ test("a restart closes runs the sandbox cannot give back", { timeout: 60_000 }, 
       assert.equal(await waitForRun(run.id), "failed");
       const detail = await json<{ error: string | null }>(await app.request(`/api/runs/${run.id}`));
       assert.match(detail.error ?? "", /restart/);
-      const transcript = await (await app.request(`/api/runs/${run.id}/transcript`)).text();
-      assert.match(
-        transcript,
-        run === gone ? /restarted while the agent was working/ : /restarted before the agent started/,
-        "the close still explains itself",
-      );
+      const explained = run === gone ? /restarted while the agent was working/ : /restarted before the agent started/;
+      // The line is written just after the status, so the status alone does not mean it is there.
+      let transcript = "";
+      for (const deadline = Date.now() + 10_000; Date.now() < deadline && !explained.test(transcript); await new Promise((r) => setTimeout(r, 50))) {
+        transcript = await (await app.request(`/api/runs/${run.id}/transcript`)).text();
+      }
+      assert.match(transcript, explained, "the close still explains itself");
     }
     assert.equal(asked, 1, "a run that had not reached running is never attached");
   } finally {
@@ -3872,7 +3873,7 @@ test("resolve-conflicts starts the work agent on a conflicted pull request", { t
  * The push itself is tested in "the server pushes each repository the agent
  * committed in".
  */
-test("publishing on demand says what it needs before it can push", { timeout: 60_000 }, async () => {
+test("publishing on demand needs a branch, and no GitHub connection", { timeout: 60_000 }, async () => {
   const { project } = await setupProject("Manual publish");
   const session = await createSession(project.id, "Publish me by hand");
 
@@ -3881,9 +3882,10 @@ test("publishing on demand says what it needs before it can push", { timeout: 60
   assert.match(((await noBranch.json()) as { error: string }).error, /no branch yet/);
 
   await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
-  const noGithub = await app.request(`/api/sessions/${session.id}/publish`, { method: "POST" });
-  assert.equal(noGithub.status, 409);
-  assert.match(((await noGithub.json()) as { error: string }).error, /Settings, GitHub/);
+  const noGithub = await json<{ published: unknown[]; pushed: unknown[] }>(
+    await app.request(`/api/sessions/${session.id}/publish`, { method: "POST" }),
+  );
+  assert.deepEqual([noGithub.published, noGithub.pushed], [[], []], "no connection is not a refusal, and no commit is no push");
 });
 
 test("deleting an agent takes its runs with it", { timeout: 90_000 }, async () => {

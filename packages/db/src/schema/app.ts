@@ -224,6 +224,13 @@ export const sessions = pgTable(
     .default({}),
   /** The browser its agents may use: Bento's own panel, the person's browser, or none. A thread takes its chat's choice when it starts. */
   browser: text("browser", { enum: ["bento", "own"] }),
+  /** Locked while it is exported to another machine; lapses (`handoff/lock.ts`). */
+  movingSince: timestamp("moving_since", { withTimezone: true }),
+  /** The machine it moved to, as the app named it. Set: this row is a pointer and starts nothing. */
+  movedTo: text("moved_to"),
+  movedAt: timestamp("moved_at", { withTimezone: true }),
+  /** The move this card last took part in, leaving or arriving. */
+  handoffId: uuid("handoff_id"),
   /** Sessions lists the card only under Archived when set. */
   archivedAt: timestamp("archived_at", { withTimezone: true }),
   ...timestamps,
@@ -287,6 +294,13 @@ export const projectSessions = pgTable(
     /** What the coordinator's session wrote for the one that replaces it. */
     summary: text("summary"),
     summaryAt: timestamp("summary_at", { withTimezone: true }),
+    /** The machine it moved to, as the app named it. Set: this chat and its cards are pointers. */
+    movedTo: text("moved_to"),
+    movedAt: timestamp("moved_at", { withTimezone: true }),
+    /** The move this chat last took part in, leaving or arriving. */
+    handoffId: uuid("handoff_id"),
+    /** When it arrived from another machine. */
+    arrivedAt: timestamp("arrived_at", { withTimezone: true }),
     ...timestamps,
   },
   (t) => [uniqueIndex("project_sessions_session_idx").on(t.sessionId), index("project_sessions_project_idx").on(t.projectId)],

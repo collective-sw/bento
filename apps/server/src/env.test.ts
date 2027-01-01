@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadEnv, logExportTarget, modelProxyEnabled, parseOtlpHeaders } from "./env.js";
+import { loadEnv, logExportTarget, modelProxyEnabled, parseOtlpHeaders, remoteAccessEnabled } from "./env.js";
 
 test("logExportTarget is null without an OTLP endpoint", () => {
   assert.equal(logExportTarget(loadEnv({})), null);
@@ -49,4 +49,17 @@ test("the model proxy is on in local mode unless BENTO_MODEL_PROXY is false", ()
   assert.equal(modelProxyEnabled(loadEnv({ BENTO_MODE: "local", BENTO_MODEL_PROXY: "" })), true, "empty reads as unset");
   assert.equal(modelProxyEnabled(loadEnv({ BENTO_MODE: "local", BENTO_MODEL_PROXY: "false" })), false);
   assert.throws(() => loadEnv({ BENTO_MODE: "local", BENTO_MODEL_PROXY: "off" }), "a value it does not know is refused");
+});
+
+test("the server binds off loopback only with remote access", () => {
+  assert.equal(loadEnv({ BENTO_HOST: "127.0.0.1" }).BENTO_HOST, "127.0.0.1");
+  assert.equal(loadEnv({ BENTO_HOST: "::1" }).BENTO_HOST, "::1");
+  assert.throws(() => loadEnv({ BENTO_HOST: "0.0.0.0" }), /bento serve --remote/);
+  assert.throws(() => loadEnv({ BENTO_HOST: "192.168.1.4", BENTO_REMOTE_ACCESS: "false" }), /no sign in/);
+  assert.equal(loadEnv({ BENTO_HOST: "0.0.0.0", BENTO_REMOTE_ACCESS: "true" }).BENTO_REMOTE_ACCESS, true);
+});
+
+test("remote access is on only when asked", () => {
+  assert.equal(remoteAccessEnabled(loadEnv({})), false);
+  assert.equal(remoteAccessEnabled(loadEnv({ BENTO_REMOTE_ACCESS: "true" })), true);
 });

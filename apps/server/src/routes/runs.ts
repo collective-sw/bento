@@ -1,5 +1,6 @@
 import { zValidator } from "@hono/zod-validator";
 import { and, asc, desc, eq, gt, lt, sql } from "drizzle-orm";
+import { moveRefusal } from "../handoff/lock.js";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
@@ -39,6 +40,8 @@ export function runRoutes(ctx: AppContext) {
       const body = c.req.valid("json");
       const session = await getAccessibleSession(ctx, c, body.sessionId);
       if (!session) return c.json({ error: "session not found" }, 404);
+      const moved = moveRefusal(session);
+      if (moved) return c.json(moved, 409);
       const stageId = body.stageId ?? (await laneForRun(db(c, ctx), session));
       if (!stageId) return c.json({ error: "This project's board has no lane, so no agent can start. Add one in Settings." }, 400);
       // A done card keeps the stage it finished in, so the stage check alone
@@ -97,6 +100,8 @@ export function runRoutes(ctx: AppContext) {
       if (!TERMINAL.has(previous.status)) return c.json({ error: "the agent is still working" }, 409);
       // Same rule as starting a run: not on a card that has already finished.
       const [owner] = await db(c, ctx).select().from(sessions).where(eq(sessions.id, previous.sessionId));
+      const moved = owner ? moveRefusal(owner) : null;
+      if (moved) return c.json(moved, 409);
       if (owner && (owner.status === "done" || owner.status === "cancelled")) {
         return c.json({ error: `session is ${owner.status}; reopen it first` }, 409);
       }
@@ -235,6 +240,8 @@ export function runRoutes(ctx: AppContext) {
         .where(eq(sandboxes.id, run.sandboxId ?? ""))
         .limit(1);
       const [session] = await db(c, ctx).select().from(sessions).where(eq(sessions.id, run.sessionId));
+      const moved = session ? moveRefusal(session) : null;
+      if (moved) return c.json(moved, 409);
       const externalId = sandbox?.externalId ?? (session ? `bento-${session.id}` : "");
       if (!externalId) return c.json({ error: "no sandbox to roll back" }, 409);
 

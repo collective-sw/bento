@@ -720,7 +720,21 @@
       "idx": 102,
       "version": "7",
       "when": 1795900000000,
-      "tag": "0102_features_are_sessions",
+      "tag": "0102_feature_handoff",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1796000000000,
+      "tag": "0103_workstream_handoff",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1796100000000,
+      "tag": "0104_features_are_sessions",
       "breakpoints": true
     }
   ]

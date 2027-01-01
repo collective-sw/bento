@@ -34,14 +34,14 @@ import { captureProjectCreated, captureRepositoryAdded } from "../onboarding-ana
 import { candidateDrivers, driverForProject } from "../orchestrator/sandbox-driver.js";
 import { seedAgentFor } from "../free-models.js";
 import { missingAgentTool, missingToolMessage } from "../tool-availability.js";
-import { branchExists, detectDefaultBranch, gitCommonDir, githubRemoteOf, linkGitHubRemotes } from "../orchestrator/repo-remote.js";
+import { branchExists, detectDefaultBranch, firstRemoteUrl, gitCommonDir, githubRemoteOf, linkGitHubRemotes } from "../orchestrator/repo-remote.js";
 import { NEW_REPOSITORY_BRANCH, createProjectRepository } from "../orchestrator/project-workspace.js";
 import { ACTIVE_RUN_STATUSES, NO_REPOSITORIES, projectHasRepositories, startRunIfIdle } from "../orchestrator/start-run.js";
 import { enqueueRun } from "../orchestrator/queue.js";
 import { NOT_COORDINATOR, bareProfileFor } from "../orchestrator/project-chat.js";
 import { defaultSessionBranch } from "../orchestrator/session-lifecycle.js";
 import { UNKNOWN_AGENT, ownedProfile } from "../orchestrator/agent-switch.js";
-import { duplicateRepositoryLocation, sameRepositoryLocation } from "../repository-identity.js";
+import { duplicateRepositoryLocation, repositoryKey, sameRepositoryLocation, withoutCredentials } from "../repository-identity.js";
 import { projectAnalytics, resolveAnalyticsWindow } from "../project-analytics.js";
 
 /** A session started from the Sessions tab. */
@@ -297,6 +297,45 @@ export function projectRoutes(ctx: AppContext) {
         .where(await visibleProjectFilter(ctx, c))
         .orderBy(...byName);
       return c.json(rows);
+    })
+    /**
+     * Each visible project's repositories with the key that names them on
+     * every machine (`repositoryKey`), so a client can match one project
+     * across servers without a normalizer of its own, and the remote to clone
+     * from. Local mode reads the checkout's own remote, which keeps the form
+     * (ssh or https) its owner's credentials work with.
+     */
+    .get("/identities", async (c) => {
+      const visible = await db(c, ctx)
+        .select({ id: projects.id })
+        .from(projects)
+        .where(await visibleProjectFilter(ctx, c));
+      if (visible.length === 0) return c.json([]);
+      const rows = await db(c, ctx)
+        .select()
+        .from(repositories)
+        .where(inArray(repositories.projectId, visible.map((p) => p.id)))
+        .orderBy(asc(repositories.position));
+      const out = await Promise.all(
+        visible.map(async (p) => ({
+          projectId: p.id,
+          repositories: await Promise.all(
+            rows
+              .filter((r) => r.projectId === p.id)
+              .map(async (r) => {
+                const raw = (ctx.env.BENTO_MODE === "local" ? await firstRemoteUrl(r.localPath) : null) ?? r.repoUrl;
+                return {
+                  id: r.id,
+                  name: r.name,
+                  key: raw ? repositoryKey(raw) : null,
+                  remote: raw ? withoutCredentials(raw) : null,
+                  defaultBranch: r.defaultBranch,
+                };
+              }),
+          ),
+        })),
+      );
+      return c.json(out);
     })
     .post("/", zValidator("json", createProject), async (c) => {
       const body = c.req.valid("json");
@@ -585,6 +624,8 @@ export function projectRoutes(ctx: AppContext) {
           .select({
             sessionId: agentRuns.sessionId,
             title: sessions.title,
+            // A card that moved to another machine is listed with where it went.
+            movedTo: sessions.movedTo,
             runCount: count(agentRuns.id),
             // sum() skips nulls, so null means no run on the card reported a
             // figure, which is not $0.
@@ -593,7 +634,7 @@ export function projectRoutes(ctx: AppContext) {
           .from(agentRuns)
           .innerJoin(sessions, eq(sessions.id, agentRuns.sessionId))
           .where(conversationRuns)
-          .groupBy(agentRuns.sessionId, sessions.title),
+          .groupBy(agentRuns.sessionId, sessions.title, sessions.movedTo),
         db(c, ctx)
           .selectDistinctOn([agentRuns.sessionId], {
             sessionId: agentRuns.sessionId,
@@ -627,6 +668,7 @@ export function projectRoutes(ctx: AppContext) {
         .map((row) => ({
           sessionId: row.sessionId,
           title: row.title,
+          movedTo: row.movedTo,
           runCount: Number(row.runCount),
           totalCostUsd: row.totalCostUsd === null ? null : Number(row.totalCostUsd),
           latestRun: latestBySession.get(row.sessionId)!,

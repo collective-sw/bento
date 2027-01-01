@@ -247,7 +247,7 @@ test("publishing with nothing committed says whether there are edits", { timeout
     return answer.json();
   };
 
-  assert.deepEqual(await publish(), { published: [], failures: [], rebaseRun: null, uncommitted: [] });
+  assert.deepEqual(await publish(), { published: [], pushed: [], failures: [], rebaseRun: null, uncommitted: [] });
   await writeFile(path.join(worktree, "new.txt"), "never committed\n");
-  assert.deepEqual(await publish(), { published: [], failures: [], rebaseRun: null, uncommitted: [repo!.name] });
+  assert.deepEqual(await publish(), { published: [], pushed: [], failures: [], rebaseRun: null, uncommitted: [repo!.name] });
 });

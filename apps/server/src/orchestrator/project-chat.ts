@@ -16,6 +16,7 @@ import {
   type Db,
 } from "@bento/db";
 import type { AppContext } from "../context.js";
+import { moveRefusal } from "../handoff/lock.js";
 import { missingAgentTool, missingToolMessage } from "../tool-availability.js";
 import { stashRunInputs, type MessageAttachment } from "../message-attachments.js";
 import { keepsSession } from "./agent-switch.js";
@@ -187,7 +188,7 @@ export async function listThreads(db: Db, projectId: string): Promise<ThreadSumm
         order by a.queued_at desc limit 1
       ) r on true
       left join agent_profiles p on p.id = r.agent_profile_id
-     where f.project_id = ${projectId} and f.kind = 'card' and r.id is not null
+     where f.project_id = ${projectId} and f.moved_to is null and f.kind = 'card' and r.id is not null
      order by coalesce(r.ended_at, r.started_at, r.queued_at, f.updated_at) desc
   `);
   const rows = (result as unknown as { rows: Record<string, unknown>[] }).rows ?? [];
@@ -244,7 +245,7 @@ export async function projectUsage(db: Db, projectId: string): Promise<ProjectUs
            count(*)::int as runs,
            (count(*) filter (where r.cost_usd is null and r.ended_at is not null))::int as runs_without_cost
       from agent_runs r join sessions f on f.id = r.session_id
-     where f.project_id = ${projectId}
+     where f.project_id = ${projectId} and f.moved_to is null
   `);
   const row = ((result as unknown as { rows: Record<string, unknown>[] }).rows ?? [])[0] ?? {};
   return {
@@ -325,7 +326,14 @@ export async function startThread(
     : [];
   if (!pipeline || !firstStage) return { ok: false, reason: "this project's pipeline has no stage, so no session can start" };
 
-  const [ownChat] = await db.select({ browser: sessions.browser }).from(sessions).where(eq(sessions.id, chat.sessionId)).limit(1);
+  const [ownChat] = await db
+    .select({ browser: sessions.browser, movingSince: sessions.movingSince, movedTo: sessions.movedTo })
+    .from(sessions)
+    .where(eq(sessions.id, chat.sessionId))
+    .limit(1);
+  if (ownChat && moveRefusal(ownChat)) {
+    return { ok: false, reason: ownChat.movedTo ? `this workstream moved to ${ownChat.movedTo}; open it there to continue` : "this workstream is moving to another machine; try again once the move ends" };
+  }
   const shownPrompt = "person" in input ? input.brief.trim() : ((await personsLatestWords(db, chat.sessionId)) ?? input.brief.trim());
   const sessionId = crypto.randomUUID();
   const afterCommit: (() => void)[] = [];
@@ -583,8 +591,11 @@ const HAS_NEWS = sql`(
  */
 export async function tellCoordinator(ctx: AppContext, chatId: string): Promise<void> {
   const [chat] = await ctx.db.select().from(projectSessions).where(eq(projectSessions.id, chatId)).limit(1);
-  if (!chat) return;
+  if (!chat || chat.movedTo) return;
   if (chat.unattendedTurns >= MAX_UNATTENDED_TURNS) return;
+  // A chat on its way to another machine hears its threads there, from the latches that travel with it.
+  const [ownChat] = await ctx.db.select({ movingSince: sessions.movingSince, movedTo: sessions.movedTo }).from(sessions).where(eq(sessions.id, chat.sessionId)).limit(1);
+  if (!ownChat || moveRefusal(ownChat)) return;
   const threads = await ctx.db.select().from(sessions).where(and(eq(sessions.projectSessionId, chat.id), HAS_NEWS));
   const reports: Untold[] = [];
   for (const thread of threads) {
@@ -673,7 +684,7 @@ export async function tellAllCoordinators(ctx: AppContext): Promise<void> {
   const rows = await ctx.db
     .select({ id: projectSessions.id })
     .from(projectSessions)
-    .where(sql`exists (select 1 from sessions t where t.project_session_id = ${projectSessions.id})`);
+    .where(and(isNull(projectSessions.movedTo), sql`exists (select 1 from sessions t where t.project_session_id = ${projectSessions.id})`));
   for (const row of rows) {
     try {
       await tellCoordinator(ctx, row.id);

@@ -11,6 +11,7 @@ import { agentCli, checkAgentPairing, sessionTitle } from "@bento/core";
 import { agentProfiles, agentRuns, sessions, pipelines, projectCoordinators, projectFiles, projectSessions, projects, stages } from "@bento/db";
 import { canAccessProject } from "../access.js";
 import type { AppContext } from "../context.js";
+import { moveLocked } from "../handoff/lock.js";
 import { actor } from "../middleware/actor.js";
 import { deferAfterCommit, respondAfterCommit, tenantDb as db } from "../middleware/tenant.js";
 import { releaseHeldRuns } from "../orchestrator/held-run.js";
@@ -120,7 +121,7 @@ export function projectChatRoutes(ctx: AppContext) {
   const view = async (tx: ReturnType<typeof db>, projectId: string) => {
     const coordinator = await coordinatorOf(tx, projectId);
     const chats = await tx
-      .select({ chat: projectSessions, title: sessions.title })
+      .select({ chat: projectSessions, title: sessions.title, movingSince: sessions.movingSince })
       .from(projectSessions)
       .innerJoin(sessions, eq(sessions.id, projectSessions.sessionId))
       .where(eq(projectSessions.projectId, projectId));
@@ -148,7 +149,7 @@ export function projectChatRoutes(ctx: AppContext) {
           .orderBy(agentRuns.sessionId, desc(agentRuns.queuedAt))
       : [];
     const chatList = chats
-      .map(({ chat, title }) => {
+      .map(({ chat, title, movingSince }) => {
         const last = runs.find((r) => r.sessionId === chat.sessionId);
         return {
           id: chat.id,
@@ -159,6 +160,9 @@ export function projectChatRoutes(ctx: AppContext) {
           waitingForPerson: chat.unattendedTurns >= MAX_UNATTENDED_TURNS,
           run: last ? { id: last.id, status: last.status, liveSession: last.liveSession } : null,
           lastActivityAt: new Date(last?.at ?? chat.createdAt).toISOString(),
+          /** The machine it moved to: a pointer, whose work goes on there. */
+          movedTo: chat.movedTo,
+          moving: !chat.movedTo && moveLocked({ movingSince, movedTo: null }),
         };
       })
       .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
@@ -245,6 +249,7 @@ export function projectChatRoutes(ctx: AppContext) {
           .where(and(eq(projectSessions.id, body.session), eq(projectSessions.projectId, projectId)))
           .limit(1);
         if (!chat) return c.json({ error: "not found" }, 404);
+        if (chat.movedTo) return c.json({ error: `This workstream moved to ${chat.movedTo}. Change its agent there.`, code: "CARD_MOVED" }, 409);
         if (coordinatorProfileId !== chat.coordinatorProfileId) {
           await tx.update(projectSessions).set({ coordinatorProfileId, updatedAt: new Date() }).where(eq(projectSessions.id, chat.id));
           // A held session would take the next message on the agent it was started with.

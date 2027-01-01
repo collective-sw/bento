@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
+import { NOT_MOVED, moveRefusal } from "../handoff/lock.js";
 import { agentRuns, sessionEvents, sessionPullRequests, sessions, projects, repositories, type Db } from "@bento/db";
 import { parseRepoUrl, type GitHubClient, type GitHubPublisher } from "@bento/github";
 import type { AppContext } from "../context.js";
@@ -55,7 +56,7 @@ export async function listProjectPullRequests(db: Db, projectId: string): Promis
     .from(sessionPullRequests)
     .innerJoin(sessions, eq(sessions.id, sessionPullRequests.sessionId))
     .leftJoin(repositories, eq(repositories.id, sessionPullRequests.repositoryId))
-    .where(and(eq(sessions.projectId, projectId), NOT_COORDINATOR))
+    .where(and(eq(sessions.projectId, projectId), NOT_COORDINATOR, NOT_MOVED))
     .orderBy(desc(sessionPullRequests.createdAt))
     .limit(LIST_MAX);
   return rows.map(({ pr, session, repository, working }) => ({
@@ -111,6 +112,7 @@ export async function refreshProjectPullRequests(
       and(
         eq(sessions.projectId, projectId),
         NOT_COORDINATOR,
+        NOT_MOVED,
         eq(sessionPullRequests.state, "open"),
         or(isNull(sessionPullRequests.stateCheckedAt), lt(sessionPullRequests.stateCheckedAt, new Date(Date.now() - REFRESH_EVERY_MS))),
       ),
@@ -179,6 +181,7 @@ export async function finishMergedSessions(ctx: AppContext): Promise<void> {
     .where(
       and(
         NOT_COORDINATOR,
+        NOT_MOVED,
         notInArray(sessions.status, ["done", "cancelled"]),
         eq(sessionPullRequests.state, "merged"),
       ),
@@ -198,6 +201,8 @@ export async function finishMergedSession(ctx: AppContext, sessionId: string, by
   if (!session || session.status === "done" || session.status === "cancelled" || isCoordinatorCard(session)) return;
   // The person wrote again after the merge, so the conversation is theirs to end.
   if (session.followUpBranch) return;
+  // Its machine finishes it.
+  if (moveRefusal(session)) return;
   const live = await ctx.db
     .select({ state: sessionPullRequests.state, updatedAt: sessionPullRequests.updatedAt })
     .from(sessionPullRequests)

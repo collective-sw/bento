@@ -12,4 +12,7 @@ while [ -L "$bento_script" ]; do
   esac
 done
 bento_directory=$(CDPATH='' cd -P -- "$(dirname -- "$bento_script")" && pwd)
-exec node "$bento_directory/dist/cli.js" "$@"
+# A checkout's launcher, and a release from before it brought its own, use the one on PATH.
+bento_node=$bento_directory/bin/node
+[ -x "$bento_node" ] || bento_node=node
+exec "$bento_node" "$bento_directory/dist/cli.js" "$@"

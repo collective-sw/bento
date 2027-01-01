@@ -345,6 +345,8 @@ export interface GitHubRepository {
 }
 
 export class ApiError extends Error {
+  /** The refusal's machine readable `code`, such as REMOTE_TOKEN, when it had one. */
+  readonly code: string | null;
   constructor(
     readonly status: number,
     message: string,
@@ -353,6 +355,16 @@ export class ApiError extends Error {
     // message.
     super(unwrapError(message));
     this.name = "ApiError";
+    this.code = refusalCode(message);
+  }
+}
+
+function refusalCode(body: string): string | null {
+  try {
+    const parsed = JSON.parse(body) as { code?: unknown } | null;
+    return typeof parsed?.code === "string" ? parsed.code : null;
+  } catch {
+    return null;
   }
 }
 
@@ -1413,7 +1425,7 @@ export class BentoClient {
       gitAuthorEmail?: string;
       /** What a commit would actually say, from whichever source wins. */
       gitIdentity?: { name: string; email: string } | null;
-      logins: { cli: string; signedIn: boolean; detail?: string }[];
+      logins: { cli: string; signedIn: boolean | null }[];
       /** False when the server runs in a container. Only an explicit false hides it. */
       canShareMachineLogin?: boolean;
       claude?: { loggedIn: boolean; subscriptionType?: string; email?: string } | null;

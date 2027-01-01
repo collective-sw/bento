@@ -45,6 +45,10 @@ pub struct Card {
     pub run_id: Option<String>,
     pub run_status: Option<RunStatus>,
     pub pr: Option<(u64, Option<String>)>,
+    /// The machine the card lives on; None for this Mac. Every action on it goes there.
+    pub machine: Option<String>,
+    /// Where the card moved; this one is only a pointer.
+    pub moved_to: Option<String>,
     /// Its agent finished a turn and is held open for the next message.
     pub held: bool,
 }
@@ -54,10 +58,15 @@ pub struct Lane {
     pub kind: LaneKind,
     pub name: String,
     pub cards: Vec<Card>,
+    /// A stage only another machine's pipeline has; None for this Mac's lanes.
+    pub machine: Option<String>,
 }
 
 impl Lane {
     pub fn key(&self) -> String {
+        if let (Some(m), LaneKind::Stage(id)) = (&self.machine, &self.kind) {
+            return format!("machine-{m}-stage-{id}");
+        }
         match &self.kind {
             LaneKind::Backlog => "backlog".into(),
             LaneKind::Stage(id) => format!("stage-{id}"),
@@ -96,11 +105,16 @@ pub fn lanes(board: &Board) -> Vec<Lane> {
             id: f.id.clone(),
             title: f.title.clone(),
             description: f.description.clone(),
-            note: run.and_then(|r| r.output.clone()).unwrap_or_default(),
+            note: match &f.moved_to {
+                Some(place) => format!("Moved to {place}."),
+                None => run.and_then(|r| r.output.clone()).unwrap_or_default(),
+            },
             status,
             run_id: run.and_then(|r| r.run_id.clone()),
             run_status: run.map(|r| r.status),
             pr: f.pr_number.map(|n| (n, f.pr_url.clone())),
+            machine: None,
+            moved_to: f.moved_to.clone(),
             held: status == Status::Running && run.is_some_and(|r| r.waiting),
         }
     };
@@ -109,13 +123,70 @@ pub fn lanes(board: &Board) -> Vec<Lane> {
         v.sort_by(|a, b| board_order(a, b));
         v
     }
-    let lane = |kind: LaneKind, name: &str, cards: Vec<&Session>| Lane { kind, name: name.to_owned(), cards: cards.into_iter().map(card).collect() };
+    let lane = |kind: LaneKind, name: &str, cards: Vec<&Session>| Lane { kind, name: name.to_owned(), cards: cards.into_iter().map(card).collect(), machine: None };
     let mut out = vec![lane(LaneKind::Backlog, "Backlog", sorted(board.backlog()))];
     for stage in &board.pipeline.stages {
         out.push(lane(LaneKind::Stage(stage.id.clone()), &stage.name, sorted(board.in_lane(&stage.id))));
     }
     out.push(lane(LaneKind::Completed, "Completed", sorted(board.completed())));
     out
+}
+
+pub fn same_lane(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+/// Another machine's lanes folded into this Mac's. Backlog and Completed go
+/// into theirs and a stage into this Mac's stage of the same name; a stage
+/// this Mac has no lane for keeps a lane of its own, marked with the machine,
+/// before Completed, so no card is filed under a stage it is not in.
+pub fn merge(lanes: &mut Vec<Lane>, machine: &str, theirs: Vec<Lane>) {
+    for mut lane in theirs {
+        for c in &mut lane.cards {
+            c.machine = Some(machine.to_owned());
+        }
+        let home = lanes.iter_mut().find(|l| {
+            l.machine.is_none()
+                && match (&l.kind, &lane.kind) {
+                    (LaneKind::Backlog, LaneKind::Backlog) | (LaneKind::Completed, LaneKind::Completed) => true,
+                    (LaneKind::Stage(_), LaneKind::Stage(_)) => same_lane(&l.name, &lane.name),
+                    _ => false,
+                }
+        });
+        match home {
+            Some(home) => home.cards.extend(lane.cards),
+            None if lane.cards.is_empty() => {}
+            None => {
+                lane.machine = Some(machine.to_owned());
+                let at = lanes.iter().position(|l| l.kind == LaneKind::Completed).unwrap_or(lanes.len());
+                lanes.insert(at, lane);
+            }
+        }
+    }
+}
+
+/// A card that moved leaves a pointer on its old machine. Once the card itself
+/// is on the board from its new machine, it is drawn where the pointer was,
+/// and the pointer is not drawn at all.
+pub fn drop_pointers(lanes: &mut [Lane]) {
+    let live: std::collections::HashSet<String> = lanes.iter().flat_map(|l| &l.cards).filter(|c| c.moved_to.is_none()).map(|c| c.id.clone()).collect();
+    for lane in lanes.iter_mut() {
+        let mut out: Vec<Card> = Vec::with_capacity(lane.cards.len());
+        let cards = std::mem::take(&mut lane.cards);
+        let mut twins: HashMap<String, Card> = cards.iter().filter(|c| c.moved_to.is_none()).map(|c| (c.id.clone(), c.clone())).collect();
+        for c in &cards {
+            if c.moved_to.is_some() {
+                if let Some(twin) = twins.remove(&c.id) {
+                    out.push(twin);
+                } else if !live.contains(&c.id) {
+                    out.push(c.clone());
+                }
+            } else if twins.remove(&c.id).is_some() {
+                out.push(c.clone());
+            }
+        }
+        lane.cards = out;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

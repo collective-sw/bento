@@ -96,6 +96,8 @@ pub struct Media {
     opening: Vec<MediaFile>,
     /// Card pictures on screen that are being fetched again.
     refreshing: std::collections::HashSet<String>,
+    /// The machine a file is on, when it is not this one.
+    machines: HashMap<String, String>,
     /// When each file last failed to arrive.
     failed: HashMap<String, std::time::Instant>,
 }
@@ -222,7 +224,7 @@ pub fn asking(el: El, file: &MediaFile) -> El {
     let wanted = file.clone();
     el.on_mount(move |s: &mut State, tx: &mut Tx| {
         s.enter_window(tx);
-        request(s, &wanted)
+        request(s, &wanted, None)
     })
 }
 
@@ -246,7 +248,7 @@ pub fn picture(file: &MediaFile, seen: &Seen, key: &str, alt: Option<&str>, t: &
 /// Fetches a file. A saved artifact never changes, so it is fetched once. A card's picture is
 /// a file an agent can write again, so it is fetched again each time it comes on screen, and
 /// so is anything that failed.
-fn request(s: &mut State, file: &MediaFile) {
+fn request(s: &mut State, file: &MediaFile, session: Option<&str>) {
     let shown = match s.media.files.get(&file.id) {
         Some(Load::Loading) => return,
         Some(Load::Ready(_)) if CardPicture::of(&file.id).is_none() || s.media.refreshing.contains(&file.id) => return,
@@ -260,7 +262,15 @@ fn request(s: &mut State, file: &MediaFile) {
         Some(picture) => c.session_image(picture.session, picture.src),
         None => c.artifact_content(&id),
     };
-    if !s.conn.spawn(move |c: Client| Msg::Bytes { result: fetch(c), file: f }) {
+    let session = session.or_else(|| CardPicture::of(&file.id).map(|p| p.session));
+    if let Some(machine) = session.and_then(|f| crate::data::machine_of(s, f)) {
+        s.media.machines.insert(file.id.clone(), machine);
+    }
+    let client = match s.media.machines.get(&file.id) {
+        Some(m) => s.machines.client(m),
+        None => s.conn.client.clone(),
+    };
+    if !s.conn.spawn_on(client, move |c: Client| Msg::Bytes { result: fetch(c), file: f }) {
         return;
     }
     if shown {
@@ -271,7 +281,7 @@ fn request(s: &mut State, file: &MediaFile) {
 }
 
 /// Opens a file in the app the Mac uses for it, fetching it first if need be.
-fn open(s: &mut State, file: &MediaFile) {
+fn open(s: &mut State, file: &MediaFile, session: Option<&str>) {
     if let Some(Load::Ready(l)) = s.media.files.get(&file.id) {
         let bytes = l.bytes.clone();
         hand_off(s, file, &bytes);
@@ -281,7 +291,7 @@ fn open(s: &mut State, file: &MediaFile) {
         s.media.opening.push(file.clone());
     }
     s.media.files.remove(&file.id);
-    request(s, file);
+    request(s, file, session);
 }
 
 /// Writes the bytes to a private temporary folder and asks the system to open them.
@@ -302,15 +312,18 @@ fn hand_off(s: &mut State, file: &MediaFile, bytes: &[u8]) {
 pub fn show_artifact(s: &mut State, session: &str, a: &bento_client::RunArtifact, tx: &mut Tx) {
     let file = MediaFile { id: a.id.clone(), path: a.path.clone(), kind: a.kind.clone(), mime: a.mime.clone() };
     if file.is_image() {
-        request(s, &file);
+        request(s, &file, Some(session));
         s.viewer.show(file);
+    } else if crate::data::machine_of(s, session).is_some() {
+        // Its preview page needs that machine's token, and its themes are not this one's.
+        open(s, &file, Some(session));
     } else if matches!(a.kind.as_str(), "markdown" | "mermaid" | "html") {
         let Some(url) = s.conn.client.as_ref().map(|c| c.artifact_preview_url(&a.id)) else { return };
         crate::browser::open_link(s, tx, &url);
     } else if a.kind == "theme" {
         crate::pages::artifacts::reveal(s, session, &a.id);
     } else {
-        open(s, &file);
+        open(s, &file, Some(session));
     }
 }
 
@@ -347,6 +360,7 @@ pub fn chip(key: impl rune::IntoMemoKey, mime: &str, name: &str, t: &Tokens) -> 
 /// The files a run saved, in its transcript: images as thumbnails that open full size, the rest
 /// as chips that open in their app. A theme opens on its card, under `session`.
 pub fn strip(s: &State, files: &[MediaFile], session: Option<&str>, key: &str, t: &Tokens) -> El {
+    let away = session.is_some_and(|f| crate::data::machine_of(s, f).is_some());
     let mut images = col().w_full().gap(8.0).items_start();
     let mut chips = row().w_full().gap(8.0).flex_wrap().items_start();
     for (i, f) in files.iter().enumerate() {
@@ -360,7 +374,7 @@ pub fn strip(s: &State, files: &[MediaFile], session: Option<&str>, key: &str, t
         };
         let file = f.clone();
         let is_preview = shown.is_some();
-        let offered = session.filter(|_| f.kind == "theme").map(str::to_owned);
+        let offered = session.filter(|_| f.kind == "theme" && !away).map(str::to_owned);
         let el = match shown {
             None if offered.is_some() => chip(k, &f.mime, f.name(), t)
                 .role("button")
@@ -382,12 +396,15 @@ pub fn strip(s: &State, files: &[MediaFile], session: Option<&str>, key: &str, t
                 .help("Open in its app")
                 .focusable(true)
                 .touch(t)
-                .on_press(move |s: &mut State| open(s, &file)),
+                .on_press({
+                    let session = session.map(str::to_owned);
+                    move |s: &mut State| open(s, &file, session.as_deref())
+                }),
         };
-        let wanted = f.clone();
+        let (wanted, home) = (f.clone(), session.map(str::to_owned));
         let el = if wanted.is_image() { el.on_mount(move |s: &mut State, tx: &mut Tx| {
             s.enter_window(tx);
-            request(s, &wanted)
+            request(s, &wanted, home.as_deref())
         }) } else { el };
         if is_preview {
             images = images.child(el);
@@ -454,7 +471,7 @@ pub fn viewer(s: &State, window: [f32; 2], t: &Tokens, k: &Kit, layer: &mut Vec<
         .child(rune::icon(&icons::IMAGE, 14.0).color(t.dim))
         .child(label(file.name().to_owned(), 12.5, 500.0, t.text).truncate().shrink().min_w(0.0));
     let opened = file.clone();
-    let open_key = icons::button(&icons::OPEN, "Open in Preview").on_press(move |s: &mut State| open(s, &opened)).build(k).key("image-viewer-open");
+    let open_key = icons::button(&icons::OPEN, "Open in Preview").on_press(move |s: &mut State| open(s, &opened, None)).build(k).key("image-viewer-open");
     layer.push(el().key("image-viewer-scrim").absolute(0.0, 0.0).w_full().h_full().fill(rune::color::Color::BLACK.alpha(0.72)).a11y_hidden());
     layer.push(
         Preview::new(|s: &mut State| &mut s.viewer.zoom, natural(w, h, *longest), el().key("image-viewer-image").pixels_fit(pixels, SurfaceFit::Fill))

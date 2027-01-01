@@ -10,7 +10,7 @@ export function githubRoutes(ctx: AppContext) {
   const routes = new Hono();
 
   /** `canPublish` says whether a GitHub token is saved or in the environment. */
-  routes.get("/status", async (c) => c.json({ canPublish: Boolean(await githubConnectionFor(ctx)) }));
+  routes.get("/status", async (c) => c.json({ canPublish: Boolean(await githubConnectionFor(ctx)), canPush: true }));
 
   /** What Bento puts into a pull request. */
   routes.get("/settings", async (c) =>

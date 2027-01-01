@@ -12,12 +12,17 @@ mod backdrop;
 mod browser;
 mod browser_use;
 mod fixtures;
+mod handoff;
+mod heartbeat;
 mod icons;
 mod instance;
+mod keychain;
+mod machines;
 mod media;
 mod metal;
 mod model;
 mod pages;
+mod placement;
 mod reader;
 mod screens;
 mod shell_env;
@@ -36,6 +41,7 @@ mod telemetry;
 #[cfg(feature = "tear")]
 mod tear_models;
 mod theme;
+mod tunnel;
 mod updates;
 mod view;
 
@@ -147,6 +153,7 @@ fn setup(s: &mut State, waker: Waker) {
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let changed = data::drain(s);
+    machines::poll(s, t, tx);
     let mut windows = false;
     let mut waiting = 0;
     s.each_window(|s| {
@@ -301,6 +308,7 @@ fn check_for_updates(s: &mut State, _: &mut Tx) {
 
 fn on_quit(s: &mut State, _: &mut Tx) {
     theme::trial::settle();
+    machines::stop(s);
     s.conn.shutdown();
 }
 
@@ -344,6 +352,10 @@ const SCENES: &[pages::Scene] = &[
     ("new-card", fixtures::new_card),
     ("new-card-typed", fixtures::new_card_typed),
     ("new-card-missing-tool", fixtures::new_card_missing_tool),
+    ("machines/board", fixtures::machines_board),
+    ("machines/board-selected", fixtures::machines_board_selected),
+    ("machines/new-card", fixtures::machines_new_card),
+    ("machines/new-card-cloning", fixtures::machines_new_card_cloning),
     ("boot-cancelled", boot_cancelled),
     ("update-ready", fixtures::update_ready),
     ("update-available", fixtures::update_available),
@@ -603,6 +615,7 @@ fn main() {
             .chain(screens::drawer::SCENES.iter().copied())
             .chain(screens::onboarding::SCENES.iter().copied())
             .chain(screens::feedback::SCENES.iter().copied())
+            .chain(screens::move_card::SCENES.iter().copied())
             .chain(skills::scenes::SCENES.iter().copied())
             .chain(screens::new_project::SCENES.iter().copied())
             .collect::<Vec<_>>()

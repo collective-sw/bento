@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { recordedRunEvent } from "../events.js";
 import { zValidator } from "@hono/zod-validator";
 import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { CARD_MOVING, moveLocked, moveRefusal } from "../handoff/lock.js";
 import { NOT_COORDINATOR, coordinatorFollowUp, isCoordinatorCard, personWroteToCoordinator, tellCoordinator } from "../orchestrator/project-chat.js";
 import { Hono } from "hono";
 import type { Context } from "hono";
@@ -412,11 +413,13 @@ export function sessionRoutes(ctx: AppContext) {
         .transaction(async (tx) => {
           /** The row lock startRunIfIdle takes, so a delete and a run start serialize. */
           const [locked] = await tx
-            .select({ id: sessions.id })
+            .select({ id: sessions.id, movingSince: sessions.movingSince })
             .from(sessions)
             .where(eq(sessions.id, session.id))
             .for("update");
           if (!locked) return "gone" as const;
+          // A pointer to a moved card may go; a card in flight would take its export with it.
+          if (moveLocked({ movingSince: locked.movingSince, movedTo: null })) return "moving" as const;
 
           // After the lock, so a part filed this instant is counted, not a
           // 500.
@@ -499,6 +502,9 @@ export function sessionRoutes(ctx: AppContext) {
       // yours".
       if (outcome === "gone") return c.json({ error: "not found" }, 404);
       if (outcome === "busy") return c.json({ error: CARD_BUSY_DELETE }, 409);
+      if (outcome === "moving") {
+        return c.json({ error: "This session is moving to another machine. Delete it once the move ends.", code: CARD_MOVING }, 409);
+      }
       if (typeof outcome === "object" && "refused" in outcome) {
         return c.json({ error: outcome.refused }, 409);
       }
@@ -673,6 +679,8 @@ export function sessionRoutes(ctx: AppContext) {
     })), async (c) => {
       const session = await getAccessibleSession(ctx, c, c.req.param("id"));
       if (!session) return c.json({ error: "not found" }, 404);
+      const moved = moveRefusal(session);
+      if (moved) return c.json(moved, 409);
       const body = c.req.valid("json");
       const owned = body.agentProfileId ? await ownedProfile(db(c, ctx), actor(c), body.agentProfileId) : null;
       // Another team's agent would carry that team's keys into this card's run.
@@ -912,6 +920,8 @@ export function sessionRoutes(ctx: AppContext) {
     .post("/:id/back", async (c) => {
       const session = await getAccessibleSession(ctx, c, c.req.param("id"));
       if (!session) return c.json({ error: "not found" }, 404);
+      const moved = moveRefusal(session);
+      if (moved) return c.json(moved, 409);
       if (session.status !== "done") return c.json({ error: "only a finished session can be reopened" }, 409);
       const result = await reopenSession(ctx, session.id, actor(c));
       if (!result) return c.json({ error: "the session changed while you were looking at it" }, 409);
@@ -922,6 +932,8 @@ export function sessionRoutes(ctx: AppContext) {
     .post("/:id/finish", async (c) => {
       const session = await getAccessibleSession(ctx, c, c.req.param("id"));
       if (!session) return c.json({ error: "not found" }, 404);
+      const moved = moveRefusal(session);
+      if (moved) return c.json(moved, 409);
       if (session.status === "done") return c.json({ error: "session is already done" }, 409);
       if (session.status === "cancelled") return c.json({ error: "session is cancelled; reopen it first" }, 409);
       const result = await finishSession(ctx, session.id, actor(c));
@@ -936,6 +948,8 @@ export function sessionRoutes(ctx: AppContext) {
       async (c) => {
         const session = await getAccessibleSession(ctx, c, c.req.param("id"));
         if (!session) return c.json({ error: "not found" }, 404);
+        const moved = moveRefusal(session);
+        if (moved) return c.json(moved, 409);
         const target = c.req.valid("json").stageId;
         if (target) {
           const [stage] = await db(c, ctx)
@@ -967,6 +981,8 @@ export function sessionRoutes(ctx: AppContext) {
     .post("/:id/publish", async (c) => {
       const session = await getAccessibleSession(ctx, c, c.req.param("id"));
       if (!session) return c.json({ error: "not found" }, 404);
+      const moved = moveRefusal(session);
+      if (moved) return c.json(moved, 409);
       const result = await publishCard(ctx, db(c, ctx), session, actor(c), (task) => deferAfterCommit(c, async () => task()));
       if ("refused" in result) return c.json({ error: result.refused }, 409);
       return c.json(result);
@@ -1028,6 +1044,8 @@ export function sessionRoutes(ctx: AppContext) {
     .post("/:id/merge", async (c) => {
       const session = await getAccessibleSession(ctx, c, c.req.param("id"));
       if (!session) return c.json({ error: "not found" }, 404);
+      const moved = moveRefusal(session);
+      if (moved) return c.json(moved, 409);
       const rows = await sessionPullRequestTargets(db(c, ctx), session);
       if (rows.length === 0) return c.json({ error: "This session has no open pull request." }, 409);
       const connection = await githubConnectionFor(ctx);
@@ -1064,6 +1082,8 @@ export function sessionRoutes(ctx: AppContext) {
     .post("/:id/fix-ci-tests", async (c) => {
       const session = await getAccessibleSession(ctx, c, c.req.param("id"));
       if (!session) return c.json({ error: "not found" }, 404);
+      const moved = moveRefusal(session);
+      if (moved) return c.json(moved, 409);
       if (session.status === "done" || session.status === "cancelled") {
         return c.json({ error: `session is ${session.status}; reopen it first` }, 409);
       }
@@ -1119,6 +1139,8 @@ export function sessionRoutes(ctx: AppContext) {
     .post("/:id/resolve-conflicts", async (c) => {
       const session = await getAccessibleSession(ctx, c, c.req.param("id"));
       if (!session) return c.json({ error: "not found" }, 404);
+      const moved = moveRefusal(session);
+      if (moved) return c.json(moved, 409);
       if (session.status === "done" || session.status === "cancelled") {
         return c.json({ error: `session is ${session.status}; reopen it first` }, 409);
       }
@@ -1165,7 +1187,10 @@ export function sessionRoutes(ctx: AppContext) {
       return c.json(result.run, 201);
     })
     .post("/:id/link-pr", zValidator("json", z.object({ prNumber: z.number().int().positive() })), async (c) => {
-      if (!(await getAccessibleSession(ctx, c, c.req.param("id")))) return c.json({ error: "not found" }, 404);
+      const linked = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!linked) return c.json({ error: "not found" }, 404);
+      const moved = moveRefusal(linked);
+      if (moved) return c.json(moved, 409);
       const [updated] = await db(c, ctx)
         .update(sessions)
         .set({ prNumber: c.req.valid("json").prNumber, updatedAt: new Date() })

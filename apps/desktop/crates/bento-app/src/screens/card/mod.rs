@@ -75,6 +75,8 @@ pub struct CardState {
     pub publishing: bool,
     /// What the last publish said, when it did not simply work; true for a failure.
     pub notes: Vec<(String, bool)>,
+    /// What the last publish could push and not open.
+    pub pushed: Vec<bento_client::PushedBranch>,
     pub dialog: Option<Dialog>,
     pub more: bool,
     /// The lane picker in the actions bar is open.
@@ -141,7 +143,7 @@ pub enum Msg {
     /// Fix conflicts or Fix CI started; the toast says what happens next.
     Started { session: String, note: &'static str, result: Result<(), String> },
     Deleted { session: String, title: String, result: Result<(), bento_client::Error> },
-    SessionStarted(Result<StartedSession, String>),
+    SessionStarted(Option<String>, Result<StartedSession, String>),
 }
 
 pub struct Loaded {
@@ -184,8 +186,8 @@ pub fn select(s: &mut State) {
 }
 
 pub fn load(s: &mut State) {
-    let (Some(session), Some(project)) = (s.card.session.clone(), s.project.clone()) else { return };
-    s.conn.spawn(move |c| {
+    let (Some(session), Some(project)) = (s.card.session.clone(), crate::data::selected_project(s)) else { return };
+    s.conn.spawn_on(crate::data::selected_client(s), move |c| {
         let result = c
             .card_detail(&session)
             .and_then(|detail| {
@@ -193,7 +195,7 @@ pub fn load(s: &mut State) {
                     detail,
                     profiles: c.profiles()?,
                     pipeline: c.pipeline(&project).ok(),
-                    can_publish: c.github_status().ok().map(|g| g.can_publish),
+                    can_publish: c.github_status().ok().map(|g| g.can_publish || g.can_push),
                     repos: c.project_repositories(&project).ok(),
                 }))
             })
@@ -208,7 +210,7 @@ fn load_pulls(s: &mut State) {
         return;
     }
     let session = d.session.id.clone();
-    s.conn.spawn(move |c| Msg::Pulls {
+    s.conn.spawn_on(crate::data::selected_client(s), move |c| Msg::Pulls {
         merge: c.merge_status(&session).unwrap_or_default(),
         checks: c.check_status(&session).unwrap_or_default(),
         session,
@@ -228,7 +230,7 @@ fn poll_pull_states(s: &mut State, tx: &mut Tx) {
     }
     let read_at = Instant::now();
     let session = d.session.id.clone();
-    if s.conn.spawn(move |c| Msg::PullStates { states: c.pull_request_status(&session).ok(), session, read_at }) {
+    if s.conn.spawn_on(crate::data::selected_client(s), move |c| Msg::PullStates { states: c.pull_request_status(&session).ok(), session, read_at }) {
         s.card.pulls_read_at = Some(read_at);
         tx.wake_after(every);
     }
@@ -247,7 +249,7 @@ fn follow(s: &mut State) {
     if s.card.streaming.as_deref() == Some(&run) && s.conn.holds(host(s), STREAM) {
         return;
     }
-    let Some(client) = s.conn.client.clone() else { return };
+    let Some(client) = crate::data::selected_client(s) else { return };
     s.card.turn = Turn::default();
     s.card.streaming = Some(run.clone());
     let (bus, id) = (s.conn.bus.clone(), run.clone());
@@ -368,7 +370,7 @@ pub fn apply(s: &mut State, m: Msg) {
             }
             data::refetch_board(s);
         }
-        Msg::SessionStarted(result) => crate::screens::new_card::session_started(s, result),
+        Msg::SessionStarted(machine, result) => crate::screens::new_card::session_started(s, machine, result),
     }
 }
 
@@ -417,7 +419,7 @@ pub fn stop(s: &mut State, now: f64) {
         StopDoes::Interrupt if !s.card.stopping => {
             s.card.stopping = true;
             s.card.turn.interrupt_sent = Some(now);
-            s.conn.spawn(move |c| Msg::Stopped { result: c.interrupt_run(&run).map_err(err), session });
+            s.conn.spawn_on(crate::data::selected_client(s), move |c| Msg::Stopped { result: c.interrupt_run(&run).map_err(err), session });
         }
         StopDoes::Interrupt => {}
     }

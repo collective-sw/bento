@@ -48,6 +48,9 @@ pub enum Msg {
     BrowserUse(crate::browser_use::Msg),
     Browser(crate::browser::Msg),
     Restarted(u64),
+    Machines(crate::machines::Msg),
+    Placement(crate::placement::Msg),
+    Handoff(crate::handoff::Msg),
 }
 
 impl Msg {
@@ -63,6 +66,10 @@ impl Msg {
                 | Msg::Media(_)
                 | Msg::Backdrop(_)
                 | Msg::Browser(_)
+                | Msg::Machines(_)
+                | Msg::Placement(crate::placement::Msg::Local(_) | crate::placement::Msg::Step { .. })
+                // The card moved whether or not the window that asked is still open.
+                | Msg::Handoff(crate::handoff::Msg::Finished { .. } | crate::handoff::Msg::Unfinished { .. } | crate::handoff::Msg::Resumed { .. })
                 | Msg::Restarted(_)
                 | Msg::UsageSummary { .. }
         )
@@ -175,7 +182,7 @@ impl Bus {
         }
     }
 
-    fn spawn(&self, work: impl FnOnce() -> Msg + Send + 'static) {
+    pub(crate) fn spawn(&self, work: impl FnOnce() -> Msg + Send + 'static) {
         let bus = self.clone();
         std::thread::spawn(move || bus.send(work()));
     }
@@ -261,6 +268,19 @@ impl Conn {
         let bus = self.bus.clone();
         std::thread::spawn(move || bus.send(work(c)));
         true
+    }
+
+    /// `spawn` with a given client, such as another machine's. False when there is none.
+    pub fn spawn_on<M: Into<Msg> + Send + 'static>(&self, client: Option<Client>, work: impl FnOnce(Client) -> M + Send + 'static) -> bool {
+        let Some(c) = client else { return false };
+        let bus = self.bus.clone();
+        std::thread::spawn(move || bus.send(work(c)));
+        true
+    }
+
+    #[cfg(test)]
+    pub fn next(&self, wait: std::time::Duration) -> Option<Msg> {
+        self.rx.recv_timeout(wait).ok().map(|(_, m)| m)
     }
 
     pub fn base_url(&self) -> Option<&str> {
@@ -407,7 +427,7 @@ fn connected(s: &mut State, url: &str) {
                 });
             }
             crate::pages::settings::load_free_models(s);
-            s.conn.spawn(|c| crate::pages::settings::Msg::Flags(c.flags().is_ok_and(|f| f.beta_testers)));
+            s.conn.spawn(|c| crate::pages::settings::Msg::Flags(c.flags().ok().map(|f| f.beta_testers)));
         }
         Err(e) => failed(s, err(e)),
     }
@@ -425,8 +445,11 @@ pub fn select_project(s: &mut State, id: &str) {
     }
     s.project = Some(id.to_owned());
     s.lanes.clear();
+    s.local_board = None;
+    s.machine_boards.clear();
     s.board_drop_lane = None;
     s.selected = None;
+    s.selected_machine = None;
     s.transcript = Transcript::default();
     s.conn.here().run_stream = None;
     remember_project(id);
@@ -441,6 +464,7 @@ pub fn select_project(s: &mut State, id: &str) {
     };
     s.conn.here().board_loading = false;
     refetch_board(s);
+    crate::placement::refresh_boards(s);
     pages::project_changed(s);
 }
 
@@ -459,11 +483,60 @@ pub fn refetch_board(s: &mut State) {
     });
 }
 
+/// Opens a card from the board, on the machine the board says it lives on.
 pub fn select_card(s: &mut State, id: &str) {
+    let machine = s.card(id).and_then(|c| c.machine.clone());
+    select_card_on(s, machine.as_deref(), id);
+}
+
+/// The machine a card or session lives on, when that is not this one: the open
+/// conversation's, the selected card's, else what the board says.
+pub fn machine_of(s: &State, session: &str) -> Option<String> {
+    if let Some(o) = crate::pages::sessions::showing(s).open.as_ref().filter(|o| o.session == session) {
+        return o.machine.clone();
+    }
+    if s.selected.as_deref() == Some(session) {
+        return s.selected_machine.clone();
+    }
+    s.card(session).and_then(|c| c.machine.clone())
+}
+
+/// The selected card's server. Every read and action on the open card goes through it.
+pub fn selected_client(s: &State) -> Option<Client> {
+    crate::placement::client_for(s, s.selected_machine.as_deref())
+}
+
+/// The lanes of the server a card lives on, so its actions name that server's
+/// lanes rather than this Mac's one it is drawn in.
+pub fn home_lanes<'a>(s: &'a State, machine: Option<&str>) -> &'a [model::Lane] {
+    match machine {
+        None if s.local_board.is_some() => &s.local_lanes,
+        None => &s.lanes,
+        Some(m) => s.machine_boards.get(m).map_or(&[], |b| b.lanes.as_slice()),
+    }
+}
+
+/// The selected card's project, as its own server names it.
+pub fn selected_project(s: &State) -> Option<String> {
+    let project = s.project.clone()?;
+    match s.selected_machine.as_deref() {
+        None => Some(project),
+        Some(m) => crate::placement::counterpart(s, m, &project).map(|r| r.id.clone()),
+    }
+}
+
+/// The server `session`'s id belongs to. Whatever reads or acts on one goes through it.
+pub fn card_client(s: &State, session: &str) -> Option<Client> {
+    crate::placement::client_for(s, machine_of(s, session).as_deref())
+}
+
+pub fn select_card_on(s: &mut State, machine: Option<&str>, id: &str) {
+    let moved = s.selected_machine.as_deref() != machine;
     s.selected = Some(id.to_owned());
+    s.selected_machine = machine.map(str::to_owned);
     // The card's drawer shares its place with the browser and the reader.
     crate::browser::uncover(s);
-    if s.transcript.session != id {
+    if s.transcript.session != id || moved {
         s.transcript = Transcript { session: id.to_owned(), loading: true, ..Transcript::default() };
         s.conn.here().run_stream = None;
     }
@@ -473,7 +546,7 @@ pub fn select_card(s: &mut State, id: &str) {
 }
 
 fn load_detail(s: &mut State) {
-    let (Some(c), Some(session)) = (s.conn.client.clone(), s.selected.clone()) else { return };
+    let (Some(c), Some(session)) = (selected_client(s), s.selected.clone()) else { return };
     let read = s.transcript.ask();
     s.conn.bus.spawn(move || {
         let result = c.get_session(&session).and_then(|d| Ok((d, c.conversation(&session)?))).map_err(err);
@@ -485,7 +558,7 @@ fn follow_run(s: &mut State, run_id: &str, agent: String, continues: bool) {
     if s.conn.streaming_run() == Some(run_id) {
         return;
     }
-    let Some(c) = s.conn.client.clone() else { return };
+    let Some(c) = selected_client(s) else { return };
     s.transcript.live = Some(Block { agent, status: RunStatus::Running, continues, entries: Vec::new() });
     s.transcript.draft.clear();
     let (bus, run) = (s.conn.bus.clone(), run_id.to_owned());
@@ -503,7 +576,7 @@ pub enum Action {
 }
 
 pub fn act(s: &mut State, session: &str, action: Action) {
-    let Some(c) = s.conn.client.clone() else { return };
+    let Some(c) = card_client(s, session) else { return };
     s.busy = true;
     let session = session.to_owned();
     s.conn.bus.spawn(move || {
@@ -529,13 +602,30 @@ pub fn act(s: &mut State, session: &str, action: Action) {
     });
 }
 
+/// The lane on the card's own machine that a board lane stands for. None when that machine has no such lane.
+pub fn lane_at_home(s: &State, session: &str, board: &model::Lane) -> Option<LaneKind> {
+    let machine = machine_of(s, session);
+    match (&board.kind, &board.machine) {
+        (LaneKind::Stage(_), Some(m)) if machine.as_ref() != Some(m) => None,
+        (LaneKind::Stage(_), None) if machine.is_some() => {
+            home_lanes(s, machine.as_deref()).iter().find(|l| matches!(l.kind, LaneKind::Stage(_)) && model::same_lane(&l.name, &board.name)).map(|l| l.kind.clone())
+        }
+        _ => Some(board.kind.clone()),
+    }
+}
+
+/// `dest` is a lane of the machine the card lives on.
 pub fn move_to_lane(s: &mut State, session: &str, dest: &LaneKind) {
-    if s.busy || !s.lanes.iter().any(|lane| &lane.kind == dest) {
+    if s.busy {
         return;
     }
-    let Some(source) = s.lane_of(session) else { return };
-    if &source.kind != dest {
-        let reopen = source.kind == LaneKind::Completed;
+    let lanes = home_lanes(s, machine_of(s, session).as_deref());
+    if !lanes.iter().any(|lane| &lane.kind == dest) {
+        return;
+    }
+    let Some(source) = lanes.iter().find(|l| l.cards.iter().any(|c| c.id == session)).map(|l| l.kind.clone()) else { return };
+    if &source != dest {
+        let reopen = source == LaneKind::Completed;
         act(s, session, Action::MoveToLane { lane: dest.clone(), reopen });
     }
 }
@@ -544,11 +634,12 @@ pub fn move_to_lane(s: &mut State, session: &str, dest: &LaneKind) {
 pub fn send_message(s: &mut State) {
     let text = s.composer.text.trim().to_owned();
     let files = crate::attach::outgoing(s, crate::attach::Target::Card);
-    let (Some(c), Some(session)) = (s.conn.client.clone(), s.selected.clone()) else { return };
+    let (Some(c), Some(session)) = (selected_client(s), s.selected.clone()) else { return };
     if (text.is_empty() && files.is_empty()) || s.transcript.sending {
         return;
     }
     s.transcript.sending = true;
+    s.card.pushed.clear();
     s.conn.bus.spawn(move || {
         let result = c.message_session(&session, &text, &files, None).map_err(err);
         Msg::Sent { session, text, result }
@@ -558,11 +649,12 @@ pub fn send_message(s: &mut State) {
 /// Sends `words` to the open card as the person's message, leaving the composer as it is.
 /// False when nothing was sent.
 pub fn answer(s: &mut State, words: String) -> bool {
-    let (Some(c), Some(session)) = (s.conn.client.clone(), s.selected.clone()) else { return false };
+    let (Some(c), Some(session)) = (selected_client(s), s.selected.clone()) else { return false };
     if s.transcript.sending {
         return false;
     }
     s.transcript.sending = true;
+    s.card.pushed.clear();
     s.conn.bus.spawn(move || {
         let result = c.message_session(&session, &words, &[], None).map_err(err);
         Msg::Answered { session, text: words, result }
@@ -650,18 +742,9 @@ pub(crate) fn apply(s: &mut State, m: Msg) {
             s.conn.here().board_loading = false;
             match result {
                 Ok(board) => {
-                    s.lanes = model::lanes(&board);
+                    s.local_board = Some(board);
                     s.loaded = true;
-                    // A run that started on the open card is followed as soon as the board says so.
-                    let selected = s.selected.clone().and_then(|id| s.card(&id).cloned());
-                    if let Some(card) = selected {
-                        let active = card.run_status.is_some_and(RunStatus::is_active);
-                        if active && card.run_id.as_deref() != s.conn.streaming_run() {
-                            load_detail(s);
-                        }
-                    } else if s.selected.is_some() {
-                        s.selected = None;
-                    }
+                    rebuild_lanes(s);
                 }
                 Err(e) => s.toast(e),
             }
@@ -817,7 +900,36 @@ pub(crate) fn apply(s: &mut State, m: Msg) {
         Msg::Onboarding(m) => crate::screens::onboarding::apply(s, m),
         Msg::Skill(m) => crate::skills::apply(s, m),
         Msg::Feedback(m) => crate::screens::feedback::apply(s, m),
+        Msg::Machines(m) => crate::machines::apply(s, m),
+        Msg::Placement(m) => crate::placement::apply(s, m),
+        Msg::Handoff(m) => crate::handoff::apply(s, m),
         m @ (Msg::Sessions(_) | Msg::Project(_) | Msg::Artifacts(_) | Msg::Swarms(_) | Msg::Analytics(_) | Msg::Settings(_)) => pages::apply(s, m),
+    }
+}
+
+/// This Mac's lanes with every machine's cards for the same project folded in
+/// (`model::merge`), in the order the machines were added.
+pub fn rebuild_lanes(s: &mut State) {
+    let Some(board) = &s.local_board else { return };
+    let mut lanes = model::lanes(board);
+    s.local_lanes = lanes.clone();
+    for m in &s.machines.list {
+        if let Some(b) = s.machine_boards.get(&m.id) {
+            model::merge(&mut lanes, &m.id, b.lanes.clone());
+        }
+    }
+    model::drop_pointers(&mut lanes);
+    s.lanes = lanes;
+    // A run that started on the open card is followed as soon as the board says so.
+    let selected = s.selected.clone().and_then(|id| s.lanes.iter().flat_map(|l| &l.cards).find(|c| c.id == id && c.machine == s.selected_machine).cloned());
+    if let Some(card) = selected {
+        let active = card.run_status.is_some_and(RunStatus::is_active);
+        if active && card.run_id.as_deref() != s.conn.streaming_run() {
+            load_detail(s);
+        }
+    } else if s.selected.is_some() && s.selected_machine.as_ref().is_none_or(|m| s.machine_boards.contains_key(m)) {
+        s.selected = None;
+        s.selected_machine = None;
     }
 }
 
