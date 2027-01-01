@@ -631,6 +631,10 @@ test("the first message on a session nobody started starts the project's latest 
   const nobody = await message("Please fix this");
   assert.equal(nobody.status, 400, "no agent has worked in the project, so none can be chosen");
   assert.match(((await nobody.json()) as { error: string }).error, /No agent has worked in this project yet/);
+  await ctx.db.update(features).set({ status: "done" }).where(eq(features.id, filed.id));
+  assert.equal((await message("Please fix this")).status, 400);
+  const [closed] = await ctx.db.select({ status: features.status }).from(features).where(eq(features.id, filed.id));
+  assert.equal(closed?.status, "done", "a refused message does not reopen it");
 
   const started = await app.request(`/api/projects/${project.id}/sessions`, {
     method: "POST",
@@ -650,6 +654,30 @@ test("the first message on a session nobody started starts the project's latest 
   assert.equal(row?.shownPrompt, "Please fix this", "the conversation opens with what the person wrote");
   const [card] = await ctx.db.select().from(features).where(eq(features.id, filed.id));
   assert.ok(card?.branchName, "its work can be published");
+  assert.equal(card?.status, "active", "a message that was taken reopened it");
+
+  const { compactedConversation } = await import("./orchestrator/conversation-history.js");
+  assert.equal(await compactedConversation(ctx.db, filed.id, run.id), "", "the first run's own prompt says it");
+  const history = await compactedConversation(ctx.db, filed.id);
+  assert.match(history, /^This session was filed as:\nLogin loops\n\nSign in twice to see it\.\n\nyou: Please fix this/, "an agent without the CLI session still has the issue");
+  const [otherRun] = await ctx.db.select().from(agentRuns).where(eq(agentRuns.id, other.id));
+  assert.doesNotMatch(await compactedConversation(ctx.db, otherRun!.featureId!), /filed as/, "a session's own first message is not repeated");
+});
+
+test("a message sent while an agent works is delivered whatever lane the session is in", async () => {
+  const { project, stages: lanes } = await setupProject("Old lane");
+  const feature = await createFeature(project.id, "Moved after its first lane");
+  const profile = await fakeProfile("old-lane-fake");
+  await ctx.db.update(features).set({ currentStageId: lanes[1]!.id, boardStageId: lanes[0]!.id }).where(eq(features.id, feature.id));
+  const [run] = await ctx.db.insert(agentRuns).values({
+    type: "pipeline", featureId: feature.id, stageId: lanes[0]!.id, agentProfileId: profile.id,
+    prompt: "work", status: "succeeded", executor: "runner", endedAt: new Date(),
+  }).returning();
+  await ctx.db.insert(featureMessages).values({ featureId: feature.id, text: "old lane follow up" });
+  await deliverQueuedMessage(ctx, run!.id);
+  const next = await ctx.db.select().from(agentRuns).where(eq(agentRuns.prompt, "old lane follow up"));
+  assert.equal(next.length, 1);
+  await ctx.db.update(agentRuns).set({ status: "cancelled", endedAt: new Date() }).where(eq(agentRuns.id, next[0]!.id));
 });
 
 test("idle sessions follow the project's archive window and can be restored", async (t) => {
@@ -3494,6 +3522,7 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
     status,
     executor: "server" as const,
     role,
+    queuedAt: endedAt,
     endedAt,
     costUsd,
   });

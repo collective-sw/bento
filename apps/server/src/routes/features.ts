@@ -270,6 +270,8 @@ async function startOnMessage(
   c: Context,
   feature: typeof features.$inferSelect,
   message: { text: string; attachments?: MessageAttachment[] | undefined; agentProfileId?: string | undefined },
+  /** Reopens a finished session, or answers why not. Called only once nothing refuses the message. */
+  reopen: () => Promise<Response | null>,
 ): Promise<Response> {
   const tx = db(c, ctx);
   if (!(await projectHasRepositories(tx, feature.projectId))) return c.json({ error: NO_REPOSITORIES }, 409);
@@ -282,6 +284,8 @@ async function startOnMessage(
   if (!stageId) return c.json({ error: "This project's board has no lane, so no agent can start. Add one in Settings." }, 400);
   const [project] = await tx.select().from(projects).where(eq(projects.id, feature.projectId)).limit(1);
   const executor = project?.executor ?? "server";
+  const refused = await reopen();
+  if (refused) return refused;
   await nameBranch(tx, feature);
   const run = await startRunIfIdle(tx, {
     type: "pipeline" as const,
@@ -681,9 +685,10 @@ export function featureRoutes(ctx: AppContext) {
       if (feature.status === "cancelled" || (feature.status === "done" && !reopens)) {
         return c.json({ error: `feature is ${feature.status}; reopen it first` }, 409);
       }
-      if (reopens) {
-        if (!(await reopenFeature(ctx, feature.id, actor(c)))) return c.json({ error: "the session moved while you were looking at it" }, 409);
-      }
+      const reopen = async () =>
+        reopens && !(await reopenFeature(ctx, feature.id, actor(c)))
+          ? c.json({ error: "the session moved while you were looking at it" }, 409)
+          : null;
       let text = body.text.trim();
       if (!text && !body.attachments?.length) return c.json({ error: "Enter a message or attach a file." }, 400);
       const newestRun = () =>
@@ -705,7 +710,7 @@ export function featureRoutes(ctx: AppContext) {
         }
         [newest] = await newestRun();
       }
-      if (!newest) return startOnMessage(ctx, c, feature, { text, attachments: body.attachments, agentProfileId: switchTo?.id });
+      if (!newest) return startOnMessage(ctx, c, feature, { text, attachments: body.attachments, agentProfileId: switchTo?.id }, reopen);
       const latest = asPipelineRun(newest);
       const working =
         latest.status === "queued" || latest.status === "starting" || latest.status === "running";
@@ -713,6 +718,8 @@ export function featureRoutes(ctx: AppContext) {
       if (!working && !(await projectHasRepositories(db(c, ctx), feature.projectId))) {
         return c.json({ error: NO_REPOSITORIES }, 409);
       }
+      const refused = await reopen();
+      if (refused) return refused;
 
       const messageId = randomUUID();
       let inputFiles: RunInputFile[] | undefined;

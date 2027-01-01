@@ -39,6 +39,9 @@ export const IS_SESSION = and(
   sql`exists (select 1 from agent_runs r where r.feature_id = ${features.id})`,
 )!;
 
+/** When a session started: its first run, because one filed earlier waits for it. */
+export const SESSION_STARTED_AT = sql`(select min(r.queued_at) from agent_runs r where r.feature_id = ${features.id})`;
+
 /** The longest window one request may count, so a stale client cannot ask for everything at once. */
 export const MAX_USAGE_DAYS = 31;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -70,14 +73,14 @@ export async function usageSummary(db: Db, visible: SQL | undefined, from: Date,
   };
   if (projectIds.length === 0) return empty;
 
-  const created = (at: PgColumn) => and(gte(at, from), lt(at, to));
-  const ofCards = and(inArray(features.projectId, projectIds), ne(features.kind, "coordinator"), created(features.createdAt));
-  const countWhere = async (where: SQL | undefined) =>
-    Number((await db.select({ n: count() }).from(features).where(and(ofCards, where)))[0]?.n ?? 0);
+  const created = (at: PgColumn | SQL) => sql`${at} >= ${from} and ${at} < ${to}`;
+  const ofCards = and(inArray(features.projectId, projectIds), ne(features.kind, "coordinator"));
+  const countWhere = async (...where: (SQL | undefined)[]) =>
+    Number((await db.select({ n: count() }).from(features).where(and(ofCards, ...where)))[0]?.n ?? 0);
 
   const [sessions, threads, workstreams, swarmCount, runRows] = await Promise.all([
-    countWhere(IS_SESSION),
-    countWhere(IS_THREAD),
+    countWhere(IS_SESSION, created(SESSION_STARTED_AT)),
+    countWhere(IS_THREAD, created(features.createdAt)),
     db
       .select({ n: count() })
       .from(projectSessions)

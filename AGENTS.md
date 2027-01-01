@@ -741,7 +741,8 @@ go first (`finishMergedSession`); one mid turn is not cut off, and the
 its turn is over, because each refresh sees a merge only once. A
 finished session is not closed for good: a message to it reopens it
 and starts the agent on the message, so a thread resolved by its merge
-takes a follow up without a reopen button.
+takes a follow up without a reopen button. One reopened after its merge was
+recorded is not finished by that merge again (`finishMergedSession`).
 
 ## Nothing is pushed unless someone asked, and a merged branch is never published again
 

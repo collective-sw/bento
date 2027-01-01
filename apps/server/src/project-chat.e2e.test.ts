@@ -784,6 +784,11 @@ test("a thread opens its own pull request, and the project lists what its thread
   await finishMergedSessions(ctx);
   assert.equal(await status(), "done", "a merged thread whose agent is done is finished by the sweep");
 
+  assert.equal((await post(`/api/features/${thread.feature.id}/back`, {})).status, 200);
+  await finishMergedSessions(ctx);
+  assert.equal(await status(), "active", "one a person reopened after the merge is theirs to finish");
+  await ctx.db.update(features).set({ status: "done" }).where(eq(features.id, thread.feature.id));
+
   // A message reopens it, and the agent takes the message.
   const sent = await post(`/api/features/${thread.feature.id}/message`, { text: "One more thing." });
   assert.equal(sent.status, 201, await sent.clone().text());

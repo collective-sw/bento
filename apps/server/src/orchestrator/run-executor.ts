@@ -2721,15 +2721,6 @@ export async function deliverQueuedMessage(ctx: AppContext, runId: string): Prom
     return;
   }
 
-  /**
-   * A send-back moved the card to another stage: parked messages wait for the
-   * person to start that conversation. Backlog (currentStageId null) is not a
-   * stage change.
-   */
-  if (feature.currentStageId && run.stageId !== feature.currentStageId) {
-    await requeueMessages(ctx.db, ids);
-    return;
-  }
   // With no checkout a follow-up run would be cancelled at once, so the
   // messages wait.
   if (!(await projectHasRepositories(ctx.db, feature.projectId))) {

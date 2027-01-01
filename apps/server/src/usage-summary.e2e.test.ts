@@ -60,8 +60,10 @@ before(async () => {
     const [chat] = await db.insert(projectSessions).values({ projectId: project!.id, featureId: coordinator.id, createdAt: hoursAgo(1) }).returning();
     await card({ projectSessionId: chat!.id });
 
-    const run = (featureId: string, profile: string, status: "succeeded" | "failed", at: Date) =>
+    const run = (featureId: string, profile: string, status: "succeeded" | "failed" | "cancelled", at: Date) =>
       db.insert(agentRuns).values({ featureId, stageId: stage!.id, agentProfileId: profile, type: "pipeline", prompt: "secret prompt", status, queuedAt: at });
+    const filedEarlier = await card({ createdAt: hoursAgo(72) });
+    await run(filedEarlier.id, codex!.id, "cancelled", hoursAgo(2));
     await run(board.id, claude!.id, "succeeded", hoursAgo(1));
     await run(session.id, claude!.id, "failed", hoursAgo(1));
     await run(session.id, codex!.id, "succeeded", hoursAgo(3));
@@ -80,12 +82,12 @@ test("a day of usage counts what was started in it, only in the caller's project
   const summary = await usageSummary(db, eq(projects.ownerId, "u1"), window.from, window.to);
   assert.deepEqual(
     { projects: summary.projects, sessions: summary.sessions, threads: summary.threads, workstreams: summary.workstreams, swarms: summary.swarms },
-    { projects: 1, sessions: 2, threads: 1, workstreams: 1, swarms: 0 },
-    "a coordinator is no session, nor is one nobody started, and the one from two days ago is outside",
+    { projects: 1, sessions: 3, threads: 1, workstreams: 1, swarms: 0 },
+    "a coordinator is no session, nor is one nobody started, one filed earlier counts when it starts, and the one from two days ago is outside",
   );
   assert.deepEqual(summary.runs, [
     { cli: "claude-code", model: "claude-opus-5-5", role: "stage", runs: 2, succeeded: 1, failed: 1, cancelled: 0 },
-    { cli: "codex", model: "gpt-5.5", role: "stage", runs: 1, succeeded: 1, failed: 0, cancelled: 0 },
+    { cli: "codex", model: "gpt-5.5", role: "stage", runs: 2, succeeded: 1, failed: 0, cancelled: 1 },
   ]);
   assert.doesNotMatch(JSON.stringify(summary), /secret/, "no titles or prompts leave the server");
 });

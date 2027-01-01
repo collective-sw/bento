@@ -1,5 +1,5 @@
-import { and, asc, desc, eq, inArray, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
-import { agentRuns, featurePullRequests, features, projects, repositories, type Db } from "@bento/db";
+import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
+import { agentRuns, featureEvents, featurePullRequests, features, projects, repositories, type Db } from "@bento/db";
 import { parseRepoUrl, type GitHubClient, type GitHubPublisher } from "@bento/github";
 import type { AppContext } from "../context.js";
 import { pullRequestStateOf } from "../feature-prs.js";
@@ -199,13 +199,21 @@ export async function finishMergedSession(ctx: AppContext, featureId: string, by
   // The person wrote again after the merge, so the conversation is theirs to end.
   if (feature.followUpBranch) return;
   const live = await ctx.db
-    .select({ state: featurePullRequests.state })
+    .select({ state: featurePullRequests.state, updatedAt: featurePullRequests.updatedAt })
     .from(featurePullRequests)
     .where(and(eq(featurePullRequests.featureId, featureId), eq(featurePullRequests.branch, cardBranch(feature))))
     .orderBy(asc(featurePullRequests.createdAt));
   // A pull request closed without merging is not waited for: another repository's may carry the work.
   const waited = live.filter((row) => row.state !== "closed");
   if (waited.length === 0 || waited.some((row) => row.state !== "merged")) return;
+  // Reopened after the merge was recorded: it is the person's to finish.
+  const mergedAt = new Date(Math.max(...waited.map((row) => row.updatedAt.getTime())));
+  const [reopened] = await ctx.db
+    .select({ id: featureEvents.id })
+    .from(featureEvents)
+    .where(and(eq(featureEvents.featureId, featureId), eq(featureEvents.trigger, "manual_back"), gt(featureEvents.at, mergedAt)))
+    .limit(1);
+  if (reopened) return;
   const [active] = await ctx.db
     .select({ id: agentRuns.id })
     .from(agentRuns)
