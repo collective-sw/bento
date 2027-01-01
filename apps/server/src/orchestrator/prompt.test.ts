@@ -1,19 +1,14 @@
 import { REPLY_DIAGRAM_LINE } from "../views/teach.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { features, stages } from "@bento/db";
-import { buildConflictResolutionPrompt, buildSessionPrompt, buildStagePrompt, PUBLISHING_REMINDER } from "./prompt.js";
-import { SESSION_TITLE_MAX, isSessionCard, sessionTitle } from "./session-card.js";
+import { SESSION_TITLE_MAX, sessionTitle } from "@bento/core";
+import { openingPrompt } from "./first-run.js";
+import { buildConflictResolutionPrompt, buildSessionPrompt, PUBLISHING_REMINDER } from "./prompt.js";
 
-type Feature = typeof features.$inferSelect;
-type Stage = typeof stages.$inferSelect;
-
-const feature = { title: "Add search", description: "Users cannot find anything" } as Feature;
-const stage = { name: "Build", slug: "build", description: "Write the code", position: 0 } as Stage;
 const pullRequest = { template: "## What changes does this PR add?\n\n## How can we test the changes?", file: "/workspace/pull-request.md" };
 
 test("the prompt tells the agent how to check its work", () => {
-  const prompt = buildStagePrompt(feature, stage, [stage], [
+  const prompt = buildSessionPrompt([
     { name: "api", mountPath: "/workspace/api", testCommand: "pnpm test" },
   ]);
   assert.match(prompt, /Check your work by running: pnpm test/);
@@ -21,7 +16,7 @@ test("the prompt tells the agent how to check its work", () => {
 });
 
 test("each repository's own check is named with its path", () => {
-  const prompt = buildStagePrompt(feature, stage, [stage], [
+  const prompt = buildSessionPrompt([
     { name: "api", mountPath: "/workspace/api", testCommand: "go test ./..." },
     { name: "web", mountPath: "/workspace/web", testCommand: "npm test" },
   ]);
@@ -30,14 +25,14 @@ test("each repository's own check is named with its path", () => {
 });
 
 test("a repository without a check adds nothing to the prompt", () => {
-  const prompt = buildStagePrompt(feature, stage, [stage], [
+  const prompt = buildSessionPrompt([
     { name: "api", mountPath: "/workspace/api", testCommand: null },
   ]);
   assert.doesNotMatch(prompt, /Check your work/);
 });
 
 test("a repository whose check is only whitespace is treated as having none", () => {
-  const prompt = buildStagePrompt(feature, stage, [stage], [
+  const prompt = buildSessionPrompt([
     { name: "api", mountPath: "/workspace/api", testCommand: "   " },
   ]);
   assert.doesNotMatch(prompt, /Check your work/);
@@ -65,75 +60,33 @@ test("the conflict prompt forbids pushing and repeats no base branch", () => {
   assert.match(prompt, /rebase/);
 });
 
-/** The paragraph must state both conditions. */
-test("an agent with the card tools is told when not to split", () => {
-  const prompt = buildStagePrompt(feature, stage, [stage], [], undefined, undefined, true);
-  assert.match(prompt, /create_card/);
-  assert.match(prompt, /Only split when both are true/);
-  assert.match(prompt, /edit the same files/);
-  assert.match(prompt, /Most cards are one change/);
-});
-
-test("an agent without the tool is never told about splitting", () => {
-  // An agent told to create cards with no tool writes the parts into prose
-  // and calls it done.
-  const prompt = buildStagePrompt(feature, stage, [stage]);
-  assert.doesNotMatch(prompt, /create_card/);
-  assert.doesNotMatch(prompt, /split/i);
-});
-
-test("an agent with the card tools is asked to set the pull request text", () => {
-  const prompt = buildStagePrompt(feature, stage, [stage], [], undefined, undefined, true, pullRequest);
+test("an agent with the session tools is asked to set the pull request text", () => {
+  const prompt = buildSessionPrompt([], undefined, undefined, true, null, pullRequest);
   assert.match(prompt, /set_pull_request/);
   assert.match(prompt, /add_pull_request_comment/);
-  assert.match(prompt, /keeps it until the branch is published/);
+  assert.match(prompt, /keeps them until the branch is published/);
 });
 
 test("an agent without the tools is never asked to set the pull request text", () => {
   // A tool that is not there must not be named.
-  const prompt = buildStagePrompt(feature, { ...stage, createPr: true }, [stage]);
+  const prompt = buildSessionPrompt();
   assert.doesNotMatch(prompt, /set_pull_request/);
   assert.doesNotMatch(prompt, /add_pull_request_comment/);
 });
 
-test("a card run without the card tools writes the description, in the team's template, to the workspace file", () => {
-  const prompt = buildStagePrompt(feature, stage, [stage], [], undefined, undefined, false, pullRequest);
+test("a run without the session tools writes the description, in the team's template, to the workspace file", () => {
+  const prompt = buildSessionPrompt([], undefined, undefined, false, null, pullRequest);
   assert.match(prompt, /If you committed code changes, write a description to \/workspace\/pull-request\.md/);
   assert.match(prompt, /never committed/);
   assert.match(prompt, /## What changes does this PR add\?\n\n## How can we test the changes\?/);
   assert.doesNotMatch(prompt, /set_pull_request tool/);
 });
 
-test("a card run with the card tools fills the same template through set_pull_request", () => {
-  const prompt = buildStagePrompt(feature, stage, [stage], [], undefined, undefined, true, pullRequest);
+test("a run with the session tools fills the same template through set_pull_request", () => {
+  const prompt = buildSessionPrompt([], undefined, undefined, true, null, pullRequest);
   assert.match(prompt, /If you committed code changes, call the set_pull_request tool/);
   assert.match(prompt, /## How can we test the changes\?/);
   assert.doesNotMatch(prompt, /pull-request\.md/);
-});
-
-test("a stage that does not publish, and a session, describe the pull request only when they committed code", () => {
-  const stagePrompt = buildStagePrompt(feature, { ...stage, createPr: false }, [stage], [], undefined, undefined, false, pullRequest);
-  assert.match(stagePrompt, /If you committed code changes, write a description to \/workspace\/pull-request\.md/);
-  const session = buildSessionPrompt([], undefined, undefined, false, null, pullRequest);
-  assert.match(session, /If you committed code changes, write a description/);
-  assert.match(session, /## What changes does this PR add\?/);
-});
-
-test("the merge prohibition still comes last, after the split paragraph", () => {
-  const prompt = buildStagePrompt(feature, stage, [stage], [], undefined, undefined, true);
-  assert.ok(prompt.indexOf("create_card") < prompt.indexOf("Stay on your branch"));
-  assert.ok(prompt.trimEnd().endsWith("once this run finishes."));
-});
-
-
-test("a card run's prompt says Bento publishes only when asked", () => {
-  const prompt = buildStagePrompt(feature, stage, [stage]);
-  assert.match(prompt, /If the person asks you to push, push this branch/);
-  assert.doesNotMatch(prompt, /do not run git push/, "a person who asks for a push gets one");
-  assert.match(prompt, /Do not run gh pr create/);
-  assert.match(prompt, /do not ask the user for GitHub tokens/);
-  assert.match(prompt, /Bento does not publish by itself/);
-  assert.doesNotMatch(prompt, /Automatic PR creation/);
 });
 
 test("a resumed session is told the current publishing rule, in place of the one it started with", () => {
@@ -167,13 +120,12 @@ test("a session is titled by the first line of its message, cut at a word", () =
   assert.doesNotMatch(long, /wor…$/);
 });
 
-test("only a session still in the backlog is treated as one", () => {
-  assert.equal(isSessionCard({ standalone: true, currentStageId: null }), true);
-  assert.equal(isSessionCard({ standalone: true, currentStageId: "stage" }), false);
-  assert.equal(isSessionCard({ standalone: false, currentStageId: null }), false);
+test("a session is told a mermaid block draws", () => {
+  assert.ok(buildSessionPrompt([], undefined, undefined, false, null, pullRequest).includes(REPLY_DIAGRAM_LINE));
 });
 
-test("a stage and a session are told a mermaid block draws", () => {
-  assert.ok(buildStagePrompt(feature, stage, [stage], []).includes(REPLY_DIAGRAM_LINE));
-  assert.ok(buildSessionPrompt([], undefined, undefined, false, null, pullRequest).includes(REPLY_DIAGRAM_LINE));
+test("a session nobody started opens with what it was filed with, then the message", () => {
+  const filed = { title: "Login loops", description: "Steps: sign in twice." };
+  assert.equal(openingPrompt(filed, "Start with the cookie"), "Login loops\n\nSteps: sign in twice.\n\nStart with the cookie");
+  assert.equal(openingPrompt({ title: "Login loops", description: "" }), "Login loops");
 });

@@ -25,7 +25,7 @@ export async function reapMovedCardWorkspaces(ctx: AppContext, now = new Date())
         .where(eq(repositories.projectId, card.projectId));
       await ctx.worktrees.removeWorkspace(repos, card.id);
     } catch (err) {
-      console.warn(`could not remove the worktree of moved card ${card.id}:`, err);
+      console.warn(`could not remove the worktree of moved session ${card.id}:`, err);
     }
   }
 }

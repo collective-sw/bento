@@ -1,8 +1,9 @@
 import { sql, type SQL } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import type { Db } from "@bento/db";
-import { agentRuns, featureEvents, features, pipelines, stages, swarms } from "@bento/db";
+import { agentRuns, featureEvents, features, pipelines, projectSessions, stages, swarms } from "@bento/db";
 import { TERMINAL_RUN_STATUSES } from "@bento/core";
+import { IS_SESSION, IS_THREAD, SESSION_STARTED_AT } from "./usage-summary.js";
 
 /**
  * The Analytics page's figures. All cover one window, [from, to), and the
@@ -87,6 +88,9 @@ export function resolveAnalyticsWindow(
 }
 
 export interface AnalyticsTotals {
+  sessions: number;
+  workstreams: number;
+  threads: number;
   cardsCreated: number;
   cardsCompleted: number;
   stageMoves: number;
@@ -105,7 +109,16 @@ export interface ProjectAnalytics {
   totals: AnalyticsTotals;
   /** The window of the same length that ended where this one starts. */
   previous: AnalyticsTotals;
-  buckets: { start: string; completed: number; created: number; stageMoves: number; runs: number }[];
+  buckets: {
+    start: string;
+    sessions: number;
+    workstreams: number;
+    threads: number;
+    completed: number;
+    created: number;
+    stageMoves: number;
+    runs: number;
+  }[];
   byStage: { stageId: string | null; name: string; position: number; movesIn: number; cardsNow: number }[];
   byFeature: {
     featureId: string;
@@ -163,13 +176,31 @@ function stageMovesOfProject(projectId: string) {
   `;
 }
 
+/** Every conversation started in the project, by the kind a person calls it. */
+function conversationsOfProject(projectId: string) {
+  return sql`
+    select case when ${IS_THREAD} then ${features.createdAt} else ${SESSION_STARTED_AT} end as at,
+      case when ${IS_THREAD} then 'thread' else 'session' end as kind
+    from ${features}
+    where ${features.projectId} = ${projectId} and (${IS_THREAD} or ${IS_SESSION})
+    union all
+    select ${projectSessions.createdAt} as at, 'workstream' as kind
+    from ${projectSessions}
+    where ${projectSessions.projectId} = ${projectId}
+  `;
+}
+
 async function totalsFor(db: Db, projectId: string, from: Date, to: Date): Promise<AnalyticsTotals> {
   const inWindow = (at: SQL | PgColumn) => sql`${at} >= ${from} and ${at} < ${to}`;
   const result = await db.execute(sql`
     with runs as (${runsOfProject(projectId)}),
       completions as (${completionsOfProject(projectId)}),
-      moves as (${stageMovesOfProject(projectId)})
+      moves as (${stageMovesOfProject(projectId)}),
+      conversations as (${conversationsOfProject(projectId)})
     select
+      (select count(*) from conversations v where ${inWindow(sql`v.at`)} and v.kind = 'session')::int as sessions,
+      (select count(*) from conversations v where ${inWindow(sql`v.at`)} and v.kind = 'workstream')::int as workstreams,
+      (select count(*) from conversations v where ${inWindow(sql`v.at`)} and v.kind = 'thread')::int as threads,
       (select count(*) from ${features}
         where ${features.projectId} = ${projectId} and ${inWindow(features.createdAt)})::int as cards_created,
       (select count(*) from completions c where ${inWindow(sql`c.at`)})::int as cards_completed,
@@ -184,6 +215,9 @@ async function totalsFor(db: Db, projectId: string, from: Date, to: Date): Promi
       (select count(*) from runs r where ${inWindow(sql`r.at`)} and r.cost_usd is null)::int as runs_without_cost
   `);
   const [row] = result.rows as {
+    sessions: number;
+    workstreams: number;
+    threads: number;
     cards_created: number;
     cards_completed: number;
     stage_moves: number;
@@ -198,6 +232,9 @@ async function totalsFor(db: Db, projectId: string, from: Date, to: Date): Promi
   const stageMoves = Number(row?.stage_moves ?? 0);
   const stageMovesByHand = Number(row?.stage_moves_by_hand ?? 0);
   return {
+    sessions: Number(row?.sessions ?? 0),
+    workstreams: Number(row?.workstreams ?? 0),
+    threads: Number(row?.threads ?? 0),
     cardsCreated: Number(row?.cards_created ?? 0),
     cardsCompleted: Number(row?.cards_completed ?? 0),
     stageMoves,
@@ -267,6 +304,13 @@ export async function projectAnalytics(db: Db, projectId: string, window: Analyt
       runs as (${runsOfProject(projectId)}),
       completions as (${completionsOfProject(projectId)}),
       moves as (${stageMovesOfProject(projectId)}),
+      conversations as (${conversationsOfProject(projectId)}),
+      per_conversation as (
+        select ${bucketOf(sql`v.at`)} as bucket,
+          count(*) filter (where v.kind = 'session')::int as sessions,
+          count(*) filter (where v.kind = 'workstream')::int as workstreams,
+          count(*) filter (where v.kind = 'thread')::int as threads
+        from conversations v where ${inWindow(sql`v.at`)} group by 1),
       per_run as (
         select ${bucketOf(sql`r.at`)} as bucket, count(*)::int as n
         from runs r where ${inWindow(sql`r.at`)} group by 1),
@@ -281,26 +325,42 @@ export async function projectAnalytics(db: Db, projectId: string, window: Analyt
         from ${features}
         where ${features.projectId} = ${projectId} and ${inWindow(features.createdAt)} group by 1)
     select ${asTimestamptz(sql`grid.bucket`)} as bucket,
+      coalesce(per_conversation.sessions, 0) as sessions,
+      coalesce(per_conversation.workstreams, 0) as workstreams,
+      coalesce(per_conversation.threads, 0) as threads,
       coalesce(per_completion.n, 0) as completed,
       coalesce(per_card.n, 0) as created,
       coalesce(per_move.n, 0) as stage_moves,
       coalesce(per_run.n, 0) as runs
     from grid
+    left join per_conversation on per_conversation.bucket = grid.bucket
     left join per_completion on per_completion.bucket = grid.bucket
     left join per_card on per_card.bucket = grid.bucket
     left join per_move on per_move.bucket = grid.bucket
     left join per_run on per_run.bucket = grid.bucket
     order by grid.bucket
   `);
-  const buckets = (bucketRows.rows as { bucket: Date; completed: number; created: number; stage_moves: number; runs: number }[]).map(
-    (row) => ({
-      start: new Date(row.bucket).toISOString(),
-      completed: Number(row.completed),
-      created: Number(row.created),
-      stageMoves: Number(row.stage_moves),
-      runs: Number(row.runs),
-    }),
-  );
+  const buckets = (
+    bucketRows.rows as {
+      bucket: Date;
+      sessions: number;
+      workstreams: number;
+      threads: number;
+      completed: number;
+      created: number;
+      stage_moves: number;
+      runs: number;
+    }[]
+  ).map((row) => ({
+    start: new Date(row.bucket).toISOString(),
+    sessions: Number(row.sessions),
+    workstreams: Number(row.workstreams),
+    threads: Number(row.threads),
+    completed: Number(row.completed),
+    created: Number(row.created),
+    stageMoves: Number(row.stage_moves),
+    runs: Number(row.runs),
+  }));
 
   /** Each stage with cards entered in the window and cards in it now, then Done. */
   const stageRows = await db.execute(sql`

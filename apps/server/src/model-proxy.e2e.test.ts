@@ -884,7 +884,7 @@ test("a local base URL is proxied unless it names this machine", async () => {
   const kept = proxyInput(await newRun("none"), loopback, { organizationId: null, driver: docker.driver, handle: sandboxHandle });
   assert.deepEqual(await proxyModelCredentials(ctx, kept.input), { env: loopback, grantToken: null });
   assert.deepEqual(kept.notes, [
-    "ANTHROPIC_BASE_URL names this machine, which is a different address inside the sandbox than it is to Bento, so this run's ANTHROPIC_API_KEY is in its sandbox rather than behind the model proxy.",
+    "ANTHROPIC_BASE_URL names this machine, which is a different address inside the sandbox than it is to Bento, so the agent's ANTHROPIC_API_KEY is in its sandbox rather than behind the model proxy.",
   ]);
 
   // A plain http, private gateway goes through the proxy in local mode:

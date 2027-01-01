@@ -104,22 +104,13 @@ pub fn sidebar(s: &State, t: &Tokens, k: &Kit) -> El {
     sb.footer(footer.child(crate::screens::feedback::button(k))).build(k)
 }
 
-fn open_live(s: &mut State, machine: Option<&str>, id: &str, session: bool) {
-    if session {
-        pages::show(s, Screen::Sessions);
-        pages::sessions::open_on(s, machine, id);
-    } else {
-        pages::show(s, Screen::Board);
-        data::select_card_on(s, machine, id);
-    }
+fn open_live(s: &mut State, machine: Option<&str>, id: &str) {
+    pages::show(s, Screen::Sessions);
+    pages::sessions::open_on(s, machine, id);
 }
 
 fn live_selected(s: &State, card: &Card) -> bool {
-    if card.session {
-        s.screen == Screen::Sessions && s.sessions.open.as_ref().is_some_and(|o| o.feature == card.id && o.machine == card.machine)
-    } else {
-        s.screen == Screen::Board && s.selected.as_deref() == Some(&card.id) && s.selected_machine == card.machine
-    }
+    s.screen == Screen::Sessions && s.sessions.open.as_ref().is_some_and(|o| o.feature == card.id && o.machine == card.machine)
 }
 
 /// A live card from another machine names it first.
@@ -162,7 +153,6 @@ pub fn rail(s: &State, t: &Tokens, k: &Kit) -> El {
     let orbs = running.iter().map(|(_, c)| (*c, metal::CHROME, 1.0)).chain(waiting.iter().map(|(_, c)| (*c, metal::GOLD, 0.0)));
     for (card, material, flow) in orbs {
         let (id, machine) = (card.id.clone(), card.machine.clone());
-        let session = card.session;
         let selected = live_selected(s, card);
         let mut o = row()
             .key(format!("rail-live-{}", card.id))
@@ -173,7 +163,7 @@ pub fn rail(s: &State, t: &Tokens, k: &Kit) -> El {
             .label(card.title.clone())
             .help(card.title.clone())
             .focusable(true).touch(t)
-            .on_press(move |s: &mut State| open_live(s, machine.as_deref(), &id, session))
+            .on_press(move |s: &mut State| open_live(s, machine.as_deref(), &id))
             .child(orb(material, flow, 18.0));
         if selected {
             o = o.fill(t.panel);
@@ -208,7 +198,6 @@ fn rail_item(glyph: &'static Icon, name: &str, selected: bool, t: &Tokens, go: i
 
 fn live(card: &Card, detail: &str, material: u32, flow: f32, s: &State, t: &Tokens) -> El {
     let (id, machine) = (card.id.clone(), card.machine.clone());
-    let session = card.session;
     let mut r = row()
         .key(format!("live-{}", card.id))
         .w_full()
@@ -219,7 +208,7 @@ fn live(card: &Card, detail: &str, material: u32, flow: f32, s: &State, t: &Toke
         .role("button")
         .label(card.title.clone())
         .focusable(true).touch(t)
-        .on_press(move |s: &mut State| open_live(s, machine.as_deref(), &id, session))
+        .on_press(move |s: &mut State| open_live(s, machine.as_deref(), &id))
         .child(orb(material, flow, 18.0))
         .child(
             col()
@@ -243,15 +232,13 @@ mod tests {
         let mut s = State::new();
         pages::show(&mut s, Screen::Sessions);
         pages::sessions::compose(&mut s);
-        open_live(&mut s, None, "selected-session", true);
+        open_live(&mut s, None, "selected-session");
         assert_eq!(s.sessions.open.as_ref().unwrap().feature, "selected-session");
         assert!(s.sessions.compose.is_none());
 
-        open_live(&mut s, None, "board-card", false);
-        assert_eq!(s.screen, Screen::Board);
-        assert_eq!(s.selected.as_deref(), Some("board-card"));
+        pages::show(&mut s, Screen::Board);
 
-        open_live(&mut s, Some("devbox"), "another-session", true);
+        open_live(&mut s, Some("devbox"), "another-session");
         assert_eq!(s.screen, Screen::Sessions);
         assert_eq!(s.sessions.open.as_ref().unwrap().feature, "another-session");
         assert_eq!(s.sessions.open.as_ref().unwrap().machine.as_deref(), Some("devbox"));

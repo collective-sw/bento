@@ -238,7 +238,6 @@ fn summary_events(u: &bento_client::UsageSummary) -> Vec<(&'static str, Value)> 
             "sessions": u.sessions,
             "threads": u.threads,
             "workstreams": u.workstreams,
-            "cards": u.cards,
             "swarms": u.swarms,
             "runs": runs,
         }),
@@ -369,7 +368,6 @@ mod tests {
             from: "a".into(),
             to: "b".into(),
             sessions: 2,
-            cards: 1,
             runs: vec![
                 bento_client::UsageRuns { cli: "codex".into(), model: "gpt-5.5".into(), role: "stage".into(), runs: 3, succeeded: 2, failed: 1, cancelled: 0 },
                 bento_client::UsageRuns { cli: "claude-code".into(), model: "claude-opus-5-5".into(), role: "planner".into(), runs: 1, succeeded: 1, failed: 0, cancelled: 0 },

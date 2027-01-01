@@ -19,8 +19,6 @@ pub struct HandoffPlan {
     pub feature_id: String,
     pub title: String,
     #[serde(default)]
-    pub standalone: bool,
-    #[serde(default)]
     pub stage: Option<String>,
     /// Why this card cannot move at all.
     #[serde(default)]
@@ -300,7 +298,7 @@ mod tests {
     #[test]
     fn a_plan_and_a_check_read_as_the_server_writes_them() {
         let plan: HandoffPlan = serde_json::from_str(
-            r#"{"featureId":"f","title":"Fix login","standalone":true,"status":"active","stage":null,"refusal":null,"agentWorking":false,"version":"0.9.4","migrations":90,"format":1,"agent":{"name":"Claude","cli":"claude-code","model":"opus"},"profiles":[{"name":"Claude","cli":"claude-code"}],"stages":["Build"],"mcpServers":["linear"],"sessionRecord":true,"turns":3,"repositories":[{"name":"app","key":"github.com/acme/app","branch":"bento/fix-login","head":"abc","base":"def","bundleBytes":2048,"fullBundleBytes":9000000,"dirtyFiles":2}]}"#,
+            r#"{"featureId":"f","title":"Fix login","status":"active","stage":null,"refusal":null,"agentWorking":false,"version":"0.9.4","migrations":90,"format":1,"agent":{"name":"Claude","cli":"claude-code","model":"opus"},"profiles":[{"name":"Claude","cli":"claude-code"}],"stages":["Build"],"mcpServers":["linear"],"sessionRecord":true,"turns":3,"repositories":[{"name":"app","key":"github.com/acme/app","branch":"bento/fix-login","head":"abc","base":"def","bundleBytes":2048,"fullBundleBytes":9000000,"dirtyFiles":2}]}"#,
         )
         .unwrap();
         assert_eq!(plan.repositories[0].dirty_files, 2);

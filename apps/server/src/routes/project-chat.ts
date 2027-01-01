@@ -7,7 +7,7 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { ArtifactTooLarge } from "../artifact-store.js";
 import { messageAttachments, stashRunInputs } from "../message-attachments.js";
 import { z } from "zod";
-import { agentCli, checkAgentPairing } from "@bento/core";
+import { agentCli, checkAgentPairing, sessionTitle } from "@bento/core";
 import { agentProfiles, agentRuns, features, pipelines, projectCoordinators, projectFiles, projectSessions, projects, stages } from "@bento/db";
 import { canAccessProject } from "../access.js";
 import type { AppContext } from "../context.js";
@@ -15,7 +15,6 @@ import { actor } from "../middleware/actor.js";
 import { deferAfterCommit, respondAfterCommit, tenantDb as db } from "../middleware/tenant.js";
 import { releaseHeldRuns } from "../orchestrator/held-run.js";
 import { UNKNOWN_AGENT, ownedProfile } from "../orchestrator/agent-switch.js";
-import { sessionTitle } from "../orchestrator/session-card.js";
 import { listProjectPullRequests, refreshProjectPullRequests } from "../orchestrator/project-pulls.js";
 import {
   DEFAULT_MAX_THREADS,
@@ -432,7 +431,6 @@ export function projectChatRoutes(ctx: AppContext) {
           pipelineId: pipeline.id,
           title: chatTitle(brief || body.prompt),
           description: "",
-          standalone: true,
           kind: "coordinator",
           browser: body.browser ?? null,
           // Never published: the coordinator only reads.

@@ -45,8 +45,6 @@ pub struct Card {
     pub run_id: Option<String>,
     pub run_status: Option<RunStatus>,
     pub pr: Option<(u64, Option<String>)>,
-    /// A chat session's card, which opens in Sessions.
-    pub session: bool,
     /// The machine the card lives on; None for this Mac. Every action on it goes there.
     pub machine: Option<String>,
     /// Where the card moved; this one is only a pointer.
@@ -115,7 +113,6 @@ pub fn lanes(board: &Board) -> Vec<Lane> {
             run_id: run.and_then(|r| r.run_id.clone()),
             run_status: run.map(|r| r.status),
             pr: f.pr_number.map(|n| (n, f.pr_url.clone())),
-            session: f.standalone && f.current_stage_id.is_none(),
             machine: None,
             moved_to: f.moved_to.clone(),
             held: status == Status::Running && run.is_some_and(|r| r.waiting),

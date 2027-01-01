@@ -327,7 +327,7 @@ fn hand_over(from: &Client, feature: &str, request: &HandoffRequest) -> Result<(
 
 fn stale_words(destination: &str, removed: bool) -> String {
     let copy = if removed { format!("The copy on {destination} was removed.") } else { format!("A copy is still on {destination}. Delete it there.") };
-    format!("The card was used again where it was before the move finished, so it stays there. {copy}")
+    format!("The session was used again where it was before the move finished, so it stays there. {copy}")
 }
 
 /// Tells the source again, for a move whose card already landed.
@@ -430,7 +430,7 @@ fn ended_unseen(s: &mut State, msg: Msg) {
         Msg::Unfinished { route, imported, .. } => {
             let (to, from) = (place_name(s, route.to.as_deref()), place_name(s, route.from.as_deref()));
             follow(s, route.from.as_deref(), route.to.as_deref(), &imported.feature_id);
-            s.toast(format!("The card is on {to}, but {from} could not be told it moved. Continue it on {to}, and delete the copy on {from}."));
+            s.toast(format!("The session is on {to}, but {from} could not be told it moved. Continue it on {to}, and delete the copy on {from}."));
         }
         _ => {}
     }

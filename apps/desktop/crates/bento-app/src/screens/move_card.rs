@@ -31,16 +31,16 @@ pub fn sheet(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) {
         Phase::Choosing => (format!("Move to {dest}"), choosing_description(s, m), choosing(s, m, t, k), choosing_buttons(m, &dest, t, k)),
         Phase::Waiting { stopping } => (
             "Moves when this turn ends".to_owned(),
-            format!("The agent is in the middle of a turn. The card moves to {dest} as soon as the turn ends."),
+            format!("The agent is in the middle of a turn. The session moves to {dest} as soon as the turn ends."),
             waiting(*stopping, t, k),
             waiting_buttons(*stopping, t, k),
         ),
         Phase::Moving(step) => (format!("Moving to {dest}"), m.title.clone(), steps(Some(*step), &dest, t, k), moving_buttons(Some(*step), k)),
-        Phase::Cancelling => (format!("Moving to {dest}"), "Cancelling. The card stays where it was.".to_owned(), steps(None, &dest, t, k), moving_buttons(None, k)),
-        Phase::Failed(why) => (format!("Could not move to {dest}"), "The card is still where it was, and works as before.".to_owned(), failed(why, t), failed_buttons("Retry", t, k)),
+        Phase::Cancelling => (format!("Moving to {dest}"), "Cancelling. The session stays where it was.".to_owned(), steps(None, &dest, t, k), moving_buttons(None, k)),
+        Phase::Failed(why) => (format!("Could not move to {dest}"), "The session is still where it was, and works as before.".to_owned(), failed(why, t), failed_buttons("Retry", t, k)),
         Phase::Unfinished(why) => (
             format!("Almost on {dest}"),
-            format!("The card is set up on {dest}, but {} could not be told it moved. Finish the move so only one copy takes work.", handoff::place_name(s, m.from.as_deref())),
+            format!("The session is set up on {dest}, but {} could not be told it moved. Finish the move so only one copy takes work.", handoff::place_name(s, m.from.as_deref())),
             failed(why, t),
             failed_buttons("Finish move", t, k),
         ),
@@ -61,8 +61,8 @@ pub fn sheet(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) {
 fn choosing_description(s: &State, m: &Sheet) -> String {
     let from = handoff::place_name(s, m.from.as_deref());
     let turns = match &m.plan {
-        Some(Ok(p)) if p.turns == 1 => ", 1 run".to_owned(),
-        Some(Ok(p)) if p.turns > 1 => format!(", {} runs", p.turns),
+        Some(Ok(p)) if p.turns == 1 => ", 1 turn".to_owned(),
+        Some(Ok(p)) if p.turns > 1 => format!(", {} turns", p.turns),
         _ => String::new(),
     };
     format!("{} is on {from}{turns}. It moves with its conversation, its branch, and the files the agent has not committed.", m.title)
@@ -71,7 +71,7 @@ fn choosing_description(s: &State, m: &Sheet) -> String {
 fn choosing(s: &State, m: &Sheet, t: &Tokens, k: &Kit) -> El {
     let mut body = col().key("move-body").w_full().px(16.0).gap(14.0).child(places(s, m, t));
     let answer = match (&m.plan, &m.check) {
-        (None, _) => waiting_line("move-reading", &format!("Reading the card on {}", handoff::place_name(s, m.from.as_deref())), t, k),
+        (None, _) => waiting_line("move-reading", &format!("Reading the session on {}", handoff::place_name(s, m.from.as_deref())), t, k),
         (Some(Err(e)), _) => item_row("move-plan-error", CheckStatus::Refused, e, t),
         (Some(Ok(p)), _) if p.refusal.is_some() => item_row("move-plan-refusal", CheckStatus::Refused, p.refusal.as_deref().unwrap_or_default(), t),
         (Some(Ok(_)), None) if m.to.is_some() => waiting_line("move-asking", &format!("Asking {}", handoff::place_name(s, m.to.clone().flatten().as_deref())), t, k),
@@ -140,7 +140,7 @@ fn answer(plan: &HandoffPlan, check: &HandoffCheck, t: &Tokens) -> El {
         items = items.child(item_row(&format!("move-item-{n}"), i.status, &i.message, t));
     }
     if check.already_here {
-        items = items.child(item_row("move-already", CheckStatus::Ok, "The card is already there.", t));
+        items = items.child(item_row("move-already", CheckStatus::Ok, "The session is already there.", t));
     }
     if check.ok && !check.already_here {
         let dirty: u64 = plan.repositories.iter().map(|r| r.dirty_files).sum();
@@ -257,7 +257,7 @@ pub const SCENES: &[crate::pages::Scene] = &[
     ("move/moving", |s| scene(s, Phase::Moving(Step::Sending(18_400_000)), clean())),
     ("move/setting-up", |s| scene(s, Phase::Moving(Step::SettingUp), clean())),
     ("move/failed", |s| {
-        scene(s, Phase::Failed("devbox refused the archive: the bundle for bento does not hold the commit the card is on. (HTTP 400)".into()), clean())
+        scene(s, Phase::Failed("devbox refused the archive: the bundle for bento does not hold the commit the session is on. (HTTP 400)".into()), clean())
     }),
     ("move/unfinished", |s| scene(s, Phase::Unfinished("Bento cannot reach this Mac's server right now.".into()), clean())),
     ("move/waiting", |s| scene(s, Phase::Waiting { stopping: false }, clean())),
@@ -285,7 +285,7 @@ fn scene(s: &mut State, phase: Phase, check: HandoffCheck) {
 
 fn plan() -> HandoffPlan {
     serde_json::from_value(serde_json::json!({
-        "featureId": "webhooks", "title": "Retry failed webhook deliveries", "standalone": true, "stage": null, "refusal": null,
+        "featureId": "webhooks", "title": "Retry failed webhook deliveries", "stage": null, "refusal": null,
         "agentWorking": false, "version": "0.9.4", "migrations": 90, "format": 1,
         "agent": {"name": "Software Engineer", "cli": "claude-code", "model": "claude-sonnet-5"},
         "profiles": [{"name": "Software Engineer", "cli": "claude-code"}], "stages": [], "mcpServers": ["linear"],

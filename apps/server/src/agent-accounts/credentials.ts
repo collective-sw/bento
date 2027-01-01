@@ -65,7 +65,7 @@ export async function credentialRows(ctx: AppContext, organizationId: string | n
   for (const name of selected) {
     if (ids[name] === null) continue;
     const row = personal.find((row) => row.name === name && row.id === ids[name]);
-    if (!row) throw new Error("Your personal API key changed or was removed. Start a new run after checking Agents.");
+    if (!row) throw new Error("Your personal API key changed or was removed. Check Agents, then try again.");
     result.push(row);
   }
   return result;

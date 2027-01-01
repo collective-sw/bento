@@ -155,7 +155,7 @@ pub fn view(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
     let go = |s: &mut State, _: &mut Tx| submit(s);
     let now = &s.card.start_now;
     let message = TextArea::new(&form.message)
-        .label("What should this card do?")
+        .label("What should this session do?")
         .placeholder(crate::suggestions::pick(crate::suggestions::CARD, s))
         .plain()
         .width(None)
@@ -207,7 +207,7 @@ pub fn view(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
         composer = composer.child(line);
     }
     let composer = composer.child(controls);
-    let mut column = col().w_full().max_w(680.0).gap(18.0).child(question("What should this card do?", "new-card-question", t)).child(composer);
+    let mut column = col().w_full().max_w(680.0).gap(18.0).child(question("What should this session do?", "new-card-question", t)).child(composer);
     if let Some(e) = &form.error {
         column = column.child(label(e.clone(), 12.5, 450.0, t.failed).wrap().selectable(true).key("new-card-error"));
     }

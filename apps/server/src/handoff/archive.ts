@@ -117,7 +117,6 @@ export const featureRow = z
     prNumber: z.number().int().nullable(),
     pushedHeads: z.record(z.record(z.string().max(100))),
     parentId: uuid.nullable(),
-    standalone: z.boolean(),
     kind: z.literal("card"),
     createdAt: date,
     updatedAt: date,
@@ -306,7 +305,7 @@ export function validateArchive(m: Manifest, r: HandoffRows): void {
   const stageIds = new Set(m.stages.map((s) => s.id));
   const profileIds = new Set(m.profiles.map((p) => p.id));
   const foreign = (what: string) => {
-    throw new HandoffRefused(`The archive holds ${what} of another card.`);
+    throw new HandoffRefused(`The archive holds ${what} of another session.`);
   };
   for (const run of r.runs) {
     if (run.featureId !== card) foreign("a run");
@@ -314,7 +313,7 @@ export function validateArchive(m: Manifest, r: HandoffRows): void {
     if (!profileIds.has(run.agentProfileId)) throw new HandoffRefused("A run names an agent the manifest does not list.");
   }
   for (const lane of [r.feature.currentStageId, r.feature.boardStageId]) {
-    if (lane && !stageIds.has(lane)) throw new HandoffRefused("The card's lane is not in the manifest.");
+    if (lane && !stageIds.has(lane)) throw new HandoffRefused("The session's lane is not in the manifest.");
   }
   const seqs = new Set<string>();
   for (const event of r.runEvents) {
@@ -349,13 +348,13 @@ export function validateArchive(m: Manifest, r: HandoffRows): void {
   for (const proposal of r.skillProposals) if (proposal.featureId !== card) foreign("a suggested skill");
   const sessions = new Set(r.runs.map((run) => run.cliSessionId).filter(Boolean));
   for (const session of m.sessions) {
-    if (!sessions.has(session.sessionId)) throw new HandoffRefused("The manifest lists a session no run of the card used.");
+    if (!sessions.has(session.sessionId)) throw new HandoffRefused("The manifest lists an agent session this one never used.");
   }
   const names = new Set<string>();
   for (const repo of m.repositories) {
     if (names.has(repo.name)) throw new HandoffRefused("The manifest repeats a repository.");
     names.add(repo.name);
-    if (repo.branch !== (r.feature.followUpBranch ?? r.feature.branchName)) throw new HandoffRefused("A repository's branch is not the card's.");
+    if (repo.branch !== (r.feature.followUpBranch ?? r.feature.branchName)) throw new HandoffRefused("A repository's branch is not the session's.");
   }
 }
 

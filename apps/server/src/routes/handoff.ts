@@ -20,7 +20,7 @@ const exportBody = z.object({
 });
 const handoverBody = z.object({ handoffId: z.string().uuid(), destination: label.optional() });
 
-const WORKING_MESSAGE = "The agent is in the middle of a turn. The card moves when the turn ends, or stop the agent first.";
+const WORKING_MESSAGE = "The agent is in the middle of a turn. The session moves when the turn ends, or stop the agent first.";
 
 /**
  * Moving a card between two local servers, which never call each other: the
@@ -63,8 +63,8 @@ export function featureHandoffRoutes(ctx: AppContext) {
         return row!;
       });
       if (locked === "gone") return c.json({ error: "not found" }, 404);
-      if (locked === "moved") return c.json({ error: `This card is already on ${feature.movedTo ?? "another machine"}.`, code: "CANNOT_MOVE" }, 409);
-      if (locked === "moving") return c.json({ error: "This card is already moving to another machine.", code: CARD_MOVING }, 409);
+      if (locked === "moved") return c.json({ error: `This session is already on ${feature.movedTo ?? "another machine"}.`, code: "CANNOT_MOVE" }, 409);
+      if (locked === "moving") return c.json({ error: "This session is already moving to another machine.", code: CARD_MOVING }, 409);
       if (locked === "working") return c.json({ error: WORKING_MESSAGE, code: AGENT_WORKING }, 409);
 
       try {
@@ -79,7 +79,7 @@ export function featureHandoffRoutes(ctx: AppContext) {
       } catch (err) {
         await unlock(ctx.db, feature.id, body.handoffId);
         const message = err instanceof Error ? err.message : String(err);
-        return c.json({ error: `Could not save the card's work: ${message}`, code: "EXPORT_FAILED" }, 500);
+        return c.json({ error: `Could not save the session's work: ${message}`, code: "EXPORT_FAILED" }, 500);
       }
     })
     .post("/:id/handoff/complete", zValidator("json", handoverBody), async (c) => {
@@ -97,10 +97,10 @@ export function featureHandoffRoutes(ctx: AppContext) {
         await tx.update(features).set({ movingSince: null, movedTo, movedAt: new Date() }).where(eq(features.id, card.id));
         return movedTo;
       });
-      if (done === "unknown") return c.json({ error: "This card is not moving under that handoff.", code: "HANDOFF_UNKNOWN" }, 409);
+      if (done === "unknown") return c.json({ error: "This session is not moving under that handoff.", code: "HANDOFF_UNKNOWN" }, 409);
       if (done === "stale") {
         await unlock(ctx.db, feature.id, body.handoffId);
-        return c.json({ error: "This card was used here again before the move finished, so it stays here.", code: HANDOFF_STALE }, 409);
+        return c.json({ error: "This session was used here again before the move finished, so it stays here.", code: HANDOFF_STALE }, 409);
       }
       ctx.bus.emitBoardEvent({ type: "feature_updated", projectId: feature.projectId, featureId: feature.id });
       return c.json({ movedTo: done });
@@ -122,7 +122,7 @@ export function featureHandoffRoutes(ctx: AppContext) {
           ),
         )
         .returning({ id: features.id });
-      if (!kept) return c.json({ error: "This card is not moving under that handoff.", code: "HANDOFF_UNKNOWN" }, 409);
+      if (!kept) return c.json({ error: "This session is not moving under that handoff.", code: "HANDOFF_UNKNOWN" }, 409);
       return c.json({ kept: true });
     })
     .post("/:id/handoff/cancel", zValidator("json", handoverBody), async (c) => {
@@ -151,9 +151,9 @@ export function handoffRoutes(ctx: AppContext) {
         return c.json(result, result.alreadyHere ? 200 : 201);
       } catch (err) {
         if (err instanceof HandoffRefused) return c.json({ error: err.message, code: err.code }, err.code === "HANDOFF_INVALID" ? 400 : 409);
-        console.warn("a card could not be taken from another machine:", err);
+        console.warn("a session could not be taken from another machine:", err);
         const message = err instanceof Error ? err.message : String(err);
-        return c.json({ error: `Could not set the card up here: ${message}`, code: "IMPORT_FAILED" }, 500);
+        return c.json({ error: `Could not set the session up here: ${message}`, code: "IMPORT_FAILED" }, 500);
       }
     });
 }

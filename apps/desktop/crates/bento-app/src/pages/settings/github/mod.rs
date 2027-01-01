@@ -62,7 +62,7 @@ pub fn apply(s: &mut State, m: Msg) {
                     if let Load::Ready(n) = &mut p.pull_requests {
                         n.pull_request_template = Some(saved);
                     }
-                    s.toast(if reset { "Pull requests use Bento's template again." } else { "Pull requests use this template from the next run." });
+                    s.toast(if reset { "Pull requests use Bento's template again." } else { "Pull requests use this template from now on." });
                 }
                 Err(e) => s.toast(e),
             }
@@ -79,7 +79,7 @@ pub fn apply(s: &mut State, m: Msg) {
             page(s).identity_busy = false;
             match result {
                 Ok(()) => {
-                    s.toast("Agent commits will use this identity from the next run.");
+                    s.toast("Agent commits will use this identity the next time an agent starts.");
                     load_identity(s);
                 }
                 Err(e) => s.toast(e),

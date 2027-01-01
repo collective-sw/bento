@@ -48,7 +48,6 @@ type Repository = typeof repositories.$inferSelect;
 export interface HandoffPlan {
   featureId: string;
   title: string;
-  standalone: boolean;
   status: string;
   stage: string | null;
   /** Set when this card cannot move at all, with what to do. */
@@ -84,8 +83,8 @@ export const AGENT_WORKING = "AGENT_WORKING";
 export function cardRefusal(feature: Feature, project: { executor: string }): string | null {
   if (isCoordinatorCard(feature)) return "A workstream's chat cannot move to another machine yet.";
   if (feature.coordinatorId || feature.projectSessionId) return "A workstream's thread cannot move to another machine yet.";
-  if (feature.movedTo) return `This card is already on ${feature.movedTo}.`;
-  if (project.executor !== "server") return "This project's runs are held for a runner, so its cards cannot move.";
+  if (feature.movedTo) return `This session is already on ${feature.movedTo}.`;
+  if (project.executor !== "server") return "This project's work is held for a runner, so its sessions cannot move.";
   return null;
 }
 
@@ -170,7 +169,7 @@ export async function handoffPlan(ctx: AppContext, feature: Feature, project: { 
         : await branchHead(repo.localPath, branch);
       const tip = head ?? (await branchHead(repo.localPath, repo.defaultBranch));
       if (!tip) {
-        refusal = `${repo.name} has neither the card's branch nor ${repo.defaultBranch}.`;
+        refusal = `${repo.name} has neither the session's branch nor ${repo.defaultBranch}.`;
         break;
       }
       const base = checkedOut ? await branchBase(worktree, repo.defaultBranch) : tip;
@@ -191,7 +190,6 @@ export async function handoffPlan(ctx: AppContext, feature: Feature, project: { 
   return {
     featureId: feature.id,
     title: feature.title,
-    standalone: feature.standalone,
     status: feature.status,
     stage: current?.name ?? null,
     refusal,
@@ -249,7 +247,6 @@ export async function cardRows(ctx: AppContext, feature: Feature): Promise<Hando
       prNumber: feature.prNumber,
       pushedHeads: feature.pushedHeads,
       parentId: feature.parentId,
-      standalone: feature.standalone,
       kind: "card",
       createdAt: feature.createdAt.toISOString(),
       updatedAt: feature.updatedAt.toISOString(),
@@ -451,7 +448,7 @@ export async function prepareExport(
         // Gone from the store already: it travels as a row whose bytes say so.
         const row = rows.artifacts.find((a) => a.id === artifact.id)!;
         row.stored = false;
-        row.content = "This file was no longer in the artifact store when the card moved.";
+        row.content = "This file was no longer in the artifact store when the session moved.";
         row.kind = "file";
         continue;
       }

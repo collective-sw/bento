@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { checkView } from "../views/check.js";
 import { Hono, type Context } from "hono";
 import { threadTodoItems } from "@bento/core";
@@ -24,7 +24,6 @@ import {
 import { listProjectPullRequests } from "../orchestrator/project-pulls.js";
 import { publishCard } from "../orchestrator/publish-card.js";
 import { recordPullRequestText } from "../orchestrator/pull-request-description.js";
-import { isSessionCard } from "../orchestrator/session-card.js";
 import { releaseHeldRuns } from "../orchestrator/held-run.js";
 import { proposeSkill } from "../orchestrator/skill-proposals.js";
 import { appendRunEvent } from "../orchestrator/transcript.js";
@@ -81,7 +80,7 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
     if (!row) return null;
     const thread = !isCoordinatorCard(row.feature);
     if (thread) {
-      if (row.feature.kind !== "card" || !isSessionCard(row.feature) || row.run.role !== "stage") return null;
+      if (row.feature.kind !== "card" || row.run.role !== "stage") return null;
       return { run: row.run, feature: row.feature, coordinator: null, session: null, grantId: grant.id };
     }
     const [coordinator] = await ctx.db.select().from(projectCoordinators).where(eq(projectCoordinators.projectId, row.feature.projectId)).limit(1);
@@ -123,9 +122,8 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
         and(
           eq(features.projectId, coordinator.projectId),
           eq(features.kind, "card"),
-          eq(features.standalone, true),
-          // As listThreads: a session moved into a stage is a board card.
-          isNull(features.currentStageId),
+          // As listThreads: one no agent has worked is not a thread yet.
+          sql`exists (select 1 from agent_runs r where r.feature_id = ${features.id})`,
           sql`${features.id}::text like ${`${id}%`}`,
         ),
       )
@@ -195,7 +193,7 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
               [
                 `#${pr.number} ${pr.repository}`,
                 pr.state === "open" ? ["open", pr.checks ? `checks ${pr.checks}` : null, pr.mergeable === "conflicted" ? "conflicts" : null].filter(Boolean).join(", ") : pr.state,
-                pr.thread ? `thread ${pr.featureId}` : "a board card",
+                `thread ${pr.featureId}`,
                 pr.title,
                 pr.url,
               ].join(" | "),

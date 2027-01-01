@@ -331,7 +331,7 @@ fn status_line(x: &McpServer) -> Option<String> {
             let hint = if x.personal { x.user_credential.as_ref().and_then(|c| c.hint.clone()) } else { x.org_credential.as_ref().map(|c| c.hint.clone()) };
             Some(format!("Your key is stored: {}", hint.unwrap_or_default()))
         }
-        "api_key" => Some("No key stored, so your runs do not get this server.".into()),
+        "api_key" => Some("No key stored, so your agents do not get this server.".into()),
         _ => None,
     }
 }
@@ -440,7 +440,7 @@ pub fn view(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
     };
     let mut mine = panel("mcp-servers", t)
         .child(title_row("Existing connections", None, t))
-        .child(note("Every run you start gets these servers.", t));
+        .child(note("Every agent you start gets these servers.", t));
     let mut any = false;
     for x in yours(servers) {
         if any {
@@ -490,7 +490,7 @@ fn server_row(s: &State, x: &McpServer, t: &Tokens, k: &Kit) -> El {
                 .on_press(move |s: &mut State| {
                     page(s).confirm = Some(Confirm {
                         title: title.clone(),
-                        description: "This drops the stored sign in. Agents lose this server on their next run until you connect it again. The server itself stays in the list.",
+                        description: "This drops the stored sign in. Agents lose this server the next time they start, until you connect it again. The server itself stays in the list.",
                         label: "Disconnect",
                         action: Pending::Disconnect { id: id.clone(), user },
                     })
@@ -518,7 +518,7 @@ fn server_row(s: &State, x: &McpServer, t: &Tokens, k: &Kit) -> El {
             .on_press(move |s: &mut State| {
                 page(s).confirm = Some(Confirm {
                     title: title.clone(),
-                    description: "This disconnects it and deletes its stored credentials. Agents lose the server on their next run.",
+                    description: "This disconnects it and deletes its stored credentials. Agents lose the server the next time they start.",
                     label: "Remove",
                     action: Pending::Remove(id.clone()),
                 })
@@ -800,7 +800,7 @@ mod tests {
             "authType": "api_key", "credentialScope": "user", "personal": true, "mine": true, "enabled": true,
             "userCredential": {"connected": false, "hint": null}});
         let x = server(base.clone());
-        assert_eq!(status_line(&x).as_deref(), Some("No key stored, so your runs do not get this server."));
+        assert_eq!(status_line(&x).as_deref(), Some("No key stored, so your agents do not get this server."));
         let mut v = base.clone();
         v["userCredential"] = serde_json::json!({"connected": true, "hint": "••••0000"});
         assert_eq!(status_line(&server(v)).as_deref(), Some("Your key is stored: ••••0000"));

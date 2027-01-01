@@ -194,9 +194,6 @@ pub struct Feature {
     pub pr_url: Option<String>,
     #[serde(default)]
     pub parent_id: Option<String>,
-    /// Started from the Sessions tab rather than the board.
-    #[serde(default)]
-    pub standalone: bool,
     /// The browser its agents may use, if any.
     #[serde(default)]
     pub browser: Option<BrowserChoice>,
@@ -921,7 +918,7 @@ mod tests {
         assert_eq!(p.stages[1].name, "Implementation");
     }
 
-    const FEATURE_DETAIL: &str = r#"{"id":"d65bccc0-5ece-4277-bfe1-d25527e9b933","projectId":"162bbe5c-abf7-417b-b597-2bc1619a27f9","organizationId":null,"pipelineId":"250edbef-06b2-4c11-8b53-c16d1a010772","title":"First card","description":"hello","status":"gated","currentStageId":"8c609a6c-7152-4c86-b248-427efcd3d283","boardPosition":"0","branchName":"feature/first-card-d65bccc0","prNumber":null,"pushedHeads":{},"parentId":null,"standalone":false,"createdAt":"2026-11-27T06:24:07.001Z","updatedAt":"2026-11-27T06:24:09.439Z","prUrl":null,"runs":[{"id":"b267ea2b-bb9f-4951-8c52-d878b404899b","featureId":"d65bccc0-5ece-4277-bfe1-d25527e9b933","organizationId":null,"stageId":"8c609a6c-7152-4c86-b248-427efcd3d283","swarmId":null,"swarmTaskId":null,"agentProfileId":"b01cfb8a-0ecd-4375-9403-ed2069cd224f","sandboxId":"544b8712-c56e-449c-ae14-3ff0e2aff8ab","startedBy":null,"status":"failed","prompt":"","type":"pipeline","role":"stage","executor":"server","cliSessionId":null,"liveSession":null,"exitCode":null,"costUsd":"0.4213","inputTokens":null,"outputTokens":null,"numTurns":null,"error":"No ANTHROPIC_API_KEY is configured, so Claude Code cannot start.","queuedAt":"2026-11-27T06:24:08.100Z","startedAt":"2026-11-27T06:24:08.134Z","agentStartedAt":null,"endedAt":"2026-11-27T06:24:08.257Z","billable":true}],"pullRequests":[],"pullRequestHistory":[]}"#;
+    const FEATURE_DETAIL: &str = r#"{"id":"d65bccc0-5ece-4277-bfe1-d25527e9b933","projectId":"162bbe5c-abf7-417b-b597-2bc1619a27f9","organizationId":null,"pipelineId":"250edbef-06b2-4c11-8b53-c16d1a010772","title":"First card","description":"hello","status":"gated","currentStageId":"8c609a6c-7152-4c86-b248-427efcd3d283","boardPosition":"0","branchName":"feature/first-card-d65bccc0","prNumber":null,"pushedHeads":{},"parentId":null,"createdAt":"2026-11-27T06:24:07.001Z","updatedAt":"2026-11-27T06:24:09.439Z","prUrl":null,"runs":[{"id":"b267ea2b-bb9f-4951-8c52-d878b404899b","featureId":"d65bccc0-5ece-4277-bfe1-d25527e9b933","organizationId":null,"stageId":"8c609a6c-7152-4c86-b248-427efcd3d283","swarmId":null,"swarmTaskId":null,"agentProfileId":"b01cfb8a-0ecd-4375-9403-ed2069cd224f","sandboxId":"544b8712-c56e-449c-ae14-3ff0e2aff8ab","startedBy":null,"status":"failed","prompt":"","type":"pipeline","role":"stage","executor":"server","cliSessionId":null,"liveSession":null,"exitCode":null,"costUsd":"0.4213","inputTokens":null,"outputTokens":null,"numTurns":null,"error":"No ANTHROPIC_API_KEY is configured, so Claude Code cannot start.","queuedAt":"2026-11-27T06:24:08.100Z","startedAt":"2026-11-27T06:24:08.134Z","agentStartedAt":null,"endedAt":"2026-11-27T06:24:08.257Z","billable":true}],"pullRequests":[],"pullRequestHistory":[]}"#;
 
     #[test]
     fn feature_detail() {

@@ -32,7 +32,7 @@ function rows(): HandoffRows {
   return {
     feature: {
       id: CARD, title: "Card", description: "", status: "backlog", currentStageId: null, boardStageId: null, boardPosition: "0",
-      branchName: "bento/card", followUpBranch: null, prNumber: null, pushedHeads: {}, parentId: null, standalone: true, kind: "card",
+      branchName: "bento/card", followUpBranch: null, prNumber: null, pushedHeads: {}, parentId: null, kind: "card",
       createdAt: NOW, updatedAt: NOW,
     },
     runs: [{
@@ -103,13 +103,13 @@ test("something that is not an archive is refused", async () => {
 test("rows of another card mixed in are refused", async () => {
   const r = rows();
   r.runs.push({ ...r.runs[0]!, id: OTHER, featureId: OTHER });
-  await refused(standard(manifest(), r), /another card/);
+  await refused(standard(manifest(), r), /another session/);
   const m = rows();
   m.messages.push({ id: OTHER, featureId: OTHER, text: "x", userId: null, source: "person", status: "queued", runId: null, createdAt: NOW, sentAt: null, deliveredAt: null });
-  await refused(standard(manifest(), m), /another card/);
+  await refused(standard(manifest(), m), /another session/);
   const e = rows();
   e.runEvents.push({ runId: OTHER, seq: 1, ts: NOW, type: "message", payload: {} });
-  await refused(standard(manifest(), e), /another card/);
+  await refused(standard(manifest(), e), /another session/);
   const wrongCard = rows();
   wrongCard.feature.id = OTHER;
   await refused(standard(manifest(), wrongCard), /does not match/);

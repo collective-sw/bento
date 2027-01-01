@@ -24,10 +24,10 @@ export function moveLocked(card: MoveState, now = Date.now()): boolean {
 /** Why nothing may start on this card here, or null. */
 export function moveRefusal(card: MoveState): { error: string; code: string } | null {
   if (card.movedTo) {
-    return { error: `This card moved to ${card.movedTo}. Open it there to continue.`, code: CARD_MOVED };
+    return { error: `This session moved to ${card.movedTo}. Open it there to continue.`, code: CARD_MOVED };
   }
   if (moveLocked(card)) {
-    return { error: "This card is moving to another machine. Try again once the move ends.", code: CARD_MOVING };
+    return { error: "This session is moving to another machine. Try again once the move ends.", code: CARD_MOVING };
   }
   return null;
 }

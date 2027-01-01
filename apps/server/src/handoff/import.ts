@@ -188,17 +188,17 @@ export async function checkHandoff(ctx: AppContext, input: CheckInput): Promise<
     if (existing.movedTo) {
       result.replacesPointer = true;
     } else {
-      refuse("card", `This card is already on ${here} and was never moved away, so it is left as it is.`);
+      refuse("card", `This session is already on ${here} and was never moved away, so it is left as it is.`);
     }
   }
 
   const project = plan.repositories.length ? await projectByKeys(ctx, plan.repositories.map((r) => r.key)) : null;
   if (!project) {
-    refuse("project", plan.repositories.length ? `The project is not on ${here} yet. Start a session there once, which puts it there.` : "The card has no repository to move.");
+    refuse("project", plan.repositories.length ? `The project is not on ${here} yet. Start a session there once, which puts it there.` : "The session has no repository to move.");
   } else {
     result.projectId = project.projectId;
     ok("project", `The project is on ${here}.`);
-    if (existing && existing.projectId !== project.projectId) refuse("card", `This card's id belongs to another project on ${here}.`);
+    if (existing && existing.projectId !== project.projectId) refuse("card", `This session's id belongs to another project on ${here}.`);
     for (const repo of plan.repositories) {
       const row = project.byKey.get(repo.key)!;
       let bytes = repo.bundleBytes;
@@ -223,7 +223,7 @@ export async function checkHandoff(ctx: AppContext, input: CheckInput): Promise<
     if (!pipeline?.stages.length) {
       refuse("stage", `The board on ${here} has no lane, so no agent can start there. Add one in Settings there, then try again.`);
     } else if (plan.stage && missing.includes(plan.stage)) {
-      warn("stage", `The board on ${here} has no lane named ${plan.stage}, so the card arrives without a lane.`);
+      warn("stage", `The board on ${here} has no lane named ${plan.stage}, so the session arrives without a lane.`);
     }
   }
 
@@ -352,11 +352,11 @@ async function apply(ctx: AppContext, staged: Staged): Promise<ImportResult> {
   if (existing && existing.handoffId === manifest.handoffId && !existing.movedTo) {
     return { featureId: existing.id, projectId: existing.projectId, alreadyHere: true, sessionMoved: false };
   }
-  if (existing && !existing.movedTo) throw new HandoffRefused("This card is already on this machine.", "CARD_EXISTS");
+  if (existing && !existing.movedTo) throw new HandoffRefused("This session is already on this machine.", "CARD_EXISTS");
 
   const project = manifest.repositories.length ? await projectByKeys(ctx, manifest.repositories.map((r) => r.key)) : null;
   if (!project) throw new HandoffRefused("The project is not on this machine.", "PROJECT_MISSING");
-  if (existing && existing.projectId !== project.projectId) throw new HandoffRefused("This card's id belongs to another project here.", "CARD_EXISTS");
+  if (existing && existing.projectId !== project.projectId) throw new HandoffRefused("This session's id belongs to another project here.", "CARD_EXISTS");
   const [projectRow] = await ctx.db.select().from(projects).where(eq(projects.id, project.projectId));
   const pipeline = await pipelineStages(ctx.db, project.projectId);
   // A run row must name a lane, so a run whose own lane is not here borrows the first.
@@ -377,7 +377,7 @@ async function apply(ctx: AppContext, staged: Staged): Promise<ImportResult> {
       await ctx.worktrees.removeWorkspace(repoRows.map(({ row }) => ({ name: row.name, localPath: row.localPath })), existing.id);
     }
     for (const { spec, row } of repoRows) {
-      if (spec.branch === row.defaultBranch) throw new HandoffRefused(`A card cannot arrive on ${row.name}'s default branch.`, "HANDOFF_INVALID");
+      if (spec.branch === row.defaultBranch) throw new HandoffRefused(`A session cannot arrive on ${row.name}'s default branch.`, "HANDOFF_INVALID");
       const file = staged.bundles.get(spec.name)!;
       await verifyBundle(row.localPath, file, { branch: spec.branch, handoffId: manifest.handoffId, head: spec.head, work: spec.work });
       await fetchBundle(row.localPath, file, manifest.handoffId, spec.head, spec.work);
@@ -419,7 +419,7 @@ async function apply(ctx: AppContext, staged: Staged): Promise<ImportResult> {
 
     const keys: string[] = [];
     for (const artifact of rows.artifacts.filter((a) => a.stored)) {
-      if (!ctx.artifacts) throw new HandoffRefused("This machine has no artifact storage for the card's files.", "NO_ARTIFACT_STORE");
+      if (!ctx.artifacts) throw new HandoffRefused("This machine has no artifact storage for the session's files.", "NO_ARTIFACT_STORE");
       const key = artifactStorageKey(projectRow.organizationId, { featureId: manifest.featureId }, artifact.runId, artifact.id);
       await ctx.artifacts.put(key, staged.artifacts.get(artifact.id)!, artifact.mime);
       keys.push(key);
@@ -433,7 +433,7 @@ async function apply(ctx: AppContext, staged: Staged): Promise<ImportResult> {
       const db = tx as unknown as Db;
       if (existing) {
         const locked = await db.select().from(features).where(eq(features.id, existing.id)).for("update");
-        if (!locked[0]?.movedTo) throw new HandoffRefused("This card changed here while it was arriving.", "CARD_EXISTS");
+        if (!locked[0]?.movedTo) throw new HandoffRefused("This session changed here while it was arriving.", "CARD_EXISTS");
         const old = await db.select({ key: runArtifacts.storageKey }).from(runArtifacts).where(eq(runArtifacts.featureId, existing.id));
         for (const row of old) if (row.key && !keys.includes(row.key)) stale.push(row.key);
         await clearCard(db, existing.id);
@@ -536,7 +536,6 @@ async function writeRows(
     prNumber: f.prNumber,
     pushedHeads: f.pushedHeads,
     parentId,
-    standalone: f.standalone,
     kind: "card" as const,
     coordinatorTold: {},
     movingSince: null,
