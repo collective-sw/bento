@@ -133,6 +133,9 @@ fn machine_panel(s: &State, machine: &Machine, t: &Tokens, k: &Kit) -> El {
         let ready = info.ready_agents();
         let agents = if ready.is_empty() { "None signed in yet. Sign in to claude or codex there, then reconnect.".to_owned() } else { ready.join(", ") };
         facts = facts.child(fact("Agents", label(agents, 12.5, 400.0, if ready.is_empty() { t.faint } else { t.text }).wrap(), t));
+        if let Some(github) = crate::screens::github_access::fact(s, &machine.id, t, k) {
+            facts = facts.child(fact("GitHub", github, t).center_y());
+        }
         let sandbox = match info.sandbox_driver.as_str() {
             "docker" => "Docker",
             "local-process" => "Local process",
@@ -255,7 +258,7 @@ fn add_form(f: &AddForm, t: &Tokens, k: &Kit) -> El {
     let close = icons::button(&icons::CLOSE, "Cancel").on_press(|s: &mut State| s.machines.form = None).build(k).key("machines-add-cancel");
     let mut p = panel("machines-add", t).child(title_row("Add a server", Some(row().gap(8.0).center_y().child(via).child(guide).child(close)), t));
     let name = input(&f.name, "Name", "Optional. Defaults to the host name", |f| &mut f.name, "machines-name", k);
-    let needs = "Sign in to git and to your agents there too, such as claude or codex.";
+    let needs = "Sign in to your agents there too, such as claude or codex.";
     match f.via {
         Via::Ssh => {
             let target = input(&f.target, "SSH address", "you@devbox", |f| &mut f.target, "machines-target", k);

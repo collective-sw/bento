@@ -307,8 +307,9 @@ pub const SCENES: &[Scene] = &[
         provisioning(s, crate::placement::Step::Cloning { repo: "bento".into(), phase: Some("Receiving objects".into()), percent: Some(45) })
     }),
     ("machines/clone-failed", |s| {
-        provisioning(s, crate::placement::Step::Failed("git@github.com: Permission denied (publickey). fatal: Could not read from remote repository.".into()))
+        provisioning(s, crate::placement::Step::Failed(crate::placement::Failure::Said("This machine could not reach the repository's host. Check its network, then try again.".into())))
     }),
+    ("machines/no-git-access", |s| provisioning(s, crate::placement::Step::Failed(crate::placement::Failure::NoAccess(crate::placement::GitAccess::sample("bento"))))),
     ("machines/sessions-merged", |s| {
         machines(s);
         crate::placement::sample(s, None);
@@ -332,6 +333,15 @@ pub const SCENES: &[Scene] = &[
             }
         }
     }),
+    ("sessions/machines-pushed", |s| {
+        machines(s);
+        open(s, "succeeded", false);
+        if let Some(o) = s.sessions.open.as_mut() {
+            o.machine = Some("gpu".into());
+            o.pushed = vec![bento_client::PushedBranch { name: "bento".into(), url: "https://github.com/acme/bento/compare".into() }];
+        }
+    }),
+    ("sessions/machines-open-local", machines_open),
     ("sessions/archived-footer", base),
     ("sessions/agent-menu", |s| agent_typed(s, "/agent-")),
     ("sessions/agent-menu-typed", |s| agent_typed(s, "/agent-re")),

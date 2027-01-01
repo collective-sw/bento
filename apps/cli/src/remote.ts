@@ -60,7 +60,7 @@ const ROOT_NOTE =
   "You are root, where Claude Code refuses to run agents. To use Claude Code, set Bento up from an ordinary account instead.";
 
 /** The command a service runs: this CLI, as it was invoked, serving remotely. */
-export function serveCommand(options: Pick<CliOptions, "port" | "dataDir" | "sandbox" | "db">): string[] {
+export function serveCommand(options: Pick<CliOptions, "port" | "dataDir" | "sandbox" | "sandboxChosen" | "db">): string[] {
   const entry = process.argv[1] ? path.resolve(process.argv[1]) : "bento";
   return [
     process.execPath,
@@ -72,8 +72,8 @@ export function serveCommand(options: Pick<CliOptions, "port" | "dataDir" | "san
     String(options.port),
     "--data-dir",
     options.dataDir,
-    "--sandbox",
-    options.sandbox,
+    // Left out when nobody chose, so the service decides by whether Docker is there.
+    ...(options.sandboxChosen === false ? [] : ["--sandbox", options.sandbox]),
     ...(options.db ? ["--db", options.db] : []),
   ];
 }

@@ -724,8 +724,13 @@ still does the push (`publishCard` in `orchestrator/publish-card.ts`,
 which the Create PR route calls too), so no GitHub credential enters a
 sandbox. Every session's run gets the same two variables as the
 coordinator and one command, `open_pull_request`, for its own card; the coordinator has it for any
-thread, and `list_pull_requests`. A refusal (no GitHub connection, no
-commits) is words the agent can act on. `feature_pull_requests` keeps
+thread, and `list_pull_requests`. A refusal (no
+commits, no access) is words the agent can act on. With no GitHub token the
+push goes out with the machine's own git (`orchestrator/machine-push.ts`: its
+SSH key, then https) and the answer is GitHub's page for opening the pull
+request, which a person presses. A server's token is its own: the desktop app
+saves one through that server's `/api/secrets`, and never copies this
+computer's. `feature_pull_requests` keeps
 what GitHub last said (`state`, `checks`, `mergeable`, `title`), and
 `GET /api/projects/:id/chat/pull-requests` answers from those rows,
 then asks GitHub about the open ones after its transaction commits
@@ -1396,27 +1401,39 @@ remote access on, because a tunnel makes every request look local.
 
 A server bound off loopback without remote access refuses to boot.
 
-SSH is the transport. The desktop app (`tunnel.rs`) runs `ssh -N -L` with
-BatchMode and `--` before the host, so it never prompts and a target
-can never be read as an option; it gives up only on a changed host key
-or refused keys. A `bento://host:port#token` connection string is plain
-http, so the app and the CLI refuse one with a public address and say
-to use SSH. Do not widen either check to make a setup work: add TLS
-first. Tokens live in the Keychain (`keychain.rs`, through `security
+A machine needs no Docker: `bento serve` on a machine where Docker does
+not answer runs the bundled Postgres from the data directory
+(`ensureEmbeddedPostgres`, the desktop sidecar's) and, when `--sandbox`
+was not given, the local process driver, and says so (`servePlan` in
+`apps/cli/src/embedded.ts`). A cluster it once made there stays the
+database when Docker appears later.
+
+The server names itself by the port it bound (`BETTER_AUTH_URL`, unless
+one was given), because a coordinator's thread commands and the model
+proxy are called at that address, and `bento serve --port` once left it
+at 4400.
+
+SSH is the transport. The desktop app (`tunnel.rs`) runs `ssh -N -L`
+with BatchMode and `--` before the host, so it never prompts and a
+target can never be read as an option; it gives up only on a changed
+host key or refused keys. A `bento://host:port#token` connection string
+is plain http, so the app and the CLI refuse one with a public address
+and say to use SSH. Do not widen either check to make a setup work: add
+TLS first. Tokens live in the Keychain (`keychain.rs`, through `security
 -i` on stdin so a token is never in argv), never in `machines.json`.
 Every id goes to its own machine's client. Each server makes its own
 ids, so a card, session, run, chat or project id read from a machine is
 meaningless to any other server, and the app carries the machine with
 it: `Card.machine` on the merged board, `machine_boards` and
-`selected_machine` on the window's desk for the open
-card (`data::selected_client`, `data::home_lanes`), `Open.machine` for a
+`selected_machine` on the window's desk for the open card
+(`data::selected_client`, `data::home_lanes`), `Open.machine` for a
 conversation (`sessions::client`), `chat.machine` for a workstream
 (`project::place`), and `placement::client_for` for new work. A new
 action must ask one of those rather than use `s.conn`, or it acts on
 this Mac's server with another server's ids.
 
-A project is the same project on two machines when its repositories
-are: `GET /api/projects/identities` answers each repository's key
+A project is the same project on two machines when its repositories are:
+`GET /api/projects/identities` answers each repository's key
 (`repositoryKey` in `repository-identity.ts`: host and path, lowercase,
 no scheme, user, port or `.git`), and `placement::match_projects`
 compares the sets. Names and ids are never compared, and the app has no
@@ -1424,27 +1441,28 @@ normalizer of its own. A remote comes back without its credentials.
 
 Putting a project on a machine is that machine's own routes, never a
 file sent from this Mac: `POST /api/clones` (outside the tenant
-transaction because a clone takes minutes) clones with the machine's
-own git credentials into `repos/<name>` under the data directory, then
-the project is created from the clone, given this one's lanes by name,
-and the agents the machine has none of the same name for are added. `validateCloneUrl` accepts https and ssh alone and
-refuses credentials in the URL, a leading `-`, `::` and local paths;
-the clone runs with `protocol.allow=never` but for those two, `--`
-before the URL, `GIT_TERMINAL_PROMPT=0` and SSH in BatchMode, so it can
-neither prompt nor be talked into another transport. It clones into a
-hidden folder and renames, so a failure leaves nothing. Do not loosen
-the URL rule to make a setup work: a machine's git credentials are the
-person's, and the URL comes over the network.
-The feature is beta, and the guide is `docs/remote-machines.md`.
+transaction because a clone takes minutes) clones with the machine's own
+git credentials into `repos/<name>` under the data directory, then the
+project is created from the clone, given this one's lanes by name, and
+the agents the machine has none of the same name for are added.
+`validateCloneUrl` accepts https and ssh alone and refuses credentials
+in the URL, a leading `-`, `::` and local paths; the clone runs with
+`protocol.allow=never` but for those two, `--` before the URL,
+`GIT_TERMINAL_PROMPT=0` and SSH in BatchMode, so it can neither prompt
+nor be talked into another transport. It clones into a hidden folder and
+renames, so a failure leaves nothing. Do not loosen the URL rule to make
+a setup work: a machine's git credentials are the person's, and the URL
+comes over the network. The feature is beta, and the guide is
+`docs/remote-machines.md`.
 
 ## A card moves between machines, it is never synced, and it travels without a key
 
-Moving a card or session to another machine is a move: one machine has the
-card, the other a pointer (`features.moved_to`). Two writable copies would
-need a merge nobody can do for an agent's transcript or a branch with
-uncommitted work, so there is never a moment when both take work. The two
-servers never call each other either. The desktop app reads the source's plan
-(`GET /api/features/:id/handoff`), asks the destination
+Moving a card or session to another machine is a move: one machine has
+the card, the other a pointer (`features.moved_to`). Two writable copies
+would need a merge nobody can do for an agent's transcript or a branch
+with uncommitted work, so there is never a moment when both take work.
+The two servers never call each other either. The desktop app reads the
+source's plan (`GET /api/features/:id/handoff`), asks the destination
 (`POST /api/handoff/check`), streams the source's export into the
 destination's import, and tells the source to finish
 (`.../handoff/complete`) or let go (`.../handoff/cancel`). All of it is
@@ -1452,56 +1470,103 @@ outside the tenant transaction, because an export streams for as long as
 its repositories take.
 
 The source locks the card for the move (`moving_since`, `handoff_id`)
-under its row lock, after `releaseHeldRuns` let any held agent go; a turn
-in progress answers `AGENT_WORKING` and the app waits for the turn to end.
-`insertPipelineRun` (so `startRunIfIdle`), every card route that acts and
-the message route refuse a card that is moving or moved, with a sentence
-that names where it went (`moveRefusal` in `handoff/lock.ts`), and the
-merge sweeps leave it alone. The lock lapses after `MOVE_LOCK_MS` (ten minutes, kept
-fresh while the export streams), so a client that vanished mid move leaves
-a card that works again by itself. The app keeps the lock alive while the destination sets the card
-up (`.../handoff/keep`, which never takes back a lock that lapsed). Complete
-matches on the handoff id and, under the row lock, refuses a card that was
-cancelled or that took a run or a message since the lock was last renewed
-(`HANDOFF_STALE`): the app then removes the copy it just made and the card
-stays where it was. A cancel is the same unlock. The source keeps the old worktree for
-`MOVED_WORKSPACE_KEEP_MS` (five days, `reapMovedCardWorkspaces` at boot and
-nightly) in case someone needs it.
+under its row lock, after `releaseHeldRuns` let any held agent go; a
+turn in progress answers `AGENT_WORKING` and the app waits for the turn
+to end. `insertPipelineRun` (so `startRunIfIdle`), every card route that
+acts and the message route refuse a card that is moving or moved, with a
+sentence that names where it went (`moveRefusal` in `handoff/lock.ts`),
+and the merge sweeps leave it alone. The lock lapses after
+`MOVE_LOCK_MS` (ten minutes, kept fresh while the export streams), so a
+client that vanished mid move leaves a card that works again by itself.
+The app keeps the lock alive while the destination sets the card up
+(`.../handoff/keep`, which never takes back a lock that lapsed).
+Complete matches on the handoff id and, under the row lock, refuses a
+card that was cancelled or that took a run or a message since the lock
+was last renewed (`HANDOFF_STALE`): the app then removes the copy it
+just made and the card stays where it was. A cancel is the same unlock.
+The app journals a move before it starts (`pending-moves.json`,
+`handoff::resume`): one it never saw finish is settled when both
+machines answer again, by asking the destination whether the move
+arrived (`POST /api/handoff/arrived`) and then completing or cancelling
+on the source. Never complete on the source without that answer: a
+pointer to a card that did not arrive is the card lost. Deleting a card
+in flight is refused (`CARD_MOVING`); deleting a pointer is not. The
+source keeps the old worktree for `MOVED_WORKSPACE_KEEP_MS` (five days,
+`reapMovedCardWorkspaces` at boot and nightly) in case someone needs it.
 
-The archive (`handoff/archive.ts`) is one stream of a header line and its
-bytes per entry. It carries the card's rows with their ids unchanged
-(feature, messages, runs, run events, questions, artifacts with their bytes,
-feature events, pull request records, suggested skills) and a git bundle
-per repository, cut from the branch new work lands on (`workBranch`). It never carries a secret, a user key, an agent account, an MCP
-credential, a run grant or a sandbox row, and `cardRows` names its columns
-one by one so a new credential column cannot ride along. Uncommitted and
-untracked files travel as a commit built through a temporary index on
-`refs/bento/handoff/<id>`, never on the branch, and are put back with
-`read-tree` so they arrive uncommitted (`handoff/repo-work.ts`); the ref
-is dropped on both sides. A bundle is cut from the branch's base unless the
-check found the destination lacks it.
+A destination without the project does not refuse: its check answers
+`projectMissing`, and the app clones the project there (`clone_project`
+in `handoff.rs`, which is `placement::put_on`, the composer's own path)
+before the source locks anything, then asks the check again for the
+histories to send whole. A clone that fails ends the move with nothing
+sent. The sheet shows only refusals under the machine list; the notes a
+check also returns are for the log and the tests.
 
-The import treats the archive as hostile: every entry is a zod schema with
-size limits, every row must belong to the one card in the manifest, a
-bundle may hold only that card's branch and handoff ref with the commits
-the manifest names, and every path on disk is derived by the server, never
-read from the archive. Lanes map by name (one that is not there leaves the
-card without a lane, with a warning) and agents by name and harness,
-the rows go in in one transaction, and a failure undoes the branch and the
-workspace. The same handoff twice is "already here"; a card that exists and
-is not a pointer is refused. A pointer is replaced when the card comes back.
+The archive (`handoff/archive.ts`) is one stream of a header line and
+its bytes per entry. It carries the card's rows with their ids unchanged
+(feature, messages, runs, run events, questions, artifacts with their
+bytes, feature events, pull request records, suggested skills) and a git
+bundle per repository, cut from the branch new work lands on
+(`workBranch`). It never carries a secret, a user key, an agent account,
+an MCP credential, a run grant or a sandbox row, and `cardRows` names
+its columns one by one so a new credential column cannot ride along.
+Uncommitted and untracked files travel as a commit built through a
+temporary index on `refs/bento/handoff/<id>`, never on the branch, and
+are put back with `read-tree` so they arrive uncommitted
+(`handoff/repo-work.ts`); the ref is dropped on both sides. Files git
+ignores stay behind on purpose (a `.env` is a key), and the plan names a
+few (`ignoredNames`) so the check can say so. A bundle is cut from the
+branch's base unless the check found the destination lacks it.
+
+The import treats the archive as hostile: every entry is a zod schema
+with size limits, every row must belong to the one card in the manifest,
+a bundle may hold only that card's branch and handoff ref with the
+commits the manifest names, and every path on disk is derived by the
+server, never read from the archive. Lanes map by name (one that is not
+there leaves the card without a lane, with a warning) and agents by name
+and harness, the rows go in in one transaction, and a failure undoes the
+branch and the workspace. The same handoff twice is "already here"; a
+card that exists and is not a pointer is refused. A pointer is replaced
+when the card comes back.
 
 A session record travels only where an adapter can say where its file is
 on the host (`SessionRecovery.hostLogPath`, Claude Code today) and both
-sides run the local process driver; the file is placed verbatim, which the
-real CLI resumes from another directory. Anywhere else the run's session id
-is cleared, and the next run starts fresh with the
-transcript's tail, the way a lost session already does. Coordinator cards,
-threads, swarms and cards on a runner are refused for now. The test is `handoff.e2e.test.ts`, two servers with their own
-databases and data directories. The sheet belongs
-to the window that opened it, but how a move ended (`Finished`,
-`Unfinished`) is told to the whole app, because the card moved whether or
-not that window is still open.
+sides run the local process driver; the file is placed verbatim, which
+the real CLI resumes from another directory. Anywhere else the run's
+session id is cleared, and the next run starts fresh with the
+transcript's tail, the way a lost session already does. A coordinator
+card or a thread is refused as a card (it moves only with its
+workstream), and so are swarms and cards on a runner. The test is
+`handoff.e2e.test.ts`, two servers with their own databases and data
+directories. The sheet belongs to the window that opened it, but how a
+move ended (`Finished`, `Unfinished`, `Resumed`) is told to the whole
+app, because the card moved whether or not that window is still open.
+
+A workstream moves the same way, as one archive of format 2
+(`handoff/workstream-export.ts`, `handoff/workstream-import.ts`, routes
+under `/api/projects/:id/chat/sessions/:sessionId/handoff`): the chat's
+`project_sessions` row, its coordinator card and every thread, locked
+together in id order, with one bundle per repository holding each card's
+work branch (`workBranch`) and its work ref
+(`refs/bento/workstream/<handoff>/<card>`). A card archive is still
+format 1, and a server refuses a format it does not know. Rows keep
+their ids, run events are exported in id order, and `coordinator_told`
+is remapped by run and sequence, so the coordinator is never told again
+about a thread it heard from. The project's goal, instructions and
+memory fill only what the destination left empty, and files are copied
+by name, never over one already there: the destination's project is the
+person's, and a move must not rewrite it. The session's `session_since`
+and summary travel as they are; when the session file cannot, the CLI
+session id is cleared, so the next run starts fresh with the chat's tail
+and the summary if it is not owed. The source keeps pointers
+(`project_sessions.moved_to`, `features.moved_to` on every card), and
+`listThreads`, `projectUsage`, `tellCoordinator` and the project tools
+leave a moved workstream alone. A complete that finds the workstream
+used since the lock (a new thread, a run, a message) is `HANDOFF_STALE`,
+and the app asks the destination to discard its copy (`POST
+/api/handoff/discard`), which turns it into pointers back unless it was
+used after it arrived (`arrived_at`). The test is
+`handoff-workstream.e2e.test.ts`.
 
 ## Only large features go behind beta features
 

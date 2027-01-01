@@ -6,6 +6,8 @@ pub(crate) mod card;
 pub(crate) mod drawer;
 mod empty;
 pub(crate) mod feedback;
+pub(crate) mod git_access;
+pub(crate) mod github_access;
 pub(crate) mod inspector;
 pub(crate) mod machine_picker;
 pub(crate) mod menu;

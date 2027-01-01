@@ -101,6 +101,7 @@ pub fn publish(s: &mut State) {
     }
     s.card.publishing = true;
     s.card.notes.clear();
+    s.card.pushed.clear();
     s.busy = true;
     s.toast("Creating the pull request.");
     s.conn.spawn_on(crate::data::selected_client(s), move |c| Msg::Published { result: c.publish_feature(&feature).map_err(err), feature });
@@ -126,6 +127,7 @@ pub fn published(s: &mut State, feature: &str, result: Result<Published, String>
         return;
     }
     s.card.notes = publish_notes(&p);
+    s.card.pushed = p.pushed.clone();
     // Merge rather than replace: a repository with no new commits is not in this answer.
     if let Some(d) = s.card.detail.as_mut() {
         for pr in &p.published {
@@ -143,6 +145,8 @@ pub fn publish_toast(p: &Published) -> Option<String> {
         Some("The branch is behind the base branch. A rebase was started; the pull request will be created when it finishes.".into())
     } else if p.published.iter().any(|pr| pr.draft == Some(true)) {
         Some("Opened draft pull requests for repositories that could not be rebased automatically. They may have merge conflicts until rebased.".into())
+    } else if !p.pushed.is_empty() && p.failures.is_empty() {
+        Some(crate::screens::github_access::FINISH.into())
     } else {
         publish_notes(p).into_iter().next().map(|(text, _)| text)
     }
@@ -152,7 +156,7 @@ pub fn publish_toast(p: &Published) -> Option<String> {
 pub fn publish_notes(p: &Published) -> Vec<(String, bool)> {
     if !p.failures.is_empty() {
         p.failures.iter().map(|f| (format!("Could not publish {}: {}", f.name, f.reason), true)).collect()
-    } else if p.rebase_run.is_some() || !p.published.is_empty() {
+    } else if p.rebase_run.is_some() || !p.published.is_empty() || !p.pushed.is_empty() {
         Vec::new()
     } else if !p.uncommitted.is_empty() {
         vec![(NOT_COMMITTED.into(), false)]
@@ -233,6 +237,8 @@ fn pr_row(s: &State, r: RowSpec, n: usize, t: &Tokens, k: &Kit) -> El {
     if r.pr.is_none() && r.live {
         if r.repo_url.is_none() && c.detail.as_ref().is_some_and(|d| d.feature.branch_name.is_some()) {
             line = line.child(label(NO_REMOTE, 11.5, 400.0, t.faint).wrap().shrink());
+        } else if let Some(p) = c.pushed.iter().find(|p| p.name == r.name) {
+            line = line.child(crate::screens::github_access::finish(p, format!("pr-finish-{n}"), k));
         } else {
             line = line.child(create_pr(s, k, c.publish_refusal(), format!("pr-create-{n}")));
         }
@@ -284,6 +290,9 @@ pub fn panel(s: &State, t: &Tokens, k: &Kit) -> Option<El> {
     if show && let Some(r) = c.publish_refusal().filter(|_| d.pull_requests.is_empty() && !c.no_repositories()) {
         p = p.child(label(r, 12.0, 400.0, t.faint).wrap().key("publish-refusal"));
     }
+    if !c.pushed.is_empty() {
+        p = p.child(crate::screens::github_access::connect_line(s, s.selected_machine.as_deref(), t, k));
+    }
     for (i, (text, failed)) in c.notes.iter().enumerate() {
         p = p.child(label(text.clone(), 12.0, 400.0, if *failed { t.failed } else { t.dim }).wrap().selectable(true).key(format!("publish-note-{i}")));
     }
@@ -300,6 +309,7 @@ mod tests {
         assert_eq!(toast(serde_json::json!({"published": [], "failures": []})).as_deref(), Some(NOTHING_TO_PUBLISH));
         assert_eq!(toast(serde_json::json!({"uncommitted": ["app"]})).as_deref(), Some(NOT_COMMITTED));
         assert_eq!(toast(serde_json::json!({"failures": [{"name": "app", "reason": "no"}]})).as_deref(), Some("Could not publish app: no"));
+        assert_eq!(toast(serde_json::json!({"pushed": [{"name": "app", "url": "u"}]})).as_deref(), Some(crate::screens::github_access::FINISH));
         assert_eq!(toast(serde_json::json!({"published": [{"name": "app", "prNumber": 1, "url": "u"}]})), None);
     }
 

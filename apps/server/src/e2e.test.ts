@@ -3873,7 +3873,7 @@ test("resolve-conflicts starts the work agent on a conflicted pull request", { t
  * The push itself is tested in "the server pushes each repository the agent
  * committed in".
  */
-test("publishing on demand says what it needs before it can push", { timeout: 60_000 }, async () => {
+test("publishing on demand needs a branch, and no GitHub connection", { timeout: 60_000 }, async () => {
   const { project } = await setupProject("Manual publish");
   const feature = await createFeature(project.id, "Publish me by hand");
 
@@ -3882,9 +3882,10 @@ test("publishing on demand says what it needs before it can push", { timeout: 60
   assert.match(((await noBranch.json()) as { error: string }).error, /no branch yet/);
 
   await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
-  const noGithub = await app.request(`/api/features/${feature.id}/publish`, { method: "POST" });
-  assert.equal(noGithub.status, 409);
-  assert.match(((await noGithub.json()) as { error: string }).error, /Settings, GitHub/);
+  const noGithub = await json<{ published: unknown[]; pushed: unknown[] }>(
+    await app.request(`/api/features/${feature.id}/publish`, { method: "POST" }),
+  );
+  assert.deepEqual([noGithub.published, noGithub.pushed], [[], []], "no connection is not a refusal, and no commit is no push");
 });
 
 test("deleting an agent takes its runs with it", { timeout: 90_000 }, async () => {

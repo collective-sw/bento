@@ -23,7 +23,7 @@ pub struct Catalogued {
 
 impl Catalogued {
     /// The keys of every repository, or None when one has no remote: such a project matches nothing.
-    fn keys(&self) -> Option<BTreeSet<&str>> {
+    pub fn keys(&self) -> Option<BTreeSet<&str>> {
         if self.repositories.is_empty() {
             return None;
         }
@@ -191,7 +191,27 @@ pub enum Step {
     Creating,
     Copying,
     Done(String),
-    Failed(String),
+    Failed(Failure),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Failure {
+    Said(String),
+    NoAccess(GitAccess),
+}
+
+impl From<String> for Failure {
+    fn from(why: String) -> Failure {
+        Failure::Said(why)
+    }
+}
+
+/// A repository a machine's git may not read, and the machine's SSH key that would let it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitAccess {
+    pub repo: String,
+    pub host: String,
+    pub key: String,
 }
 
 #[derive(Clone, Debug)]
@@ -207,7 +227,8 @@ pub fn step_words(step: &Step, machine: &str) -> String {
         Step::Creating => format!("Creating the project on {machine}"),
         Step::Copying => format!("Copying the lanes and agents to {machine}"),
         Step::Done(_) => format!("Ready on {machine}"),
-        Step::Failed(why) => format!("Could not set up the project on {machine}. {why}"),
+        Step::Failed(Failure::Said(why)) => format!("Could not set up the project on {machine}. {why}"),
+        Step::Failed(Failure::NoAccess(a)) => crate::screens::git_access::title(a, machine),
     }
 }
 
@@ -238,6 +259,8 @@ pub fn refresh_local(s: &mut State) {
     s.conn.spawn(|c| Msg::Local(catalogue(&c)));
 }
 
+pub const STOPPED: &str = "Cancelled.";
+
 /// Puts this Mac's open project on `machine`: clones each repository there,
 /// creates the project with the same repository names, and copies its
 /// lanes and this Mac's agents (never keys or sign ins). False when it cannot start.
@@ -257,7 +280,7 @@ pub fn provision(s: &mut State, machine: &str) -> bool {
     let (bus, machine) = (s.conn.bus.clone(), machine.to_owned());
     std::thread::spawn(move || {
         let send = |step: Step| bus.send(Msg::Step { machine: machine.clone(), project: project.clone(), step });
-        send(match put_on(&local, &remote, &mine, &send) {
+        send(match put_on(&local, &remote, &mine, &send, &|| false) {
             Ok(id) => Step::Done(id),
             Err(why) => Step::Failed(why),
         });
@@ -265,7 +288,8 @@ pub fn provision(s: &mut State, machine: &str) -> bool {
     true
 }
 
-fn put_on(local: &Client, remote: &Client, mine: &Catalogued, send: &impl Fn(Step)) -> Result<String, String> {
+/// `stop` is asked between polls of a clone; the machine finishes a clone it started either way.
+pub fn put_on(local: &Client, remote: &Client, mine: &Catalogued, send: &impl Fn(Step), stop: &dyn Fn() -> bool) -> Result<String, Failure> {
     // A project made there since the last check is used, not made twice.
     let there = catalogue(remote)?;
     if let Some(id) = match_projects(std::slice::from_ref(mine), &there).remove(&mine.id) {
@@ -278,13 +302,19 @@ fn put_on(local: &Client, remote: &Client, mine: &Catalogued, send: &impl Fn(Ste
         let mut job = remote.start_clone(url, Some(&r.name)).map_err(err)?;
         while job.status == CloneStatus::Cloning {
             std::thread::sleep(std::time::Duration::from_millis(600));
+            if stop() {
+                return Err(STOPPED.to_owned().into());
+            }
             job = remote.clone_status(&job.id).map_err(err)?;
             send(Step::Cloning { repo: r.name.clone(), phase: job.phase.clone(), percent: job.percent });
         }
         if job.status == CloneStatus::Failed {
-            return Err(job.error.unwrap_or_else(|| "Git did not say why.".into()));
+            return Err(match job.access {
+                Some(a) => Failure::NoAccess(GitAccess { repo: r.name.clone(), host: a.host, key: a.public_key }),
+                None => job.error.unwrap_or_else(|| "Git did not say why.".into()).into(),
+            });
         }
-        let path = job.path.ok_or("The clone finished without a folder.")?;
+        let path = job.path.ok_or_else(|| "The clone finished without a folder.".to_owned())?;
         repositories.push(ClonedRepository { local_path: path, name: r.name.clone(), default_branch: r.default_branch.clone() });
     }
     send(Step::Creating);
@@ -346,25 +376,43 @@ pub fn refresh_boards(s: &mut State) {
     s.machine_boards.retain(|_, b| b.local == project);
     s.machine_streams.retain(|(_, l, _), _| *l == project);
     for (machine, remote) in placed(s, &project) {
-        let Some(client) = s.machines.client(&machine) else { continue };
-        let stream_key = (machine.clone(), project.clone(), remote.clone());
-        if !s.machine_streams.contains_key(&stream_key) {
-            let (bus, owned) = (s.conn.bus.clone(), machine.clone());
-            if let Ok(h) = client.stream_board(&remote, move |update| bus.send(Msg::BoardStream { machine: owned.clone(), update })) {
-                s.machine_streams.insert(stream_key, h);
-            }
-        }
-        let (local, m) = (project.clone(), machine.clone());
-        s.conn.spawn_on(Some(client), move |c| {
-            let result = c.board(&remote).and_then(|b| Ok((b, c.profiles()?))).map_err(err);
-            Msg::Board { machine: m, project: local, result }
-        });
+        read_board(s, &machine, &project, &remote);
     }
+}
+
+/// Puts connected machines on the board that are not on it yet: the board opens before they answer.
+pub fn join_boards(s: &mut State) {
+    let Some(project) = s.project.clone().filter(|_| active(s)) else { return };
+    for (machine, remote) in placed(s, &project) {
+        let read = s.machine_boards.get(&machine).is_some_and(|b| b.local == project && b.project == remote);
+        if !read || !s.machine_streams.contains_key(&(machine.clone(), project.clone(), remote.clone())) {
+            read_board(s, &machine, &project, &remote);
+        }
+    }
+}
+
+fn read_board(s: &mut State, machine: &str, project: &str, remote: &str) {
+    let Some(client) = s.machines.client(machine) else { return };
+    let stream_key = (machine.to_owned(), project.to_owned(), remote.to_owned());
+    if !s.machine_streams.contains_key(&stream_key) {
+        let (bus, owned) = (s.conn.bus.clone(), machine.to_owned());
+        if let Ok(h) = client.stream_board(remote, move |update| bus.send(Msg::BoardStream { machine: owned.clone(), update })) {
+            s.machine_streams.insert(stream_key, h);
+        }
+    }
+    let (local, remote, m) = (project.to_owned(), remote.to_owned(), machine.to_owned());
+    s.conn.spawn_on(Some(client), move |c| {
+        let result = c.board(&remote).and_then(|b| Ok((b, c.profiles()?))).map_err(err);
+        Msg::Board { machine: m, project: local, result }
+    });
 }
 
 pub fn apply(s: &mut State, m: Msg) {
     match m {
-        Msg::Local(Ok(list)) => s.machines.local = list,
+        Msg::Local(Ok(list)) => {
+            s.machines.local = list;
+            s.each_window(join_boards);
+        }
         Msg::Local(Err(_)) => {}
         Msg::Step { machine, project, step } => {
             let key = (machine.clone(), project.clone());
@@ -429,11 +477,8 @@ pub fn apply(s: &mut State, m: Msg) {
 
 fn refresh_board_of(s: &mut State, machine: &str) {
     let Some(b) = s.machine_boards.get(machine) else { return };
-    let (local, remote, m) = (b.local.clone(), b.project.clone(), machine.to_owned());
-    s.conn.spawn_on(s.machines.client(machine), move |c| {
-        let result = c.board(&remote).and_then(|b| Ok((b, c.profiles()?))).map_err(err);
-        Msg::Board { machine: m, project: local, result }
-    });
+    let (local, remote) = (b.local.clone(), b.project.clone());
+    read_board(s, machine, &local, &remote);
 }
 
 /// Streams of remote boards, by machine, this Mac's project and the machine's project.
@@ -441,6 +486,12 @@ pub type BoardStreams = HashMap<(String, String, String), StreamHandle>;
 
 /// For fixture scenes: this Mac's "bento" is on devbox as "bento", gpu-box has no
 /// copy, and `machine` (if any) is the one picked for it.
+impl GitAccess {
+    pub fn sample(repo: &str) -> GitAccess {
+        GitAccess { repo: repo.into(), host: "github.com".into(), key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDcgcDvdYUPdf36ukozFQHaQ4qB5HPbzCFlBWJHoAl6 bento@gpu-box".into() }
+    }
+}
+
 pub fn sample(s: &mut State, machine: Option<&str>) {
     let repo = |id: &str| RepositoryIdentity {
         id: id.into(),
@@ -502,7 +553,7 @@ mod tests {
         let s = Step::Cloning { repo: "app".into(), phase: Some("Receiving objects".into()), percent: Some(45) };
         assert_eq!(step_words(&s, "devbox"), "Cloning app on devbox: receiving objects 45%");
         assert_eq!(step_words(&Step::Cloning { repo: "app".into(), phase: None, percent: None }, "devbox"), "Cloning app on devbox");
-        assert!(step_words(&Step::Failed("Permission denied (publickey).".into()), "devbox").ends_with("Permission denied (publickey)."));
+        assert!(step_words(&Step::Failed(Failure::Said("Permission denied (publickey).".into())), "devbox").ends_with("Permission denied (publickey)."));
     }
 
     /// Against two real servers: BENTO_PLACEMENT_TEST_LOCAL (this Mac's, with
@@ -523,14 +574,14 @@ mod tests {
         let mine = catalogue(&local).unwrap().into_iter().find(|p| p.id == project).expect("the local project");
         assert!(mine.unplaceable().is_none(), "{mine:?}");
         let steps = std::sync::Mutex::new(Vec::new());
-        let id = put_on(&local, &remote, &mine, &|step| steps.lock().unwrap().push(step)).unwrap();
+        let id = put_on(&local, &remote, &mine, &|step| steps.lock().unwrap().push(step), &|| false).unwrap();
         let steps = steps.into_inner().unwrap();
         eprintln!("steps: {steps:?}");
         assert!(steps.iter().any(|s| matches!(s, Step::Cloning { .. })));
         assert!(steps.contains(&Step::Copying));
         let there = catalogue(&remote).unwrap();
         assert_eq!(match_projects(std::slice::from_ref(&mine), &there).get(&mine.id), Some(&id));
-        assert_eq!(put_on(&local, &remote, &mine, &|_| {}).unwrap(), id, "a second put finds the first");
+        assert_eq!(put_on(&local, &remote, &mine, &|_| {}, &|| false).unwrap(), id, "a second put finds the first");
         let lanes = |c: &Client, id: &str| c.board(id).unwrap().pipeline.stages.into_iter().map(|x| x.name).collect::<Vec<_>>();
         assert_eq!(lanes(&local, &mine.id), lanes(&remote, &id));
         let theirs = remote.profiles().unwrap();

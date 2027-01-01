@@ -8,7 +8,7 @@ import { driverForSandbox } from "./sandbox-driver.js";
 import { takeFollowUpBranch } from "./follow-up-branch.js";
 import { publishFeatureBranches, type PublishableRepository } from "./publish.js";
 import { applyPendingPullRequestUpdates } from "./pull-request-updates.js";
-import { recoverAncestryPublishFailures, type RebaseTarget } from "./rebase-run.js";
+import { recoverAncestryPublishFailures, type RebaseTarget, type RecoverAncestryPublishResult } from "./rebase-run.js";
 import { linkGitHubRemotes } from "./repo-remote.js";
 
 /** What every door without a GitHub connection says, kept in one place. */
@@ -27,10 +27,7 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
   if (!feature.branchName) {
     return { refused: "this session has no branch yet; send it a message to start an agent first" };
   }
-  const publisher = await githubConnectionFor(ctx);
-  if (!publisher) {
-    return { refused: GITHUB_NOT_CONNECTED };
-  }
+  const publisher = (await githubConnectionFor(ctx)) ?? null;
   const selected = await tx
     .select()
     .from(repositories)
@@ -119,7 +116,7 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
       };
     });
   }
-  const { published, failures } = await publishFeatureBranches(ctx.db, publisher, {
+  const { published, pushed, failures } = await publishFeatureBranches(ctx.db, publisher, {
     featureId: feature.id,
     featureTitle: feature.title,
     branch,
@@ -130,7 +127,7 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
     name: f.name,
     defaultBranch: publishable.find((r) => r.name === f.name)?.defaultBranch ?? "main",
   }));
-  const recovery = await recoverAncestryPublishFailures(
+  const recovery: RecoverAncestryPublishResult = publisher ? await recoverAncestryPublishFailures(
     ctx,
     tx,
     feature,
@@ -144,14 +141,14 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
     },
     by,
     defer,
-  );
+  ) : { draftPublished: [], draftFailures: [] };
   const ancestryNames = new Set(
     failures.filter((f) => recovery.draftPublished.some((p) => p.name === f.name)).map((f) => f.name),
   );
   const allPublished = [...published, ...recovery.draftPublished];
   // As in a run's publish: what an agent asked the pull request to say,
   // and no publish applied yet, lands now.
-  if (allPublished.length > 0) {
+  if (publisher && allPublished.length > 0) {
     await applyPendingPullRequestUpdates(ctx.db, publisher, {
       featureId: feature.id,
       branch,
@@ -181,9 +178,10 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
       status: "queued",
     });
   }
-  const nothing = allPublished.length === 0 && remainingFailures.length === 0 && !rebaseRun;
+  const nothing = allPublished.length === 0 && pushed.length === 0 && remainingFailures.length === 0 && !rebaseRun;
   return {
     published: allPublished,
+    pushed,
     failures: remainingFailures,
     rebaseRun: rebaseRun ?? null,
     uncommitted: nothing ? await uncommittedRepositories(publishable) : [],

@@ -622,8 +622,8 @@ test("a thread opens its own pull request, and the project lists what its thread
   const call = async (tool: string) =>
     (await fetch(`${serverUrl}/api/project-tools/${tool}`, { method: "POST", headers: { authorization: `Bearer ${token}` } })).text();
   try {
-    // No GitHub connection here: the refusal is in words, and no other command answers a thread.
-    assert.match(await call("open_pull_request"), /No pull request was opened: no GitHub connection/);
+    // The repository has no GitHub remote: the refusal is in words, and no other command answers a thread.
+    assert.match(await call("open_pull_request"), /Not published for .*: its checkout has no GitHub remote/);
     const checked = await fetch(`${serverUrl}/api/project-tools/check_view`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: new URLSearchParams({ view: "<Tabs>" }) });
     assert.match(await checked.text(), /<Tabs> has no <\/Tabs>/);
     // A description sent with the command waits for the pull request it will open.
@@ -632,7 +632,7 @@ test("a thread opens its own pull request, and the project lists what its thread
       headers: { authorization: `Bearer ${token}`, "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ description: "## What changes does this PR add?\nA search box." }),
     });
-    assert.match(await described.text(), /No pull request was opened/);
+    assert.match(await described.text(), /Not published for/);
     const kept = await ctx.db.select().from(pullRequestUpdates).where(eq(pullRequestUpdates.featureId, thread.feature.id));
     assert.equal(kept.length, 1);
     assert.equal(kept[0]!.kind, "description");
@@ -874,7 +874,7 @@ test("a plain session's run reaches only its own pull request command", { timeou
     assert.match(await answer.text(), /Unknown command\. The commands are open_pull_request, save_skill and check_view\./, `${tool} is not a plain session's`);
   }
   assert.equal((await call(token, "update_todos")).status, 404);
-  assert.match(await (await call(token, "open_pull_request")).text(), /No pull request was opened/);
+  assert.match(await (await call(token, "open_pull_request")).text(), /Not published for/);
   await ctx.db.update(agentRuns).set({ status: "succeeded" }).where(eq(agentRuns.id, sessionRun.id));
 });
 

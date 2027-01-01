@@ -75,6 +75,8 @@ pub struct CardState {
     pub publishing: bool,
     /// What the last publish said, when it did not simply work; true for a failure.
     pub notes: Vec<(String, bool)>,
+    /// What the last publish could push and not open.
+    pub pushed: Vec<bento_client::PushedBranch>,
     pub dialog: Option<Dialog>,
     pub more: bool,
     /// The lane picker in the actions bar is open.
@@ -193,7 +195,7 @@ pub fn load(s: &mut State) {
                     detail,
                     profiles: c.profiles()?,
                     pipeline: c.pipeline(&project).ok(),
-                    can_publish: c.github_status().ok().map(|g| g.can_publish),
+                    can_publish: c.github_status().ok().map(|g| g.can_publish || g.can_push),
                     repos: c.project_repositories(&project).ok(),
                 }))
             })

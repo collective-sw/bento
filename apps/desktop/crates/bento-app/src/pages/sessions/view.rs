@@ -441,39 +441,6 @@ fn chip(o: &Open, t: &Tokens) -> El {
     crate::screens::parts::pill(word, color, t).key("session-status")
 }
 
-/// Which coding agent this conversation runs. The model is the inspector's to say.
-fn agent_chip(cli: &str, t: &Tokens) -> El {
-    let mark = match crate::agent_marks::mark(cli) {
-        Some(m) => rune::icon(m, 13.0).color(t.dim),
-        None => label(crate::agent_marks::letters(cli), 10.0, 650.0, t.dim),
-    };
-    row()
-        .key("session-agent")
-        .h(20.0)
-        .px(8.0)
-        .gap(6.0)
-        .radius(5.0)
-        .center_y()
-        .border(1.0, t.line)
-        .child(mark)
-        .child(label(harness_name(cli), 11.0, 450.0, t.dim))
-}
-
-/// The machine a conversation runs on, when it is not this Mac.
-fn machine_chip(name: &str, t: &Tokens) -> El {
-    row()
-        .key("session-machine")
-        .h(20.0)
-        .px(8.0)
-        .gap(6.0)
-        .radius(5.0)
-        .center_y()
-        .border(1.0, t.line)
-        .child(rune::icon(&icons::SERVER, 12.0).color(t.dim))
-        .child(label(name.to_owned(), 11.0, 450.0, t.dim).truncate().shrink())
-        .help(format!("Runs on {name}"))
-}
-
 pub(crate) fn session(s: &State, o: &Open, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
     session_with(s, o, None, None, t, k, layer)
 }
@@ -506,12 +473,6 @@ pub(crate) fn session_with(s: &State, o: &Open, agent_picker: Option<El>, title:
             .shrink()
             .min_w(60.0),
     });
-    if let Some(m) = o.machine.as_deref() {
-        head = head.child(machine_chip(s.machines.name(m), t));
-    }
-    if let Some(a) = o.latest_agent() {
-        head = head.child(agent_chip(&a.cli, t));
-    }
     if o.has_diff() {
         let picked = if o.pane == Pane::Changes { 1 } else { 0 };
         // Icons only; each segment's help is its name, for the tooltip and VoiceOver.
@@ -585,7 +546,7 @@ pub(crate) fn session_with(s: &State, o: &Open, agent_picker: Option<El>, title:
         transcript(s, o, t, k)
     };
     let mut pane = col().key("session").w_full().h_full().child(head);
-    if chat && !o.deleted && let Some(prs) = pull_requests(o, false, t, k) {
+    if chat && !o.deleted && let Some(prs) = pull_requests(s, o, false, t, k) {
         pane = pane.child(el().w_full().px(20.0).py(8.0).max_h(140.0).scroll(ScrollSpec { stick_bottom: false }).child(prs));
     }
     pane = pane.child(body);
@@ -598,7 +559,7 @@ pub(crate) fn session_with(s: &State, o: &Open, agent_picker: Option<El>, title:
             pane = pane.child(col().key("session-questions").w_full().items_center().child(col().w_full().max_w(READING_W).px(24.0).pt(10.0).child(q)));
         }
         if let Some(place) = o.detail.as_ref().and_then(|d| d.feature.moved_to.as_deref()) {
-            pane = pane.child(moved_bar(s, o, place, t, k));
+            pane = pane.child(moved_bar(s, o, place, chat, t, k));
         } else {
             if let Some(q) = crate::skills::suggestions(o, &agent, t, k) {
                 pane = pane.child(col().w_full().items_center().child(col().w_full().max_w(READING_W).px(24.0).pt(10.0).child(q)));
@@ -610,7 +571,7 @@ pub(crate) fn session_with(s: &State, o: &Open, agent_picker: Option<El>, title:
 }
 
 /// In place of the composer on a session that moved away: where it went, and a way there.
-fn moved_bar(s: &State, o: &Open, place: &str, t: &Tokens, k: &Kit) -> El {
+fn moved_bar(s: &State, o: &Open, place: &str, chat: bool, t: &Tokens, k: &Kit) -> El {
     // The pointer names the machine as the move did; this Mac's own name is not in the machine list.
     let target = match s.machines.list.iter().find(|m| m.name == place) {
         Some(m) => Some(Some(m.id.clone())),
@@ -627,13 +588,19 @@ fn moved_bar(s: &State, o: &Open, place: &str, t: &Tokens, k: &Kit) -> El {
         .center_y()
         .border(1.0, t.line)
         .child(rune::icon(&icons::MOVE, 14.0).color(t.dim))
-        .child(label(format!("This session moved to {place}. It continues there."), 13.0, 450.0, t.dim).wrap().grow(1.0).shrink());
+        .child(label(format!("This {} moved to {place}. It continues there.", if chat { "workstream" } else { "session" }), 13.0, 450.0, t.dim).wrap().grow(1.0).shrink());
     if let Some(machine) = target {
         let (feature, name) = (o.feature.clone(), machine.as_deref().map_or("this Mac".to_owned(), |m| s.machines.name(m).to_owned()));
         line = line.child(
             Button::new(format!("Open on {name}"))
                 .variant(ButtonVariant::Neutral)
-                .on_press(move |s: &mut State| super::open_on(s, machine.as_deref(), &feature))
+                .on_press(move |s: &mut State| {
+                    if chat {
+                        crate::pages::project::open_chat_on(s, machine.as_deref(), &feature);
+                    } else {
+                        super::open_on(s, machine.as_deref(), &feature);
+                    }
+                })
                 .build(k)
                 .key("session-moved-open"),
         );
@@ -688,6 +655,19 @@ fn agent_line(o: &Open, t: &Tokens) -> Option<El> {
         None => label(crate::agent_marks::letters(&a.cli), 9.5, 650.0, t.faint),
     };
     Some(row().key("session-hint").gap(6.0).center_y().child(mark).child(label(format!("{} · {}", harness_name(&a.cli), a.model), 11.5, 400.0, t.faint).truncate()))
+}
+
+/// Under the composer: where the conversation runs, once there is more than this Mac to run on.
+fn place_line(s: &State, o: &Open, t: &Tokens) -> Option<El> {
+    if !crate::placement::active(s) {
+        return None;
+    }
+    let (glyph, name) = match o.machine.as_deref() {
+        Some(m) => (&icons::SERVER, s.machines.name(m)),
+        None => (&icons::LAPTOP, "This Mac"),
+    };
+    let line = row().key("session-place").gap(6.0).center_y().child(rune::icon(glyph, 12.0).color(t.faint)).child(label(name.to_owned(), 11.5, 400.0, t.faint).truncate());
+    Some(line.help(format!("Runs on {name}")))
 }
 
 fn composer_bar(s: &State, o: &Open, agent: Option<El>, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -753,8 +733,9 @@ fn composer_bar(s: &State, o: &Open, agent: Option<El>, t: &Tokens, k: &Kit, lay
         Some(p) => Some(crate::agent_command::line(p, if thread { "Starts a thread on" } else { "Hands this conversation to" }, t)),
         None => agent.or_else(|| agent_line(o, t)),
     };
-    if let Some(line) = line {
-        c = c.child(row().w_full().center().child(line));
+    let place = place_line(s, o, t);
+    if line.is_some() || place.is_some() {
+        c = c.child(row().w_full().gap(16.0).center().children(line).children(place));
     }
     if let Some(p) = &o.problem {
         c = c.child(label(p.clone(), 12.0, 450.0, t.failed).wrap().selectable(true).key("session-problem"));
@@ -859,7 +840,7 @@ pub(crate) fn composer(s: &State, c: &Compose, alone: bool, heading: &str, t: &T
     if let Some(e) = &c.error {
         card = card.child(label(e.clone(), 12.5, 450.0, t.failed).wrap().selectable(true).key("compose-error"));
     }
-    if let Some(line) = crate::screens::machine_picker::progress(s, "compose-machine-progress", Some(cli), t, k) {
+    if let Some(line) = crate::screens::machine_picker::progress(s, "compose-machine-progress", Some(cli), super::start, t, k) {
         card = card.child(line);
     }
     card = crate::attach::drop_target(card.child(tools), Target::Compose, c.busy);
@@ -931,7 +912,7 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, _layer: &m
         Some(c) => files = files.child(changes::files(c, t, show_file)),
     }
     let mut body = col().w_full().gap(18.0).child(facts);
-    if let Some(prs) = pull_requests(o, true, t, k) {
+    if let Some(prs) = pull_requests(s, o, true, t, k) {
         body = body.child(prs);
     }
     if let Some(list) = o.artifacts.as_deref().filter(|l| !l.is_empty()) {
@@ -954,16 +935,17 @@ fn artifacts(feature: &str, list: &[bento_client::RunArtifact], t: &Tokens) -> E
 
 /// The conversation's pull requests, and Create PR when nothing publishes its
 /// branch for it.
-fn pull_requests(o: &Open, publish: bool, t: &Tokens, k: &Kit) -> Option<El> {
+fn pull_requests(s: &State, o: &Open, publish: bool, t: &Tokens, k: &Kit) -> Option<El> {
     let d = o.detail.as_ref()?;
-    let offer = publish && o.offers_publish();
+    // A branch already pushed is finished on GitHub, until the next message brings more.
+    let offer = publish && o.offers_publish() && o.pushed.is_empty();
     let current = &d.pull_requests;
     let mut urls = std::collections::HashSet::new();
     let prs: Vec<_> = current.iter().map(|pr| (&pr.name, pr.number, &pr.url))
         .chain(d.pull_request_history.iter().map(|pr| (&pr.name, pr.number, &pr.url)))
         .filter(|(_, _, url)| urls.insert(*url))
         .collect();
-    if !offer && prs.is_empty() {
+    if !offer && prs.is_empty() && o.pushed.is_empty() {
         return None;
     }
     let refusal = if offer { o.publish_refusal() } else { None };
@@ -1012,6 +994,12 @@ fn pull_requests(o: &Open, publish: bool, t: &Tokens, k: &Kit) -> Option<El> {
         if let Some(r) = refusal {
             p = p.child(label(r, 12.0, 400.0, t.faint).wrap().key("session-publish-refusal"));
         }
+    }
+    for (i, pushed) in o.pushed.iter().enumerate() {
+        p = p.child(crate::screens::github_access::finish_row(pushed, format!("session-finish-{i}"), t, k));
+    }
+    if !o.pushed.is_empty() {
+        p = p.child(crate::screens::github_access::connect_line(s, o.machine.as_deref(), t, k));
     }
     for (i, (text, failed)) in o.notes.iter().enumerate() {
         p = p.child(label(text.clone(), 12.0, 400.0, if *failed { t.failed } else { t.dim }).wrap().selectable(true).key(format!("session-publish-note-{i}")));
