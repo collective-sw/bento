@@ -23,6 +23,7 @@ pub(crate) fn card(id: &str, title: &str, note: &str, status: Status) -> Card {
         run_status,
         pr: None,
         machine: None,
+        moved_to: None,
         held: false,
     }
 }

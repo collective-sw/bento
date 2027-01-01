@@ -74,6 +74,7 @@ fn stageless(s: &mut State) {
             run_status: Some(bento_client::RunStatus::Running),
             pr: None,
             machine: None,
+            moved_to: None,
             held: false,
         },
     );
@@ -101,6 +102,7 @@ fn unstarted(s: &mut State) {
             run_status: None,
             pr: None,
             machine: None,
+            moved_to: None,
             held: false,
         },
     );

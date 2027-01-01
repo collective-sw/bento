@@ -715,6 +715,13 @@
       "when": 1795800000000,
       "tag": "0101_cards_are_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1795900000000,
+      "tag": "0102_feature_handoff",
+      "breakpoints": true
     }
   ]
 }

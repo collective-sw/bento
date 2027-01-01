@@ -197,6 +197,9 @@ pub struct Feature {
     /// The browser its agents may use, if any.
     #[serde(default)]
     pub browser: Option<BrowserChoice>,
+    /// The machine this card moved to; the row here is only a pointer.
+    #[serde(default)]
+    pub moved_to: Option<String>,
     /// Set while the session is archived, out of the Sessions list.
     #[serde(default)]
     pub archived_at: Option<String>,

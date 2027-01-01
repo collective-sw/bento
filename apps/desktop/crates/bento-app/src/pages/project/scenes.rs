@@ -153,6 +153,7 @@ fn open_thread(s: &mut State) {
         run_status: Some(RunStatus::Running),
         pr: None,
         machine: None,
+        moved_to: None,
         held: false,
     };
     if let Some(lane) = s.lanes.first_mut() {

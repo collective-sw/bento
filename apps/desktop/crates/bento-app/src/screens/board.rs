@@ -61,7 +61,7 @@ fn lane(l: &Lane, s: &State, t: &Tokens) -> El {
     let mut lane = col().key(format!("lane-{}", l.key())).w(LANE_W).min_h((s.board_h - 2.0 * BOARD_PAD).max(0.0)).gap(10.0).child(head);
     for c in &l.cards {
         let mut el = card(c, s, t);
-        if let Some(project) = s.project.as_ref().filter(|_| !s.busy) {
+        if let Some(project) = s.project.as_ref().filter(|_| !s.busy && c.moved_to.is_none()) {
             el = el.cursor(Cursor::Grab).drag_payload(CardDrag { project: project.clone(), id: c.id.clone(), source: l.kind.clone() });
         }
         lane = lane.child(el);

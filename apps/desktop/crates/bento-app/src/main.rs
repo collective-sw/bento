@@ -12,6 +12,7 @@ mod backdrop;
 mod browser;
 mod browser_use;
 mod fixtures;
+mod handoff;
 mod heartbeat;
 mod icons;
 mod instance;
@@ -614,6 +615,7 @@ fn main() {
             .chain(screens::drawer::SCENES.iter().copied())
             .chain(screens::onboarding::SCENES.iter().copied())
             .chain(screens::feedback::SCENES.iter().copied())
+            .chain(screens::move_card::SCENES.iter().copied())
             .chain(skills::scenes::SCENES.iter().copied())
             .chain(screens::new_project::SCENES.iter().copied())
             .collect::<Vec<_>>()
