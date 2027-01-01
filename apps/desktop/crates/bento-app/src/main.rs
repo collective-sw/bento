@@ -174,7 +174,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         let suggested = suggestions::poll(s, t, tx);
         let browsed = browser::poll(s, tx);
         waiting = waiting.max(pages::project::waiting_on_person(s));
-        windows |= aged || uncopied || paged || carded || suggested || browsed;
+        // Its clock and its frames are its own window's.
+        let zoomed = s.window() == state::window_id(tx.window_key()) && s.viewer.poll(t, tx);
+        windows |= aged || uncopied || paged || carded || suggested || browsed || zoomed;
     });
     let updated = poll_updates(s, t, tx);
     let onboarded = screens::onboarding::poll(s);

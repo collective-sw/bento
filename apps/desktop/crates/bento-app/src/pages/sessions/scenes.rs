@@ -433,7 +433,13 @@ pub const SCENES: &[Scene] = &[
     }),
     ("sessions/media-zoom", |s| {
         session_media(s);
-        s.media.zoomed = Some(crate::media::scenes::image(s, "shot", "board-header.png"));
+        let shot = crate::media::scenes::image(s, "shot", "board-header.png");
+        s.viewer.show(shot);
+    }),
+    ("sessions/media-zoom-page", |s| {
+        session_media(s);
+        let page = crate::media::scenes::page(s, "page", "landing-page-desktop.png");
+        s.viewer.show(page);
     }),
     ("sessions/sidebar-hidden", |s| {
         base(s);
