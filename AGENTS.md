@@ -1389,8 +1389,8 @@ server with `BENTO_REMOTE_ACCESS` on (and beta features, which
 under `/api`, the streams included, carries `Authorization: Bearer
 bnt_...` (`middleware/remote-access.ts`, 401 with code `REMOTE_TOKEN`).
 The token's sha256 is the only copy on disk (`remote-access.json`,
-0600), compared with `timingSafeEqual`, and re-read when the file
-changes so `bento remote token --rotate` takes effect without a restart.
+0600), compared with `timingSafeEqual`, and read for every check,
+so `bento remote token --rotate` takes effect without a restart.
 `remote-local.key`, written at each boot, lets `bento remote status` on
 the machine itself ask without the token. The exempt list is short on
 purpose: health, webhooks and the grant routes (model proxy, MCP
