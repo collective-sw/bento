@@ -240,6 +240,11 @@ pub fn servers(s: &mut State) {
     crate::machines::sample(s, Vec::new(), Vec::new());
 }
 
+pub fn servers_github(s: &mut State) {
+    servers(s);
+    s.machines.github = Some(crate::screens::github_access::Form::new("gpu"));
+}
+
 pub fn servers_none(s: &mut State) {
     server(s);
     s.settings.beta = true;

@@ -21,6 +21,7 @@ Any Mac or Linux computer works. On that machine:
 2. **Sign in to the agents you want there.** Install each CLI and sign in once, for example by running `claude` or `codex`. Your sign ins stay on your own computer and are never copied, so the machine needs its own.
 
 3. **Give git access to your repositories.** You can leave this until Bento asks. The first time the machine may not read a repository, the app shows that machine's SSH public key: copy it, add it to your GitHub account, and press Try again. You do this once per machine. The machine makes the key itself (`~/.ssh/id_ed25519`, never replacing one that is there), and the private half never leaves it. A repository whose address on your computer is `https://` is then cloned over SSH. If the machine's git can already read your repositories, for example through `gh auth login` and `gh auth setup-git`, nothing is asked.
+4. **Connect GitHub (optional).** With git access alone, the machine pushes a session's branch and Bento gives you GitHub's page to open the pull request yourself. To let Bento and its agents open pull requests there, press the plus beside GitHub on the machine's card in Settings, Server, and paste a fine grained token with Contents and Pull requests write access. The token is kept encrypted on that machine. The one saved under Settings, GitHub is for this computer only and is not copied.
 
 4. **Start Bento there.**
 

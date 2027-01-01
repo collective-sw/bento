@@ -554,7 +554,7 @@ pub(crate) fn session_with(s: &State, o: &Open, agent_picker: Option<El>, title:
         transcript(s, o, t, k)
     };
     let mut pane = col().key("session").w_full().h_full().child(head);
-    if chat && !o.deleted && let Some(prs) = pull_requests(o, false, t, k) {
+    if chat && !o.deleted && let Some(prs) = pull_requests(s, o, false, t, k) {
         pane = pane.child(el().w_full().px(20.0).py(8.0).max_h(140.0).scroll(ScrollSpec { stick_bottom: false }).child(prs));
     }
     pane = pane.child(body);
@@ -928,7 +928,7 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, _layer: &m
         Some(c) => files = files.child(changes::files(c, t, show_file)),
     }
     let mut body = col().w_full().gap(18.0).child(facts);
-    if let Some(prs) = pull_requests(o, true, t, k) {
+    if let Some(prs) = pull_requests(s, o, true, t, k) {
         body = body.child(prs);
     }
     if let Some(list) = o.artifacts.as_deref().filter(|l| !l.is_empty()) {
@@ -951,16 +951,17 @@ fn artifacts(feature: &str, list: &[bento_client::RunArtifact], t: &Tokens) -> E
 
 /// The conversation's pull requests, and Create PR when nothing publishes its
 /// branch for it.
-fn pull_requests(o: &Open, publish: bool, t: &Tokens, k: &Kit) -> Option<El> {
+fn pull_requests(s: &State, o: &Open, publish: bool, t: &Tokens, k: &Kit) -> Option<El> {
     let d = o.detail.as_ref()?;
-    let offer = publish && o.offers_publish();
+    // A branch already pushed is finished on GitHub, until the next message brings more.
+    let offer = publish && o.offers_publish() && o.pushed.is_empty();
     let current = &d.pull_requests;
     let mut urls = std::collections::HashSet::new();
     let prs: Vec<_> = current.iter().map(|pr| (&pr.name, pr.number, &pr.url))
         .chain(d.pull_request_history.iter().map(|pr| (&pr.name, pr.number, &pr.url)))
         .filter(|(_, _, url)| urls.insert(*url))
         .collect();
-    if !offer && prs.is_empty() {
+    if !offer && prs.is_empty() && o.pushed.is_empty() {
         return None;
     }
     let refusal = if offer { o.publish_refusal() } else { None };
@@ -1009,6 +1010,12 @@ fn pull_requests(o: &Open, publish: bool, t: &Tokens, k: &Kit) -> Option<El> {
         if let Some(r) = refusal {
             p = p.child(label(r, 12.0, 400.0, t.faint).wrap().key("session-publish-refusal"));
         }
+    }
+    for (i, pushed) in o.pushed.iter().enumerate() {
+        p = p.child(crate::screens::github_access::finish_row(pushed, format!("session-finish-{i}"), t, k));
+    }
+    if !o.pushed.is_empty() {
+        p = p.child(crate::screens::github_access::connect_line(s, o.machine.as_deref(), t, k));
     }
     for (i, (text, failed)) in o.notes.iter().enumerate() {
         p = p.child(label(text.clone(), 12.0, 400.0, if *failed { t.failed } else { t.dim }).wrap().selectable(true).key(format!("session-publish-note-{i}")));

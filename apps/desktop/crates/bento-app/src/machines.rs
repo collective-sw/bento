@@ -137,6 +137,8 @@ pub struct Machines {
     /// This app's version, to say when a machine runs another.
     pub app_version: String,
     pub form: Option<AddForm>,
+    /// The GitHub token being saved on a server.
+    pub github: Option<crate::screens::github_access::Form>,
     next_check: f64,
     generation: u64,
 }
@@ -175,6 +177,8 @@ pub enum Msg {
         sessions: Option<Result<Vec<RemoteGroup>, String>>,
         projects: Option<Result<Vec<crate::placement::Catalogued>, String>>,
     },
+    GithubSaved { id: String, result: Result<(), String> },
+    GithubRemoved { id: String, result: Result<bool, String> },
 }
 
 fn file() -> PathBuf {
@@ -331,6 +335,8 @@ pub fn apply(s: &mut State, m: Msg) {
                 s.machines.status.insert(id, Status::Unreachable { reason: failure.sentence(&target), retrying: retry_in.is_some() });
             }
         },
+        Msg::GithubSaved { id, result } => crate::screens::github_access::saved(s, &id, result),
+        Msg::GithubRemoved { id, result } => crate::screens::github_access::removed(s, &id, result),
         Msg::Checked { id, result, sessions, projects, .. } => {
             if let Some(link) = s.machines.links.get_mut(&id) {
                 link.checking = false;
@@ -569,7 +575,7 @@ pub fn sample(s: &mut State, devbox: Vec<RemoteGroup>, nas: Vec<RemoteGroup>) {
     let info = |v: serde_json::Value| serde_json::from_value::<MachineInfo>(v).expect("fixture shape");
     let devbox_info = info(serde_json::json!({
         "version": "0.9.4", "migrations": {"applied": 89, "known": 89}, "hostname": "devbox", "platform": "linux", "arch": "x64",
-        "sandboxDriver": "docker", "remoteAccess": true, "dataDirFreeBytes": 212_400_000_000u64,
+        "sandboxDriver": "docker", "remoteAccess": true, "canPublish": true, "dataDirFreeBytes": 212_400_000_000u64,
         "agents": [
             {"cli": "claude-code", "label": "Claude Code", "installed": true, "signedIn": true},
             {"cli": "codex", "label": "Codex CLI", "installed": true, "signedIn": true},
@@ -578,7 +584,7 @@ pub fn sample(s: &mut State, devbox: Vec<RemoteGroup>, nas: Vec<RemoteGroup>) {
     }));
     let gpu_info = info(serde_json::json!({
         "version": "0.9.1", "migrations": {"applied": 88, "known": 89}, "hostname": "gpu-box", "platform": "linux", "arch": "arm64",
-        "sandboxDriver": "local-process", "remoteAccess": true, "dataDirFreeBytes": 41_900_000_000u64,
+        "sandboxDriver": "local-process", "remoteAccess": true, "canPublish": false, "dataDirFreeBytes": 41_900_000_000u64,
         "agents": [{"cli": "claude-code", "label": "Claude Code", "installed": true, "signedIn": true}]
     }));
     fixture(
@@ -681,6 +687,37 @@ mod tests {
         apply(&mut s, answered(list));
         shows(&mut s, &before);
         shows(&mut s, &start("Started while the board is open"));
+    }
+
+    /// Against a real server with no GitHub token: BENTO_GITHUB_TEST_REMOTE and BENTO_GITHUB_TEST_TOKEN.
+    #[test]
+    fn a_github_token_is_saved_on_the_server_it_was_typed_for() {
+        use crate::screens::github_access as github;
+        let (Ok(url), Ok(token)) = (std::env::var("BENTO_GITHUB_TEST_REMOTE"), std::env::var("BENTO_GITHUB_TEST_TOKEN")) else { return };
+        let remote = Client::new(&url).unwrap().with_token(token);
+        let can_publish = || remote.machine_info().unwrap().can_publish;
+        assert_eq!(can_publish(), Some(false));
+        let mine = crate::placement::Catalogued { id: "theirs".into(), name: "app".into(), repositories: Vec::new() };
+        let mut s = board_waiting_for(remote.clone(), &mine);
+        s.machines.info.insert("m".into(), remote.machine_info().unwrap());
+        let wait = |s: &mut State, connected: bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while s.machines.info["m"].can_publish != Some(connected) {
+                assert!(std::time::Instant::now() < end, "the card says so");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                crate::data::drain(s);
+            }
+        };
+        let mut form = github::Form::new("m");
+        form.token = TextEdit::new(" github_pat_test ");
+        s.machines.github = Some(form);
+        github::save(&mut s);
+        wait(&mut s, true);
+        assert!(s.machines.github.is_none(), "the field closes");
+        assert_eq!(can_publish(), Some(true));
+        github::disconnect(&mut s, "m");
+        wait(&mut s, false);
+        assert_eq!(can_publish(), Some(false));
     }
 
     #[test]
