@@ -151,7 +151,7 @@ export function providerOutageAdvice(
   const page = PROVIDER_STATUS_PAGES[provider];
   if (error.includes(page.url)) return null;
   if (looksLikeCapacityPressure(error)) {
-    return `${page.name} is busy, not down: this model is out of capacity right now. Run the card again in a few minutes, or switch this agent to another model under Agents. A demand spike does not reach the status page (${page.url}), which stays green through it.`;
+    return `${page.name} is busy, not down: this model is out of capacity right now. Run the session again in a few minutes, or switch this agent to another model under Agents. A demand spike does not reach the status page (${page.url}), which stays green through it.`;
   }
   return `${page.name} appears to be down. Check their status page: ${page.url}`;
 }

@@ -97,7 +97,7 @@ pub fn tab(s: &State, card: &str, t: &Tokens, k: &Kit) -> El {
     }
     let shown = newest(list);
     if shown.is_empty() {
-        return frame.child(note("No artifacts on this card", t));
+        return frame.child(note("No artifacts on this session", t));
     }
     let total = shown.len();
     let mut rows = col().key("drawer-artifact-list").w_full().gap(1.0);

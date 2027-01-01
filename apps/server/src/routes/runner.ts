@@ -7,8 +7,7 @@ import { agentProfiles, agentRuns, features, projects, repositories, runEvents, 
 import { canAccessProject, visibleProjectFilter } from "../access.js";
 import type { AppContext } from "../context.js";
 import { tenantDb as db } from "../middleware/tenant.js";
-import { buildSessionPrompt, buildStagePrompt } from "../orchestrator/prompt.js";
-import { isSessionCard } from "../orchestrator/session-card.js";
+import { buildSessionPrompt } from "../orchestrator/prompt.js";
 import { compactedConversation } from "../orchestrator/conversation-history.js";
 import { customProviderRunEnv } from "../orchestrator/custom-provider.js";
 import { appendRunEvent, isUniqueViolation } from "../orchestrator/transcript.js";
@@ -184,7 +183,7 @@ export function runnerRoutes(ctx: AppContext) {
         await appendRunEvent(ctx, candidate.run.id, {
           type: "message",
           role: "system",
-          text: `${mergedSentence(replaced)}, so this card continues on a new branch, ${branch}, started from the base branch. The next publish opens a new pull request.`,
+          text: `${mergedSentence(replaced)}, so this session continues on a new branch, ${branch}, started from the base branch. The next publish opens a new pull request.`,
         });
       }
 
@@ -230,9 +229,7 @@ export function runnerRoutes(ctx: AppContext) {
         /** For a run with no explicit prompt. Empty unless takesStagePrompt. */
         stagePrompt: !takesStagePrompt
           ? ""
-          : isSessionCard(candidate.feature)
-            ? buildSessionPrompt([], { name: profile.name, skill: profile.skill })
-            : buildStagePrompt(candidate.feature, stage, allStages, [], { name: profile.name, skill: profile.skill }),
+          : buildSessionPrompt([], { name: profile.name, skill: profile.skill }),
         /** Prior turns, compacted, for a follow-up that cannot resume a CLI session. */
         compactedConversation: compacted,
       });

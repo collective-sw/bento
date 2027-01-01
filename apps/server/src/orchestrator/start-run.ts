@@ -42,7 +42,7 @@ export const SWARM_FULL = "swarm-full";
 
 export const ACTIVE_RUN_STATUSES = ["queued", "starting", "running"] as const;
 
-export const CARD_BUSY = "an agent is already working this card; wait for it to finish or cancel it first";
+export const CARD_BUSY = "an agent is already working this session; wait for it to finish or cancel it first";
 
 /**
  * Said by every start route when the project has no repository. No run is
@@ -61,7 +61,7 @@ export async function projectHasRepositories(db: Db, projectId: string): Promise
 }
 
 /** CARD_BUSY for a delete, where "wait for it to finish" is the wrong advice. */
-export const CARD_BUSY_DELETE = "An agent is working this card. Stop it first, then delete.";
+export const CARD_BUSY_DELETE = "An agent is working this session. Stop it first, then delete.";
 export const CARD_BUSY_ARCHIVE = "An agent is working this session. Stop it first, then archive.";
 
 /**

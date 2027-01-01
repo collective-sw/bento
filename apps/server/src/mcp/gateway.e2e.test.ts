@@ -585,18 +585,18 @@ test("the bento server lists its four tools and nothing else", async () => {
   const body = (await res.json()) as { result: { tools: { name: string; description: string }[] } };
   assert.deepEqual(
     body.result.tools.map((t) => t.name).sort(),
-    ["add_pull_request_comment", "create_card", "list_child_cards", "set_pull_request"],
+    ["add_pull_request_comment", "create_session", "list_child_sessions", "set_pull_request"],
     "no tool edits or deletes a card, so there is none to be talked into using",
   );
   // The efficiency gate lives in the tool description.
-  const create = body.result.tools.find((t) => t.name === "create_card")!;
+  const create = body.result.tools.find((t) => t.name === "create_session")!;
   assert.match(create.description, /Only do this when both are true/);
 });
 
 test("a card the agent creates is a child of the card its run is working", async () => {
   const token = await bentoGrant();
   const res = await bentoCall(token, "tools/call", {
-    name: "create_card",
+    name: "create_session",
     arguments: { title: "A part of the work", description: "filed by an agent" },
   });
   assert.equal(res.status, 200);
@@ -626,16 +626,16 @@ test("a card the agent creates is a child of the card its run is working", async
 test("the agent can read back what it already created", async () => {
   const token = await bentoGrant();
   await bentoCall(token, "tools/call", {
-    name: "create_card",
+    name: "create_session",
     arguments: { title: "Something to find again" },
   });
-  const res = await bentoCall(token, "tools/call", { name: "list_child_cards" });
+  const res = await bentoCall(token, "tools/call", { name: "list_child_sessions" });
   assert.match(toolText(await res.json()), /Something to find again/);
 });
 
 test("a card with no title is refused rather than filed blank", async () => {
   const token = await bentoGrant();
-  const res = await bentoCall(token, "tools/call", { name: "create_card", arguments: { title: "   " } });
+  const res = await bentoCall(token, "tools/call", { name: "create_session", arguments: { title: "   " } });
   const body = (await res.json()) as { result: { isError?: boolean } };
   assert.equal(body.result.isError, true);
   assert.match(toolText(body), /needs a title/);
@@ -864,7 +864,7 @@ test("the cap on parts holds at the tool, not only at the route", async () => {
     });
   }
   const res = await bentoCall(token, "tools/call", {
-    name: "create_card",
+    name: "create_session",
     arguments: { title: "One too many" },
   });
   const body = (await res.json()) as { result: { isError?: boolean } };

@@ -11,7 +11,7 @@ use crate::state::State;
 use crate::theme::{Tokens, label, mono};
 
 const NO_DEFAULT: &str = "No default project";
-const ALREADY_IN_BENTO: &str = "This issue is already a card in Bento, so it cannot be imported again.";
+const ALREADY_IN_BENTO: &str = "This issue is already a session in Bento, so it cannot be imported again.";
 
 pub fn view(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
     let p = &s.settings.linear;
@@ -66,7 +66,7 @@ fn connect_card(p: &Page, t: &Tokens, k: &Kit) -> El {
     let ready = !p.busy && !p.key.text.trim().is_empty();
     panel("linear", t)
         .child(title_row("Connection", None, t))
-        .child(note("Linear issues become cards, and cards update their Linear issues. Each project picks what syncs in Settings, then Projects.", t))
+        .child(note("Linear issues become sessions, and sessions update their Linear issues. Each project picks what syncs in Settings, then Projects.", t))
         .child(
             row()
                 .w_full()
@@ -136,7 +136,7 @@ fn team_label(name: &str, key: &str) -> String {
 
 fn mappings(s: &State, st: &LinearStatus, projects: &[Project], t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
     let p = &s.settings.linear;
-    let mut c = panel("linear-mappings", t).child(title_row("Team mappings", None, t)).child(note("A project's cards file their Linear issues in its mapped team, and that team's issues labeled \"bento\" land in the project.", t));
+    let mut c = panel("linear-mappings", t).child(title_row("Team mappings", None, t)).child(note("A project's sessions file their Linear issues in its mapped team, and that team's issues labeled \"bento\" land in the project.", t));
     if st.mappings.is_empty() {
         c = c.child(note("No teams mapped yet.", t).key("linear-no-mappings"));
     }
@@ -229,7 +229,7 @@ fn import_card(s: &State, projects: &[Project], t: &Tokens, k: &Kit, layer: &mut
     let ready = !i.busy && count > 0 && project_at.is_some();
     let mut c = panel("linear-import", t)
         .child(title_row("Import issues", None, t))
-        .child(note("Imported issues become backlog cards and stay linked to Linear.", t))
+        .child(note("Imported issues become backlog sessions and stay linked to Linear.", t))
         .child(
             row()
                 .w_full()
@@ -290,7 +290,7 @@ fn disconnect_dialog(p: &Page, k: &Kit, layer: &mut Vec<El>) {
         .child(Button::new("Cancel").variant(ButtonVariant::Ghost).disabled(busy).on_press(|s: &mut State| page(s).disconnecting = false).build(k).key("linear-disconnect-cancel"))
         .child(Button::new("Disconnect").variant(ButtonVariant::Danger).disabled(busy).on_press(disconnect).build(k).key("linear-disconnect-ok"));
     Dialog::new("linear-disconnect-dialog", "Disconnect Linear?")
-        .description("Team mappings and issue links are removed. Imported cards stay on the board, but they stop following their Linear issues and Linear stops hearing about their progress.")
+        .description("Team mappings and issue links are removed. Imported sessions stay on the board, but they stop following their Linear issues and Linear stops hearing about their progress.")
         .width(crate::theme::dialog::CONFIRM)
         .fit()
         .open(true)

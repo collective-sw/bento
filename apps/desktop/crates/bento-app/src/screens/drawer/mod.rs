@@ -325,7 +325,7 @@ fn settle_jump(s: &mut State, tx: &mut Tx) {
 pub fn tabs(s: &State, card: &str, t: &Tokens) -> El {
     let running = s.card(card).and_then(|c| c.run_status).is_some_and(bento_client::RunStatus::is_active);
     let current = s.review.of(card).map_or(Tab::Conversation, |r| r.tab);
-    let mut bar = row().key("drawer-tabs").w_full().gap(16.0).border_sides([0.0, 0.0, 1.0, 0.0], t.line).role("tablist").label("Card details");
+    let mut bar = row().key("drawer-tabs").w_full().gap(16.0).border_sides([0.0, 0.0, 1.0, 0.0], t.line).role("tablist").label("Session details");
     for (tab, name) in TABS {
         let on = tab == current;
         let mut word = row().gap(5.0).center_y().child(label(name, 12.5, if on { 600.0 } else { 450.0 }, if on { t.text } else { t.dim }));

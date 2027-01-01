@@ -178,7 +178,7 @@ fn retry(s: &mut State) {
 }
 
 fn sync(s: &mut State) {
-    act(s, |c| c.sync_linear().map(|()| Some("Sync queued. New cards land on the board shortly.")).map_err(data::err));
+    act(s, |c| c.sync_linear().map(|()| Some("Sync queued. New sessions land on the board shortly.")).map_err(data::err));
 }
 
 fn disconnect(s: &mut State) {

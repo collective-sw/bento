@@ -928,7 +928,7 @@ mod tests {
     fn a_choice_the_server_refused_can_be_pressed_again() {
         use crate::view::{Home, answer};
         let mut s = State::new();
-        s.conn.client = Some(Client::new(&server(409, r#"{"error":"This card is archived."}"#)).unwrap());
+        s.conn.client = Some(Client::new(&server(409, r#"{"error":"This session is archived."}"#)).unwrap());
         asked(&mut s, "Which one?");
         answer(&mut s, Home::Card, "Make it a setting".into());
         let m = sent(&mut s);

@@ -423,7 +423,7 @@ pub(crate) fn session_with(s: &State, o: &Open, agent_picker: Option<El>, title:
             col()
                 .gap(6.0)
                 .items_center()
-                .child(label(if chat { "This workstream was deleted." } else { "This card was deleted." }, 14.0, 600.0, t.text)),
+                .child(label(if chat { "This workstream was deleted." } else { "This session was deleted." }, 14.0, 600.0, t.text)),
         )
     } else if let (Some(e), None) = (&o.error, &o.detail) {
         let feature = o.feature.clone();
@@ -436,7 +436,7 @@ pub(crate) fn session_with(s: &State, o: &Open, agent_picker: Option<El>, title:
             col()
                 .gap(8.0)
                 .items_center()
-                .child(label("Could not load this card.", 14.0, 600.0, t.text))
+                .child(label("Could not load this session.", 14.0, 600.0, t.text))
                 .child(label(e.clone(), 12.5, 400.0, t.dim).wrap().selectable(true).max_w(480.0))
                 .child(again.build(k).key("session-retry")),
         )
@@ -716,7 +716,7 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, _layer: &m
     let tokens = o.tokens + o.live_tokens;
     let tokens = if tokens == 0 { "Not reported".to_owned() } else { token_count(tokens) };
     let id = f.id.clone();
-    let open_card = Button::new("Open card")
+    let open_card = Button::new("Open session")
         .variant(ButtonVariant::Neutral)
         .on_press(move |s: &mut State| {
             pages::show(s, Screen::Board);

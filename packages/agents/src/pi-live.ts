@@ -115,7 +115,7 @@ function readQuestions(placeholder: unknown): AskQuestion[] {
  * No imports: the name of pi's bundled schema library changed between
  * versions, and plain JSON Schema works on all.
  */
-export const PI_ASK_USER_EXTENSION = `// Written by Bento. Lets the agent ask the person watching the card.
+export const PI_ASK_USER_EXTENSION = `// Written by Bento. Lets the agent ask the person watching the session.
 const TITLE = ${JSON.stringify(PI_ASK_USER_TITLE)};
 
 export default function (pi) {

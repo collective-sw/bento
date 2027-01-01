@@ -104,8 +104,7 @@ import {
 import { reportSandboxReady, runOwnerProperties, type SandboxOrigin, type SandboxReadyPhases } from "./sandbox-metrics.js";
 export { sandboxProvisionConflict } from "./sandbox-provision.js";
 import { allCandidates, driversForRun, driverForSandbox, SandboxDriverUnavailable, type ProvisionDrivers } from "./sandbox-driver.js";
-import { buildResolverPrompt, buildSessionPrompt, buildStagePrompt, PUBLISHING_BY_COMMAND_REMINDER, PUBLISHING_REMINDER, repositoryInstructions } from "./prompt.js";
-import { isSessionCard } from "./session-card.js";
+import { buildResolverPrompt, buildSessionPrompt, PUBLISHING_BY_COMMAND_REMINDER, PUBLISHING_REMINDER, repositoryInstructions } from "./prompt.js";
 import { COORDINATOR_CARRY_CHARS, COORDINATOR_SUMMARY_AT, DEFAULT_MAX_THREADS, coordinatorFollowUp, coordinatorOf, coordinatorSessionFill, sessionOf, coordinatorSessionStarted, summaryOwed, threadProfileId, isCoordinatorCard, listThreads, tellAllCoordinators, tellCoordinator, threadChanged } from "./project-chat.js";
 import { finishMergedSessions } from "./project-pulls.js";
 import { RUN_INPUTS_NOT_PLACED, placeRunInputs, withAttachedFiles, type RunInputFile } from "../message-attachments.js";
@@ -575,7 +574,7 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
   // a run with no proxied key and no MCP server would otherwise never mint.
   const coordinatorRun = subject.kind === "pipeline" && isCoordinatorCard(subject.feature);
   // A session opens and updates its own pull request with the same grant.
-  const threadRun = subject.kind === "pipeline" && !coordinatorRun && run.role === "stage" && isSessionCard(subject.feature);
+  const threadRun = subject.kind === "pipeline" && !coordinatorRun && run.role === "stage";
   const browserWanted = subject.kind === "pipeline" && run.role === "stage" ? subject.feature.browser : null;
   let toolsBase = coordinatorRun || threadRun || browserWanted === "bento" ? resolveGatewayBase(ctx, driver) : null;
   // A local server binds loopback, which not every Docker forwards to. The
@@ -1628,8 +1627,6 @@ async function liveConversationFor(
       featureId: subject.feature.id,
       runId: subject.run.id,
       role: subject.run.role,
-      gateType: subject.stage.gateType,
-      session: isSessionCard(subject.feature),
       idleSec: liveIdleSeconds({ configured: ctx.env.BENTO_LIVE_IDLE_SEC, provider: driver.provider }),
       placeInputs: (files) => placeRunInputs(ctx, driver, handle, files),
     }));
@@ -1700,11 +1697,9 @@ function artifactCapture(
     ...(subject.kind === "pipeline"
       ? {
           owner: { featureId: subject.feature.id },
-          // A session's files belong to the session, not the stage its runs
-          // name.
-          ...(isSessionCard(subject.feature)
-            ? { stageSlug: "session", stageName: "Session" }
-            : { stageSlug: subject.stage.slug, stageName: subject.stage.name }),
+          // Its files belong to the session, not the lane its runs name.
+          stageSlug: "session",
+          stageName: "Session",
         }
       : {
           owner: { swarmId: subject.swarm.id, swarmTaskId: subject.task?.id ?? null },
@@ -1751,7 +1746,7 @@ async function settleFollowUpBranch(
     }
   } catch (err) {
     // The branch still waits, so the next turn or run asks again.
-    console.warn(`could not move card ${subject.feature.id} onto its follow-up branch:`, err);
+    console.warn(`could not move session ${subject.feature.id} onto its follow-up branch:`, err);
     ctx.analytics?.captureException(err, null, null, { run_id: run.runId, source: "follow_up_branch" });
   }
 }
@@ -1841,7 +1836,7 @@ async function buildRunCommand(
   // A conversation a person reads in the app, when this run's prompt will carry the paragraph:
   // not a reattach, a resumed session, a judge or a rebase, and not a swarm's agent.
   const teachesViews = subject.kind === "pipeline" && run.role === "stage" && input.sendInitialPrompt && !resume && viewsEnabled(ctx.env);
-  const holdsCommands = coordinator ? projectTools : input.projectTools === true && subject.kind === "pipeline" && isSessionCard(subject.feature);
+  const holdsCommands = coordinator ? projectTools : input.projectTools === true && subject.kind === "pipeline";
   const views = teachesViews ? await viewsForRun(driver, handle, holdsCommands ? checkViewCommand : null) : null;
   const rolePrompt = coordinator
     ? await coordinatorPrompt(ctx, subject, mounted, projectTools, Boolean(run.prompt) && !run.cliSessionId, views)
@@ -1883,7 +1878,7 @@ async function buildRunCommand(
       : "";
   const workstreamThread = subject.kind === "pipeline" && Boolean(subject.feature.projectSessionId);
   const sessionTools =
-    !coordinator && input.projectTools === true && subject.kind === "pipeline" && isSessionCard(subject.feature)
+    !coordinator && input.projectTools === true && subject.kind === "pipeline"
       ? threadTools(workspacePullRequestFile(handle.workdir), workstreamThread)
       : null;
   const toolsVersion = sessionTools ? THREAD_TOOLS_VERSION : 0;
@@ -2151,7 +2146,7 @@ async function buildSubjectPrompt(
     subject.kind === "pipeline"
       ? { template: await pullRequestTemplateFor(ctx), file: workspacePullRequestFile(handle.workdir) }
       : undefined;
-  if (subject.kind === "pipeline" && pullRequest && isSessionCard(subject.feature)) {
+  if (subject.kind === "pipeline" && pullRequest) {
     return buildSessionPrompt(
       mounted,
       { name: subject.profile.name, skill: subject.profile.skill },
@@ -2162,24 +2157,7 @@ async function buildSubjectPrompt(
       views,
     );
   }
-  if (subject.kind === "pipeline") {
-    const allStages = await ctx.db
-      .select()
-      .from(stages)
-      .where(eq(stages.pipelineId, subject.feature.pipelineId))
-      .orderBy(asc(stages.position));
-    return buildStagePrompt(
-      subject.feature,
-      subject.stage,
-      allStages,
-      mounted,
-      { name: subject.profile.name, skill: subject.profile.skill },
-      `${handle.workdir}/${WORKSPACE_ARTIFACT_DIR}`,
-      cardTools,
-      pullRequest,
-      views,
-    );
-  }
+  if (subject.kind === "pipeline") throw new Error("a session has its own prompt");
   const agent = { name: subject.profile.name, skill: subject.profile.skill };
   /**
    * Each swarm role gets its own prompt. A worker given the planner's
@@ -2506,11 +2484,11 @@ async function cardRestoreBundles(
     await say(
       repoRows.length > 1
         ? `Everything on ${branch} in ${repo.name} is already in ${base}, so ${repo.name} continues from ${base} as it is now.`
-        : `Everything on ${branch} is already in ${base}, so this card continues from ${base} as it is now.`,
+        : `Everything on ${branch} is already in ${base}, so this session continues from ${base} as it is now.`,
     );
   }
   if (bundles.size === 0) return {};
-  await say(`This card's sandbox was released, so a new one is starting from ${branch} as it was saved to GitHub.`);
+  await say(`This session's sandbox was released, so a new one is starting from ${branch} as it was saved to GitHub.`);
   return { startFromBundles: bundles };
 }
 
@@ -3921,7 +3899,7 @@ export async function registerJobs(ctx: AppContext): Promise<void> {
     })
     .then(() => reapIdleCardSandboxes(ctx))
     .catch((err: unknown) => {
-      console.warn("the idle card sandbox sweep did not finish:", err);
+      console.warn("the idle session sandbox sweep did not finish:", err);
       ctx.analytics?.captureException(err, null, null, { queue: "sandbox.sweep", source: "card_idle_reap" });
     });
 

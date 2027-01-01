@@ -14,7 +14,6 @@ export interface UsageSummary {
   sessions: number;
   threads: number;
   workstreams: number;
-  cards: number;
   swarms: number;
   runs: UsageRuns[];
 }
@@ -32,12 +31,12 @@ export interface UsageRuns {
 
 /** A conversation a workstream started. */
 export const IS_THREAD = or(isNotNull(features.coordinatorId), isNotNull(features.projectSessionId))!;
-/** A conversation a person started on its own, not a card and not a thread. */
+/** A conversation a person started on its own, not a thread. One no agent has worked, such as an imported Linear issue, was not started. */
 export const IS_SESSION = and(
-  eq(features.standalone, true),
   ne(features.kind, "coordinator"),
   isNull(features.coordinatorId),
   isNull(features.projectSessionId),
+  sql`exists (select 1 from agent_runs r where r.feature_id = ${features.id})`,
 )!;
 
 /** The longest window one request may count, so a stale client cannot ask for everything at once. */
@@ -66,7 +65,6 @@ export async function usageSummary(db: Db, visible: SQL | undefined, from: Date,
     sessions: 0,
     threads: 0,
     workstreams: 0,
-    cards: 0,
     swarms: 0,
     runs: [],
   };
@@ -77,10 +75,9 @@ export async function usageSummary(db: Db, visible: SQL | undefined, from: Date,
   const countWhere = async (where: SQL | undefined) =>
     Number((await db.select({ n: count() }).from(features).where(and(ofCards, where)))[0]?.n ?? 0);
 
-  const [sessions, threads, cards, workstreams, swarmCount, runRows] = await Promise.all([
+  const [sessions, threads, workstreams, swarmCount, runRows] = await Promise.all([
     countWhere(IS_SESSION),
     countWhere(IS_THREAD),
-    countWhere(and(eq(features.standalone, false), isNull(features.coordinatorId), isNull(features.projectSessionId))),
     db
       .select({ n: count() })
       .from(projectSessions)
@@ -119,7 +116,6 @@ export async function usageSummary(db: Db, visible: SQL | undefined, from: Date,
     ...empty,
     sessions,
     threads,
-    cards,
     workstreams,
     swarms: swarmCount,
     runs: runRows

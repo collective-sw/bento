@@ -52,7 +52,7 @@ fn bind(keys: &[&str], action: &str) -> Binding {
 
 pub fn groups() -> Vec<Group> {
     let mut general = vec![
-        bind(&[NEW_CARD], "New card"),
+        bind(&[NEW_CARD], "New session"),
         bind(&[NEW_WINDOW], "New window"),
         bind(&[NEW_SESSION], "New session"),
         bind(&[NEW_WORKSTREAM], "New workstream"),
@@ -76,14 +76,14 @@ pub fn groups() -> Vec<Group> {
         Group {
             title: "Board",
             bindings: vec![
-                bind(&[NEW_CARD_ON_BOARD], "New card"),
-                bind(&["escape"], "Close the new card, or the open card"),
+                bind(&[NEW_CARD_ON_BOARD], "New session"),
+                bind(&["escape"], "Close the new session, or the open session"),
             ],
         },
         Group {
             title: "Writing",
             bindings: vec![
-                bind(&["mod+enter"], "Add the new card, or start a session"),
+                bind(&["mod+enter"], "Add the new session, or start a session"),
                 bind(&["enter"], "Send a message to an open session"),
                 bind(&["shift+enter"], "New line in a session message"),
                 bind(&["escape"], "Close an empty new session"),

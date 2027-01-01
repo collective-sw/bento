@@ -131,11 +131,6 @@ export interface Feature {
   prUrl?: string | null;
   /** The card this one was split out of, or null. */
   parentId?: string | null;
-  /**
-   * Started from the Sessions tab: no stage, no stage goal, and nothing
-   * publishes on its own.
-   */
-  standalone?: boolean;
   archivedAt?: string | null;
 }
 

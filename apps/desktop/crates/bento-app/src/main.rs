@@ -516,7 +516,7 @@ fn menus(update: (&'static str, bool)) -> Vec<MenuItem<State>> {
         MenuItem::with_action("Settings…", go(Screen::Settings)).id("app-settings").key_equivalent(chord(shortcuts::SETTINGS)),
         MenuItem::new("New Window", new_window).menu("File").key_equivalent(chord(shortcuts::NEW_WINDOW)),
         MenuItem::new("New Window", new_window).id("dock-new-window").dock(),
-        MenuItem::new("New Card", new_card).menu("File").key_equivalent(chord(shortcuts::NEW_CARD)),
+        MenuItem::new("New Session", new_card).menu("File").key_equivalent(chord(shortcuts::NEW_CARD)),
     ];
     for &(title, keys, action) in CREATE_ACTIONS {
         items.push(MenuItem::new(title, action).menu("File").key_equivalent(chord(keys)));

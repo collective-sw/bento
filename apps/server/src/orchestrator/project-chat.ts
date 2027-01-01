@@ -187,7 +187,7 @@ export async function listThreads(db: Db, projectId: string): Promise<ThreadSumm
         order by a.queued_at desc limit 1
       ) r on true
       left join agent_profiles p on p.id = r.agent_profile_id
-     where f.project_id = ${projectId} and f.kind = 'card' and f.standalone and f.current_stage_id is null
+     where f.project_id = ${projectId} and f.kind = 'card' and r.id is not null
      order by coalesce(r.ended_at, r.started_at, r.queued_at, f.updated_at) desc
   `);
   const rows = (result as unknown as { rows: Record<string, unknown>[] }).rows ?? [];
@@ -244,7 +244,7 @@ export async function projectUsage(db: Db, projectId: string): Promise<ProjectUs
            count(*)::int as runs,
            (count(*) filter (where r.cost_usd is null and r.ended_at is not null))::int as runs_without_cost
       from agent_runs r join features f on f.id = r.feature_id
-     where f.project_id = ${projectId} and (f.kind = 'coordinator' or (f.standalone and f.current_stage_id is null))
+     where f.project_id = ${projectId}
   `);
   const row = ((result as unknown as { rows: Record<string, unknown>[] }).rows ?? [])[0] ?? {};
   return {
@@ -275,7 +275,7 @@ export type StartThreadResult =
 export type ThreadAsker = { callerRun: Run } | { person: string; profileId: string; attachments?: MessageAttachment[] | undefined };
 
 /**
- * Starts a thread: a session card with the coordinator's id, on the project's
+ * Starts a thread: a session with the coordinator's id, on the project's
  * thread agent unless a person named one. Runs outside a request, so the
  * caller's run, or the person, is its authority.
  */
@@ -340,7 +340,6 @@ export async function startThread(
           pipelineId: pipeline.id,
           title: input.title,
           description: input.brief,
-          standalone: true,
           coordinatorId: coordinator.id,
           projectSessionId: session.id,
           browser: chat?.browser ?? null,
