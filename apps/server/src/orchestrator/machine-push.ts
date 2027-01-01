@@ -51,7 +51,7 @@ export async function pendingPullRequestText(db: Db, featureId: string, branch: 
 
 const REFUSED =
   /Permission denied|Permission to .+ denied|marked as read only|repository not found|repository '.+' not found|repository was not found|Authentication failed|could not read Username|terminal prompts disabled|rejected the credentials|write access to repository not granted|returned error: 40[134]/i;
-const UNREACHABLE = /Host key verification failed|connect to host|Could not resolve host|Connection (?:timed out|refused|reset)/i;
+const UNREACHABLE = /Host key verification failed|connect to host|Failed to connect to|Could not connect to server|Could not resolve host|Connection (?:timed out|refused|reset)/i;
 
 /** Why this machine's git was kept out, so another address may still let it in. Null for any other failure. */
 export function keptOut(err: unknown): "refused" | "unreachable" | null {
