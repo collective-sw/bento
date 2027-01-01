@@ -70,6 +70,12 @@ pub struct AnalyticsWindow {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalyticsTotals {
+    #[serde(default)]
+    pub sessions: u64,
+    #[serde(default)]
+    pub workstreams: u64,
+    #[serde(default)]
+    pub threads: u64,
     pub cards_created: u64,
     pub cards_completed: u64,
     pub stage_moves: u64,
@@ -88,6 +94,12 @@ pub struct AnalyticsTotals {
 #[serde(rename_all = "camelCase")]
 pub struct AnalyticsBucket {
     pub start: String,
+    #[serde(default)]
+    pub sessions: u64,
+    #[serde(default)]
+    pub workstreams: u64,
+    #[serde(default)]
+    pub threads: u64,
     pub completed: u64,
     pub created: u64,
     pub stage_moves: u64,

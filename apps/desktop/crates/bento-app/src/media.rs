@@ -662,7 +662,7 @@ pub mod scenes {
             tool("Edit"),
             tool("Bash"),
             AgentEvent::Message { role: MessageRole::Assistant, text: "The header now uses the mockup's spacing and the lane accents. Here is a screenshot of the board, and the notes for review.".into() },
-            AgentEvent::Media { text: "Kept 2 artifacts from this run.".into(), files: vec![shot, pdf("notes", "review-notes.pdf")] },
+            AgentEvent::Media { text: "Kept 2 artifacts.".into(), files: vec![shot, pdf("notes", "review-notes.pdf")] },
         ]
     }
 }

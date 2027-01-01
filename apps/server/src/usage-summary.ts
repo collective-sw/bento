@@ -30,6 +30,16 @@ export interface UsageRuns {
   cancelled: number;
 }
 
+/** A conversation a workstream started. */
+export const IS_THREAD = or(isNotNull(features.coordinatorId), isNotNull(features.projectSessionId))!;
+/** A conversation a person started on its own, not a card and not a thread. */
+export const IS_SESSION = and(
+  eq(features.standalone, true),
+  ne(features.kind, "coordinator"),
+  isNull(features.coordinatorId),
+  isNull(features.projectSessionId),
+)!;
+
 /** The longest window one request may count, so a stale client cannot ask for everything at once. */
 export const MAX_USAGE_DAYS = 31;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -68,8 +78,8 @@ export async function usageSummary(db: Db, visible: SQL | undefined, from: Date,
     Number((await db.select({ n: count() }).from(features).where(and(ofCards, where)))[0]?.n ?? 0);
 
   const [sessions, threads, cards, workstreams, swarmCount, runRows] = await Promise.all([
-    countWhere(and(eq(features.standalone, true), isNull(features.coordinatorId), isNull(features.projectSessionId))),
-    countWhere(or(isNotNull(features.coordinatorId), isNotNull(features.projectSessionId))),
+    countWhere(IS_SESSION),
+    countWhere(IS_THREAD),
     countWhere(and(eq(features.standalone, false), isNull(features.coordinatorId), isNull(features.projectSessionId))),
     db
       .select({ n: count() })

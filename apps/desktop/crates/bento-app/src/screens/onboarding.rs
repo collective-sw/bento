@@ -459,7 +459,7 @@ fn entries(s: &State) -> [Entry; 5] {
                 "Agents run on a model provider. Connect a subscription you already pay for (Claude, ChatGPT, or OpenCode Go), or save an API key for at least one provider: Anthropic for Claude Code, OpenAI for Codex, or any other provider your agents' models run on."
             },
             action: None,
-            hint: Some("Keys are stored encrypted and never shown again. A subscription is yours alone: only runs you start use it. You can change both later under Agents."),
+            hint: Some("Keys are stored encrypted and never shown again. A subscription is yours alone: only agents you start use it. You can change both later under Agents."),
         },
         Entry {
             step: Step::Agents,
@@ -632,7 +632,7 @@ pub fn warning(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) {
         [first, rest @ ..] => format!("{first} and {}", rest.join(" and ")),
     };
     let description = format!(
-        "Agents need {needs}. Until then every card's run fails. You can set them up later: projects from the board, and keys or subscriptions in Settings, Agents."
+        "Agents need {needs}. Until then every card's agent fails. You can set them up later: projects from the board, and keys or subscriptions in Settings, Agents."
     );
     let busy = o.busy;
     let buttons = row()

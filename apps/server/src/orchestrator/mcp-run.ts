@@ -63,7 +63,7 @@ export async function prepareRunMcp(
     // A note only when there are servers this tool will lack.
     if (await hasServers()) {
       await input.say(
-        `${input.adapter.cli} does not support remote MCP servers yet, so this organization's MCP servers are not attached to this run.`,
+        `${input.adapter.cli} does not support remote MCP servers yet, so this organization's MCP servers are not attached to this agent.`,
       );
     }
     return none;
@@ -90,7 +90,7 @@ export async function prepareRunMcp(
   if (collision) {
     if (await hasServers()) {
       await input.say(
-        `MCP servers are not attached: ${input.adapter.cli}'s config path is mounted read-only from your machine on this run.`,
+        `MCP servers are not attached: ${input.adapter.cli}'s config path is mounted read-only from your machine.`,
       );
     }
     return none;
@@ -160,7 +160,7 @@ export async function prepareRunMcp(
       attached.splice(clash, 1);
       attachedIds.splice(clash, 1);
       await input.say(
-        `One of this organization's MCP servers uses the tool name ${server.slug}, which is Bento's own. Bento's is attached to this run and yours is not.`,
+        `One of this organization's MCP servers uses the tool name ${server.slug}, which is Bento's own. Bento's is attached to this agent and yours is not.`,
       );
     }
     attached.push({
@@ -206,7 +206,7 @@ export async function prepareRunMcp(
     if (input.grantToken) await setRunGrantServers(ctx, input.runId, []);
     else await revokeRunGrant(ctx, input.runId);
     await input.say(
-      `Could not write the MCP configuration into the sandbox, so ${input.adapter.cli}'s MCP servers are not attached to this run.`,
+      `Could not write the MCP configuration into the sandbox, so ${input.adapter.cli}'s MCP servers are not attached to this agent.`,
     );
     return none;
   }
@@ -265,7 +265,7 @@ async function credentialUsable(
     if (!row) {
       return {
         ok: false,
-        note: `You have not connected ${server.name}, so it is not available to this run. Connect it under Settings, MCP.`,
+        note: `You have not connected ${server.name}, so it is not available to this agent. Connect it under Settings, MCP.`,
       };
     }
     return { ok: true };
@@ -277,7 +277,7 @@ async function credentialUsable(
     .where(and(eq(mcpCredentials.serverId, server.id), isNull(mcpCredentials.userId)))
     .limit(1);
   if (!row) {
-    return { ok: false, note: `${server.name} has no credential stored, so it is not attached to this run.` };
+    return { ok: false, note: `${server.name} has no credential stored, so it is not attached to this agent.` };
   }
   return { ok: true };
 }

@@ -237,7 +237,7 @@ export function customProviderRunError(
   state: { disabled?: boolean; missingKey?: boolean; missingModel?: boolean; unsupported?: boolean },
   cli: string,
 ): string | null {
-  if (state.disabled) return "This custom provider is not available for this run.";
+  if (state.disabled) return "This custom provider is not available for this agent.";
   if (state.missingKey) return "This custom provider has no API key. Add one under Agents or Settings, Providers.";
   if (state.missingModel) return "This model is no longer listed for its custom provider. Update the agent or the provider under Settings, Providers.";
   if (state.unsupported) return `${cli} cannot use this custom provider's protocol. Choose a supported agent tool.`;

@@ -135,9 +135,9 @@ fn remove(s: &mut State) {
 pub fn what_goes_with_it(cards: Option<usize>) -> String {
     let undone = "This cannot be undone.";
     match cards {
-        None => format!("Its cards, their runs and transcripts, its repositories, and its pipeline all go with it. {undone}"),
+        None => format!("Its cards, their transcripts, its repositories, and its pipeline all go with it. {undone}"),
         Some(0) => format!("It has no cards. Its repositories and its pipeline go with it. {undone}"),
-        Some(n) => format!("Its {n} card{}, their runs and transcripts, its repositories, and its pipeline all go with it. {undone}", if n == 1 { "" } else { "s" }),
+        Some(n) => format!("Its {n} card{}, their transcripts, its repositories, and its pipeline all go with it. {undone}", if n == 1 { "" } else { "s" }),
     }
 }
 
@@ -485,7 +485,7 @@ mod tests {
     #[test]
     fn removal_says_what_goes() {
         assert!(what_goes_with_it(Some(0)).starts_with("It has no cards."));
-        assert!(what_goes_with_it(Some(1)).starts_with("Its 1 card, their runs"));
+        assert!(what_goes_with_it(Some(1)).starts_with("Its 1 card, their transcripts"));
         assert!(what_goes_with_it(Some(3)).starts_with("Its 3 cards,"));
         assert!(what_goes_with_it(None).starts_with("Its cards,"));
     }

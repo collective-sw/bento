@@ -37,7 +37,7 @@ export async function customProviderRunEnv(
   let apiKey: string | null = null;
   const personalName = customKeyName(row.id);
   if (Object.hasOwn(personalCredentialIds, personalName)) {
-    if (personalCredentialIds[`custom-endpoint:${row.id}`] !== row.baseUrl) throw new Error("The custom provider endpoint changed. Start a new run after checking Providers.");
+    if (personalCredentialIds[`custom-endpoint:${row.id}`] !== row.baseUrl) throw new Error("The custom provider endpoint changed. Check Providers, then try again.");
     const [own] = await credentialRows(ctx, organizationId, [personalName], actingUserId, personalCredentialIds);
     if (own) apiKey = ctx.secretBox.decrypt(own.ciphertext);
   } else if (row.encryptedApiKey) {

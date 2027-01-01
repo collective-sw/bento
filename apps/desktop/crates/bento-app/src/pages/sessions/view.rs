@@ -242,17 +242,10 @@ fn list_row(r: &ProjectSession, held: bool, open: Option<&str>, archived: bool, 
     let who = cli.map_or(agent.clone(), |c| harness_name(c).to_owned());
     let selected = open == Some(r.feature_id.as_str());
     let id = r.feature_id.clone();
-    let runs = if r.run_count == 1 { "1 run".to_owned() } else { format!("{} runs", r.run_count) };
-    let mut tail = row().gap(4.0).center_y().child(label(runs, 11.5, 400.0, t.faint));
-    if let Some(cost) = r.total_cost_usd {
-        tail = tail.child(label("·", 11.5, 400.0, t.faint)).child(crate::screens::parts::rolling(
-            format!("session-cost-{}", r.feature_id),
-            format!("${cost:.2}"),
-            rune::TextStyle::new(11.5, 400.0),
-            t.faint,
-            t,
-        ));
-    }
+    let cost = r.total_cost_usd.map(|cost| {
+        crate::screens::parts::rolling(format!("session-cost-{}", r.feature_id), format!("${cost:.2}"), rune::TextStyle::new(11.5, 400.0), t.faint, t)
+            .help("What this conversation's agents reported spending. Some agents report no cost, so it may be more.")
+    });
     let time = run.queued_at.as_deref().map(|q| ago(q, now)).unwrap_or_default();
     let top = row()
         .w_full()
@@ -274,7 +267,7 @@ fn list_row(r: &ProjectSession, held: bool, open: Option<&str>, archived: bool, 
         })
         .child(state)
         .child(spacer())
-        .child(tail.help("This conversation's agent runs. Judge runs are not counted, and runs that report no cost are missing from the total, so it is a floor, not a total."));
+        .children(cost);
     let mut item = row()
         .key(format!("session-{}", r.feature_id))
         .w_full()
@@ -717,9 +710,8 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, _layer: &m
         (_, Some(id)) => s.lanes.iter().find(|l| l.kind == LaneKind::Stage(id.to_owned())).map_or_else(String::new, |l| l.name.clone()),
     };
     let agent = o.latest_agent().map(|a| (a.name.clone(), a.model.clone()));
-    // Judge runs are left out, as the session list counts them.
-    let runs: Vec<_> = d.runs.iter().filter(|r| r.role.as_deref() != Some("judge")).collect();
-    let costs: Vec<f64> = runs.iter().filter_map(|r| r.cost_usd).collect();
+    // Judge runs are left out, as the session list's total leaves them out.
+    let costs: Vec<f64> = d.runs.iter().filter(|r| r.role.as_deref() != Some("judge")).filter_map(|r| r.cost_usd).collect();
     let cost = if costs.is_empty() { "Not reported".to_owned() } else { format!("${:.2}", costs.iter().sum::<f64>()) };
     let tokens = o.tokens + o.live_tokens;
     let tokens = if tokens == 0 { "Not reported".to_owned() } else { token_count(tokens) };
@@ -745,7 +737,6 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, _layer: &m
         facts = facts.child(field("Branch", mono(branch.clone(), 11.5, t.dim).wrap().selectable(true)));
     }
     facts = facts
-        .child(field("Runs", figure("session-runs", runs.len().to_string())))
         .child(field("Cost", figure("session-cost", cost)))
         .child(field("Tokens", figure("session-tokens", tokens)));
     let mut files = col().key("session-files").w_full().gap(2.0).child(label("Files changed", 11.0, 500.0, t.faint).pb(4.0));

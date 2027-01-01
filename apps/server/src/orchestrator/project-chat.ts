@@ -200,7 +200,7 @@ export async function listThreads(db: Db, projectId: string): Promise<ThreadSumm
       turnEnded: row.last_event === "result",
       question: row.question !== null && row.question !== undefined,
     });
-    const failure = row.run_status === "failed" ? firstLine(String(row.run_error ?? "The run failed.")) : null;
+    const failure = row.run_status === "failed" ? firstLine(String(row.run_error ?? "The agent failed.")) : null;
     return {
       id: String(row.id),
       title: String(row.title),
@@ -532,7 +532,7 @@ async function untoldReport(db: Db, feature: Feature): Promise<Untold | null> {
   }
   if (run.status === "failed" && told.runId !== run.id) {
     next.runId = run.id;
-    lines.push(`${name} failed: ${firstLine(run.error ?? "the run failed with no message")}`);
+    lines.push(`${name} failed: ${firstLine(run.error ?? "the agent failed with no message")}`);
     wakes = true;
   }
   if (question && told.questionId !== question.id) {

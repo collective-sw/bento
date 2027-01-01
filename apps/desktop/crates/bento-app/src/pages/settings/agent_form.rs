@@ -431,7 +431,7 @@ pub fn dialog(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) {
         runtime = runtime.child(note("fx custom connections require a preview build of fx.", t));
     }
     if f.cli == "claude-code" && f.model.text.trim().starts_with("ollama/") {
-        runtime = runtime.child(note("Cost is not recorded for runs on Ollama. Claude Code would price the model as a Claude model, so the figure would be wrong.", t));
+        runtime = runtime.child(note("Cost is not recorded for agents on Ollama. Claude Code would price the model as a Claude model, so the figure would be wrong.", t));
     }
 
     let skill = Field::new()

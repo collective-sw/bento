@@ -93,7 +93,7 @@ test("pool and dsh follow-ups stay cold even when a session id exists", () => {
   assert.equal(hasNoLiveTranscript("fx"), true);
   assert.equal(
     quietRunMessage("fx"),
-    "fx does not output messages while it is processing the prompt. fx prints one final message when the run ends.",
+    "fx does not output messages while it is processing the prompt. fx prints one final message when it finishes.",
   );
   assert.equal(hasNoLiveTranscript("pool"), false);
   assert.equal(hasNoLiveTranscript("codex"), false);

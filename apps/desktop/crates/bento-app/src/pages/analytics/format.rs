@@ -129,50 +129,60 @@ pub fn describe_delta(current: u64, previous: u64) -> Delta {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Series {
     #[default]
+    Sessions,
+    Workstreams,
+    Threads,
     Completed,
     Created,
     StageMoves,
-    Runs,
 }
 
 impl Series {
-    pub const ALL: [Series; 4] = [Series::Completed, Series::Created, Series::StageMoves, Series::Runs];
+    pub const ALL: [Series; 6] = [Series::Sessions, Series::Workstreams, Series::Threads, Series::Completed, Series::Created, Series::StageMoves];
 
     pub fn label(self) -> &'static str {
         match self {
-            Series::Completed => "Completed",
-            Series::Created => "Created",
+            Series::Sessions => "Sessions",
+            Series::Workstreams => "Workstreams",
+            Series::Threads => "Threads",
+            Series::Completed => "Cards completed",
+            Series::Created => "Cards created",
             Series::StageMoves => "Stage moves",
-            Series::Runs => "Runs",
         }
     }
 
     pub fn noun(self, n: u64) -> String {
         let s = if n == 1 { "" } else { "s" };
         match self {
+            Series::Sessions => format!("session{s}"),
+            Series::Workstreams => format!("workstream{s}"),
+            Series::Threads => format!("thread{s}"),
             Series::Completed => format!("card{s} completed"),
             Series::Created => format!("card{s} created"),
             Series::StageMoves => format!("stage move{s}"),
-            Series::Runs => format!("run{s} finished"),
         }
     }
 
     /// The tile a series answers to, so the chart's headline agrees with the tile above it.
     pub fn total(self, t: &AnalyticsTotals) -> u64 {
         match self {
+            Series::Sessions => t.sessions,
+            Series::Workstreams => t.workstreams,
+            Series::Threads => t.threads,
             Series::Completed => t.cards_completed,
             Series::Created => t.cards_created,
             Series::StageMoves => t.stage_moves,
-            Series::Runs => t.runs,
         }
     }
 
     pub fn value(self, b: &AnalyticsBucket) -> u64 {
         match self {
+            Series::Sessions => b.sessions,
+            Series::Workstreams => b.workstreams,
+            Series::Threads => b.threads,
             Series::Completed => b.completed,
             Series::Created => b.created,
             Series::StageMoves => b.stage_moves,
-            Series::Runs => b.runs,
         }
     }
 }
@@ -315,7 +325,7 @@ pub const SILENT_TOOLS: &[&str] = &["Codex CLI", "Cursor CLI", "opencode", "Pool
 
 pub fn spend_help() -> String {
     format!(
-        "Costs are reported by {} and not by {}. Unreported runs do not count toward dollar caps.",
+        "Costs are reported by {} and not by {}. Unreported costs do not count toward dollar caps.",
         REPORTING_TOOLS.join(", "),
         SILENT_TOOLS.join(", ")
     )
@@ -547,9 +557,10 @@ mod tests {
 
     #[test]
     fn only_an_empty_chart_has_a_headline() {
-        let t = AnalyticsTotals { cards_completed: 12, runs: 1, ..Default::default() };
+        let t = AnalyticsTotals { cards_completed: 12, sessions: 1, ..Default::default() };
         assert_eq!(chart_headline(&t, Series::Completed), None);
-        assert_eq!(chart_headline(&t, Series::Runs), None);
+        assert_eq!(chart_headline(&t, Series::Sessions), None);
+        assert_eq!(chart_headline(&t, Series::Threads).as_deref(), Some("No threads in this window."));
         assert_eq!(chart_headline(&t, Series::StageMoves).as_deref(), Some("No stage moves in this window."));
     }
 

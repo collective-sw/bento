@@ -15,6 +15,8 @@ import {
   featureEvents,
   featurePullRequests,
   features,
+  projectCoordinators,
+  projectSessions,
   agentRuns,
   organization,
   pipelines,
@@ -1065,7 +1067,7 @@ test("a system note an earlier run of the card said is not said again", { timeou
         body: JSON.stringify({ featureId, agentProfileId: fake.id, prompt: "hello" }),
       }),
     );
-  const note = "pi does not support remote MCP servers yet, so this organization's MCP servers are not attached to this run.";
+  const note = "pi does not support remote MCP servers yet, so this organization's MCP servers are not attached to this agent.";
   const card = (featureId: string) => ({ featureId, swarmId: null, swarmTaskId: null });
   const first = await start(feature.id);
   assert.equal(await waitForRun(first.id), "succeeded");
@@ -1977,7 +1979,7 @@ test(
       const transcript = await (await app.request(`/api/runs/${orphan.id}/transcript`)).text();
       assert.match(
         transcript,
-        orphan === working ? /restarted while this run was working/ : /restarted before the agent started/,
+        orphan === working ? /restarted while the agent was working/ : /restarted before the agent started/,
         "the transcript says why the run ended",
       );
     }
@@ -2126,7 +2128,7 @@ test("a restart reattaches to a run still working in its sandbox", { timeout: 60
 
     const transcript = await (await app.request(`/api/runs/${running!.id}/transcript`)).text();
     assert.match(transcript, /reattached to the agent still working/, "the transcript says the run was followed");
-    assert.doesNotMatch(transcript, /so the run ended here/, "no interrupted close on a run that survived");
+    assert.doesNotMatch(transcript, /so it stopped here/, "no interrupted close on a run that survived");
     assert.equal(attached.length, 1, "recovery attached exactly once");
     assert.equal(attached[0]?.externalId, `bento-${feature.id}`, "the attach went to the run's own sandbox");
     // The run predates the column, so the reattached machine names the
@@ -2347,7 +2349,7 @@ test("a restart closes runs the sandbox cannot give back", { timeout: 60_000 }, 
       const transcript = await (await app.request(`/api/runs/${run.id}/transcript`)).text();
       assert.match(
         transcript,
-        run === gone ? /restarted while this run was working/ : /restarted before the agent started/,
+        run === gone ? /restarted while the agent was working/ : /restarted before the agent started/,
         "the close still explains itself",
       );
     }
@@ -3423,6 +3425,20 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
   const old = await createFeature(project.id, "done last month");
   await createFeature(project.id, "untouched");
 
+  const [recentRow] = await ctx.db.select().from(features).where(eq(features.id, recent.id));
+  const newCard = (title: string, more: Partial<typeof features.$inferInsert>) => ({ projectId: project.id, pipelineId: recentRow!.pipelineId, title, standalone: true, ...more });
+  const [chat] = await ctx.db.insert(features).values(newCard("chat", { kind: "coordinator" })).returning();
+  const [coordinator] = await ctx.db.insert(projectCoordinators).values({ projectId: project.id }).returning();
+  const [workstream] = await ctx.db.insert(projectSessions).values({ projectId: project.id, featureId: chat!.id }).returning();
+  await ctx.db.insert(features).values([
+    newCard("a session", {}),
+    newCard("another session", {}),
+    newCard("an old session", { createdAt: daysAgo(40) }),
+    newCard("a thread", { coordinatorId: coordinator!.id, projectSessionId: workstream!.id }),
+    newCard("a thread whose workstream was deleted", { coordinatorId: coordinator!.id }),
+    newCard("a thread on the board", { coordinatorId: coordinator!.id, standalone: false }),
+  ]);
+
   const [first, second] = projectStages;
   await ctx.db.insert(featureEvents).values([
     { featureId: recent.id, kind: "stage_moved", toStageId: first!.id, trigger: "manual", at: hoursAgo(2) },
@@ -3454,16 +3470,17 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
     run(old.id, "succeeded", daysAgo(40), "4"),
   ]);
 
+  type Bar = "sessions" | "workstreams" | "threads" | "completed" | "created" | "stageMoves" | "runs";
   type Analytics = {
     window: { range: string; from: string; to: string; bucketUnit: string };
     totals: Record<string, number>;
     previous: Record<string, number>;
-    buckets: { start: string; completed: number; created: number; stageMoves: number; runs: number }[];
+    buckets: ({ start: string } & Record<Bar, number>)[];
     byStage: { stageId: string | null; name: string; movesIn: number; cardsNow: number }[];
     byFeature: { featureId: string; runs: number; costUsd: number | null; runsWithoutCost: number; stageMoves: number }[];
     bySwarm: unknown[];
   };
-  const sumOf = (a: Analytics, key: "completed" | "created" | "stageMoves" | "runs") =>
+  const sumOf = (a: Analytics, key: Bar) =>
     a.buckets.reduce((sum, b) => sum + b[key], 0);
 
   const month = await json<Analytics>(await app.request(`/api/projects/${project.id}/analytics`));
@@ -3472,7 +3489,10 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
   assert.deepEqual(
     month.totals,
     {
-      cardsCreated: 4,
+      sessions: 2,
+      workstreams: 1,
+      threads: 3,
+      cardsCreated: 10,
       cardsCompleted: 1,
       stageMoves: 3,
       stageMovesByHand: 1,
@@ -3489,9 +3509,10 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
   assert.equal(month.previous.cardsCompleted, 1, "the forty day old completion is in the window before");
   assert.equal(month.previous.runs, 1);
   assert.equal(month.previous.spendUsd, 4);
-  assert.equal(month.previous.cardsCreated, 0);
+  assert.equal(month.previous.cardsCreated, 1);
+  assert.equal(month.previous.sessions, 1);
   assert.ok(month.buckets.length === 30 || month.buckets.length === 31, `${month.buckets.length} day buckets, the first and last partial`);
-  for (const key of ["completed", "created", "stageMoves", "runs"] as const) {
+  for (const key of ["sessions", "workstreams", "threads", "completed", "created", "stageMoves", "runs"] as const) {
     const total = key === "completed" ? month.totals.cardsCompleted : key === "created" ? month.totals.cardsCreated : month.totals[key];
     assert.equal(sumOf(month, key), total, `the ${key} bars sum to the tile`);
   }
@@ -3540,7 +3561,8 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
   assert.equal(custom.totals.cardsCompleted, 1);
   assert.equal(custom.totals.runs, 1);
   assert.equal(custom.totals.spendUsd, 4);
-  assert.equal(custom.totals.cardsCreated, 0);
+  assert.equal(custom.totals.cardsCreated, 1);
+  assert.equal(custom.totals.sessions, 1, "the forty day old session");
   assert.equal(custom.totals.stageMoves, 0);
 
   const unknown = await app.request(`/api/projects/${project.id}/analytics?range=1y`);

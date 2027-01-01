@@ -1112,7 +1112,7 @@ export function swarmRoutes(ctx: AppContext) {
         if (latestPlanner?.status === "failed") {
           const error = await plannerFailureText(ctx, c, latestPlanner);
           return c.json({
-            error: `The planner failed before it could make a plan. ${error ?? "Check the planner run for details."} Retry the planner.`,
+            error: `The planner failed before it could make a plan. ${error ?? "Check the planner for details."} Retry the planner.`,
             code: "PLANNER_FAILED",
           }, 409);
         }
