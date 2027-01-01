@@ -10,7 +10,6 @@ use crate::browser_use::Place;
 use crate::icons;
 use crate::data;
 use crate::metal::{self, orb};
-use crate::model::LaneKind;
 use crate::pages;
 use crate::screens::drawer::changes;
 use crate::screens::inspector::{block, user};
@@ -703,12 +702,7 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, _layer: &m
         return Some(col().key("session-inspector").w_full().h_full().center().child(note("Loading the conversation.", t)));
     };
     let f = &d.feature;
-    let stage = match (f.status, f.current_stage_id.as_deref()) {
-        (FeatureStatus::Done, _) => "Completed".to_owned(),
-        (_, None) if f.standalone => "Outside the pipeline".to_owned(),
-        (_, None) => "Backlog".to_owned(),
-        (_, Some(id)) => s.lanes.iter().find(|l| l.kind == LaneKind::Stage(id.to_owned())).map_or_else(String::new, |l| l.name.clone()),
-    };
+    let lane = s.lane_of(&f.id).map(|l| l.name.clone());
     let agent = o.latest_agent().map(|a| (a.name.clone(), a.model.clone()));
     // Judge runs are left out, as the session list's total leaves them out.
     let costs: Vec<f64> = d.runs.iter().filter(|r| r.role.as_deref() != Some("judge")).filter_map(|r| r.cost_usd).collect();
@@ -716,7 +710,7 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, _layer: &m
     let tokens = o.tokens + o.live_tokens;
     let tokens = if tokens == 0 { "Not reported".to_owned() } else { token_count(tokens) };
     let id = f.id.clone();
-    let open_card = Button::new("Open session")
+    let open_card = Button::new("Show on board")
         .variant(ButtonVariant::Neutral)
         .on_press(move |s: &mut State| {
             pages::show(s, Screen::Board);
@@ -729,7 +723,9 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, _layer: &m
     let text = |v: String| label(v, 12.5, 400.0, t.text).wrap();
     let figure = |key: &str, v: String| crate::screens::parts::rolling(key, v, rune::TextStyle::new(12.5, 400.0), t.text, t);
     let mut facts = col().key("session-facts").w_full().gap(10.0);
-    facts = facts.child(field("Stage", text(stage)));
+    if let Some(lane) = lane {
+        facts = facts.child(field("Lane", text(lane)));
+    }
     if let Some((name, model)) = agent {
         facts = facts.child(field("Agent", col().gap(2.0).child(text(name)).child(mono(model, 11.5, t.faint).wrap())));
     }

@@ -1061,7 +1061,7 @@ export function featureRoutes(ctx: AppContext) {
         return c.json({ error: `feature is ${feature.status}; reopen it first` }, 409);
       }
       if (!feature.branchName) {
-        return c.json({ error: "this session has no branch yet; run an agent on it first" }, 409);
+        return c.json({ error: "this session has no branch yet; send it a message to start an agent first" }, 409);
       }
       const rows = await featurePullRequestTargets(db(c, ctx), feature);
       if (rows.length === 0) {
@@ -1116,7 +1116,7 @@ export function featureRoutes(ctx: AppContext) {
         return c.json({ error: `feature is ${feature.status}; reopen it first` }, 409);
       }
       if (!feature.branchName) {
-        return c.json({ error: "this session has no branch yet; run an agent on it first" }, 409);
+        return c.json({ error: "this session has no branch yet; send it a message to start an agent first" }, 409);
       }
       const rows = await featurePullRequestTargets(db(c, ctx), feature);
       if (rows.length === 0) {

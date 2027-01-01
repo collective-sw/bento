@@ -15,7 +15,6 @@ pub struct UsageSummary {
     pub sessions: u64,
     pub threads: u64,
     pub workstreams: u64,
-    pub cards: u64,
     pub swarms: u64,
     pub runs: Vec<UsageRuns>,
 }

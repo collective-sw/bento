@@ -5,14 +5,13 @@ use rune::{Chord, KeyEvent, KeyPlatform, Tx};
 
 use crate::state::Screen;
 
-pub const NEW_CARD: &str = "mod+n";
+pub const NEW_SESSION: &str = "mod+n";
 pub const NEW_WINDOW: &str = "mod+shift+n";
-pub const NEW_SESSION: &str = "mod+s";
 pub const NEW_WORKSTREAM: &str = "mod+w";
 pub const NEW_PROJECT: &str = "mod+p";
 pub const CLOSE_WINDOW: &str = "mod+shift+w";
 /// N alone on the board, when no field has the keys.
-pub const NEW_CARD_ON_BOARD: &str = "n";
+pub const NEW_SESSION_ON_BOARD: &str = "n";
 pub const SETTINGS: &str = "mod+comma";
 pub const INSPECTOR: &str = "mod+alt+i";
 pub const BROWSER: &str = "mod+alt+b";
@@ -52,9 +51,8 @@ fn bind(keys: &[&str], action: &str) -> Binding {
 
 pub fn groups() -> Vec<Group> {
     let mut general = vec![
-        bind(&[NEW_CARD], "New session"),
-        bind(&[NEW_WINDOW], "New window"),
         bind(&[NEW_SESSION], "New session"),
+        bind(&[NEW_WINDOW], "New window"),
         bind(&[NEW_WORKSTREAM], "New workstream"),
         bind(&[NEW_PROJECT], "New project"),
         bind(&[SETTINGS], "Settings"),
@@ -76,14 +74,14 @@ pub fn groups() -> Vec<Group> {
         Group {
             title: "Board",
             bindings: vec![
-                bind(&[NEW_CARD_ON_BOARD], "New session"),
+                bind(&[NEW_SESSION_ON_BOARD], "New session"),
                 bind(&["escape"], "Close the new session, or the open session"),
             ],
         },
         Group {
             title: "Writing",
             bindings: vec![
-                bind(&["mod+enter"], "Add the new session, or start a session"),
+                bind(&["mod+enter"], "Start the new session"),
                 bind(&["enter"], "Send a message to an open session"),
                 bind(&["shift+enter"], "New line in a session message"),
                 bind(&["escape"], "Close an empty new session"),
@@ -121,10 +119,10 @@ fn keycaps_on(chord: &str, platform: KeyPlatform) -> Vec<String> {
     caps.into_iter().map(|c| if c == "⎋" { "Esc".to_owned() } else { c }).collect()
 }
 
-/// N on the board: a new card. Only reached when no text field took the key
+/// N on the board: a new session. Only reached when no text field took the key
 /// (rune's `route_key`).
-pub fn new_card_on_board(ev: &KeyEvent, tx: &Tx) -> bool {
-    Chord::parse(NEW_CARD_ON_BOARD).is_ok_and(|c| c.matches_tx(ev, tx))
+pub fn new_session_on_board(ev: &KeyEvent, tx: &Tx) -> bool {
+    Chord::parse(NEW_SESSION_ON_BOARD).is_ok_and(|c| c.matches_tx(ev, tx))
 }
 
 #[cfg(test)]
@@ -145,21 +143,20 @@ mod tests {
 
     #[test]
     fn keycaps_read_as_the_menu_bar_does() {
-        assert_eq!(keycaps_on(NEW_CARD, KeyPlatform::Mac), ["⌘", "N"]);
-        assert_eq!(keycaps_on(NEW_SESSION, KeyPlatform::Mac), ["⌘", "S"]);
+        assert_eq!(keycaps_on(NEW_SESSION, KeyPlatform::Mac), ["⌘", "N"]);
         assert_eq!(keycaps_on(NEW_WORKSTREAM, KeyPlatform::Mac), ["⌘", "W"]);
         assert_eq!(keycaps_on(NEW_PROJECT, KeyPlatform::Mac), ["⌘", "P"]);
         assert_eq!(keycaps_on(CLOSE_WINDOW, KeyPlatform::Mac), ["⇧", "⌘", "W"]);
         assert_eq!(keycaps_on(INSPECTOR, KeyPlatform::Mac), ["⌥", "⌘", "I"]);
-        assert_eq!(keycaps_on(NEW_CARD_ON_BOARD, KeyPlatform::Mac), ["N"]);
+        assert_eq!(keycaps_on(NEW_SESSION_ON_BOARD, KeyPlatform::Mac), ["N"]);
         assert_eq!(keycaps_on("escape", KeyPlatform::Mac), ["Esc"]);
-        assert_eq!(keycaps_on(NEW_CARD, KeyPlatform::Linux), ["Ctrl", "N"]);
+        assert_eq!(keycaps_on(NEW_SESSION, KeyPlatform::Linux), ["Ctrl", "N"]);
         assert_eq!(keycaps_on(&page(0), KeyPlatform::Mac), ["⌘", "1"]);
     }
 
     #[test]
     fn only_a_bare_n_is_the_board_shortcut() {
-        let chord = Chord::parse(NEW_CARD_ON_BOARD).unwrap();
+        let chord = Chord::parse(NEW_SESSION_ON_BOARD).unwrap();
         let n = |mods: Mods| KeyEvent { key: Key::Text("n".into()), mods };
         assert!(chord.matches_on(&n(Mods::default()), KeyPlatform::Mac));
         assert!(!chord.matches_on(&n(Mods { shift: true, ..Mods::default() }), KeyPlatform::Mac));

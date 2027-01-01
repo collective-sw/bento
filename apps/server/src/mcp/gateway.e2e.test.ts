@@ -586,14 +586,14 @@ test("the bento server lists its four tools and nothing else", async () => {
   assert.deepEqual(
     body.result.tools.map((t) => t.name).sort(),
     ["add_pull_request_comment", "create_session", "list_child_sessions", "set_pull_request"],
-    "no tool edits or deletes a card, so there is none to be talked into using",
+    "no tool edits or deletes a session, so there is none to be talked into using",
   );
   // The efficiency gate lives in the tool description.
   const create = body.result.tools.find((t) => t.name === "create_session")!;
   assert.match(create.description, /Only do this when both are true/);
 });
 
-test("a card the agent creates is a child of the card its run is working", async () => {
+test("a session the agent creates is a child of the session its run is working", async () => {
   const token = await bentoGrant();
   const res = await bentoCall(token, "tools/call", {
     name: "create_session",
@@ -601,7 +601,7 @@ test("a card the agent creates is a child of the card its run is working", async
   });
   assert.equal(res.status, 200);
   const text = toolText(await res.json());
-  assert.match(text, /Created card /);
+  assert.match(text, /Created session /);
 
   const [feature] = await ctx.db
     .select()
@@ -610,7 +610,7 @@ test("a card the agent creates is a child of the card its run is working", async
     .limit(1);
   assert.ok(feature, "the row is really there, not only in the answer");
   const [parentRun] = await ctx.db.select().from(agentRuns).where(eq(agentRuns.id, runId)).limit(1);
-  assert.equal(feature.parentId, parentRun!.featureId, "parented to the run's own card, not to anything named");
+  assert.equal(feature.parentId, parentRun!.featureId, "parented to the run's own session, not to anything named");
   assert.equal(feature.status, "backlog", "and it is filed, not started");
   assert.equal(feature.currentStageId, null);
 
@@ -620,7 +620,7 @@ test("a card the agent creates is a child of the card its run is working", async
     .select({ id: agentRuns.id })
     .from(agentRuns)
     .where(eq(agentRuns.featureId, feature.id));
-  assert.equal(runsOnChild.length, 0, "the tool does not start the cards it files");
+  assert.equal(runsOnChild.length, 0, "the tool does not start the sessions it files");
 });
 
 test("the agent can read back what it already created", async () => {
@@ -633,7 +633,7 @@ test("the agent can read back what it already created", async () => {
   assert.match(toolText(await res.json()), /Something to find again/);
 });
 
-test("a card with no title is refused rather than filed blank", async () => {
+test("a session with no title is refused rather than filed blank", async () => {
   const token = await bentoGrant();
   const res = await bentoCall(token, "tools/call", { name: "create_session", arguments: { title: "   " } });
   const body = (await res.json()) as { result: { isError?: boolean } };

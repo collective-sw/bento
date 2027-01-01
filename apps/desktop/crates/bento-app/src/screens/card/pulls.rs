@@ -18,7 +18,7 @@ const NOT_COMMITTED: &str = "Nothing to publish yet: the agent's changes are not
 pub const COMMIT_AND_OPEN: &str = "Commit your work and open the pull request.";
 pub const ASKED_TO_COMMIT: &str = "Nothing is committed yet, so the agent was asked to commit its work and open the pull request.";
 pub const REPOSITORY_SETUP_MESSAGE: &str = "This project has no repositories, so agents cannot run. Open Repositories in the top bar and add one.";
-const NO_BRANCH: &str = "Run an agent on this session first.";
+const NO_BRANCH: &str = "Send a message to start an agent first.";
 const NO_GITHUB: &str = "Needs a GitHub connection. Save a GitHub token under Settings, GitHub.";
 const NO_REMOTE: &str = "This repository has no GitHub remote configured.";
 pub const AGENT_WORKING: &str = "An agent is working this session. Publish when it finishes.";
@@ -114,10 +114,8 @@ pub fn published(s: &mut State, feature: &str, result: Result<Published, String>
             return;
         }
     };
-    let session = s.card.feature.as_deref() == Some(feature)
-        && s.selected.as_deref() == Some(feature)
-        && s.card.detail.as_ref().is_some_and(|d| d.feature.standalone && d.feature.current_stage_id.is_none());
-    if session && !p.uncommitted.is_empty() && crate::data::answer(s, COMMIT_AND_OPEN.into()) {
+    let open = s.card.feature.as_deref() == Some(feature) && s.selected.as_deref() == Some(feature);
+    if open && !p.uncommitted.is_empty() && crate::data::answer(s, COMMIT_AND_OPEN.into()) {
         s.toast(ASKED_TO_COMMIT);
         return;
     }

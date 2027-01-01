@@ -189,7 +189,7 @@ impl Open {
     pub fn publish_refusal(&self) -> Option<&'static str> {
         let d = self.detail.as_ref()?;
         if d.feature.branch_name.is_none() {
-            Some("Run an agent on this session first.")
+            Some("Send a message to start an agent first.")
         } else if self.can_publish == Some(false) {
             Some("Needs a GitHub connection. Save a GitHub token under Settings, GitHub.")
         } else if self.agent_working() {

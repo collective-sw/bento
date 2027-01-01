@@ -47,7 +47,7 @@ export async function startFeatureFollowUpRun(
     return { ok: false, status: 409, error: `feature is ${feature.status}; reopen it first` };
   }
   if (!feature.branchName) {
-    return { ok: false, status: 409, error: "this session has no branch yet; run an agent on it first" };
+    return { ok: false, status: 409, error: "this session has no branch yet; send it a message to start an agent first" };
   }
   if (!(await projectHasRepositories(db, feature.projectId))) {
     return { ok: false, status: 409, error: NO_REPOSITORIES };

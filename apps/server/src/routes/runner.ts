@@ -135,11 +135,6 @@ export function runnerRoutes(ctx: AppContext) {
         .from(agentProfiles)
         .where(eq(agentProfiles.id, candidate.run.agentProfileId));
       const [stage] = await db(c, ctx).select().from(stages).where(eq(stages.id, candidate.run.stageId));
-      const allStages = await db(c, ctx)
-        .select()
-        .from(stages)
-        .where(eq(stages.pipelineId, candidate.feature.pipelineId))
-        .orderBy(asc(stages.position));
       const repoRows = await db(c, ctx)
         .select()
         .from(repositories)

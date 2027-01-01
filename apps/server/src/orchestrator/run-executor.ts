@@ -46,7 +46,6 @@ import {
   runArtifacts,
   runEvents,
   sandboxes,
-  stages,
   swarmLandings,
   swarmTasks,
   swarms,
@@ -2142,11 +2141,8 @@ async function buildSubjectPrompt(
   projectTools = false,
   views: ViewsForRun | null = null,
 ): Promise<string> {
-  const pullRequest =
-    subject.kind === "pipeline"
-      ? { template: await pullRequestTemplateFor(ctx), file: workspacePullRequestFile(handle.workdir) }
-      : undefined;
-  if (subject.kind === "pipeline" && pullRequest) {
+  if (subject.kind === "pipeline") {
+    const pullRequest = { template: await pullRequestTemplateFor(ctx), file: workspacePullRequestFile(handle.workdir) };
     return buildSessionPrompt(
       mounted,
       { name: subject.profile.name, skill: subject.profile.skill },
@@ -2157,7 +2153,6 @@ async function buildSubjectPrompt(
       views,
     );
   }
-  if (subject.kind === "pipeline") throw new Error("a session has its own prompt");
   const agent = { name: subject.profile.name, skill: subject.profile.skill };
   /**
    * Each swarm role gets its own prompt. A worker given the planner's

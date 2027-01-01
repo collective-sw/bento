@@ -25,7 +25,7 @@ type Feature = typeof features.$inferSelect;
 export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: string, defer: (task: () => void) => void) {
   let feature = card;
   if (!feature.branchName) {
-    return { refused: "this session has no branch yet; run an agent on it first" };
+    return { refused: "this session has no branch yet; send it a message to start an agent first" };
   }
   const publisher = await githubConnectionFor(ctx);
   if (!publisher) {
@@ -80,7 +80,7 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
     // The sandbox outlives the run that made it, so the latest row not
     // destroyed is the one to read. A card with none has never run.
     if (!sandbox) {
-      return { refused: "this session has no sandbox yet; run an agent on it first, then publish" };
+      return { refused: "this session has no sandbox yet; send it a message to start an agent first, then publish" };
     }
     const handle: SandboxHandle = {
       externalId: sandbox.externalId,

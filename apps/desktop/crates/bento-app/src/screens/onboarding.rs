@@ -465,7 +465,7 @@ fn entries(s: &State) -> [Entry; 5] {
             step: Step::Agents,
             title: "Set up your agents",
             done: Done::reviewed_or(f.agents.is_some_and(|n| n > 0), o.reviewed_agents),
-            body: "Agents are a coding harness paired with a model and skill. Each stage in the pipeline has an agent and will repeat their actions for every session that enters their stage.",
+            body: "Agents are a coding harness paired with a model and skill. Pick one when you start a session.",
             action: Some(("Open agents", |s, _| {
                 s.onboarding.reviewed_agents = true;
                 open_settings(s, settings::Section::Agents);

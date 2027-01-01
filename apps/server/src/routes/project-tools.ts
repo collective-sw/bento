@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { checkView } from "../views/check.js";
 import { Hono, type Context } from "hono";
 import { threadTodoItems } from "@bento/core";

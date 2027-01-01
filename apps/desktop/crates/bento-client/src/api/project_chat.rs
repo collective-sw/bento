@@ -208,9 +208,6 @@ pub struct ProjectPull {
     pub id: String,
     pub feature_id: String,
     pub title: String,
-    /// False for a card on the board, which the Project page has no row for.
-    #[serde(default)]
-    pub thread: bool,
     pub number: u64,
     pub url: String,
     #[serde(default)]
@@ -286,7 +283,7 @@ impl Client {
         self.call("PATCH", &format!("/api/projects/{}/chat", encode(project_id)), Some(Self::json(&Body { links })?))
     }
 
-    /// Every pull request the project's cards opened, newest first.
+    /// Every pull request the project's sessions opened, newest first.
     pub fn project_pulls(&self, project_id: &str) -> Result<Vec<ProjectPull>> {
         self.get(&format!("/api/projects/{}/chat/pull-requests", encode(project_id)))
     }

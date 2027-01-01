@@ -9,7 +9,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { serve, type ServerType } from "@hono/node-server";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
-import { agentProfiles, agentRuns, createDb, createPool, featureMessages, featurePullRequests, features, projectCoordinators, projectSessions, pullRequestUpdates, runArtifacts, runEvents, runMigrations, sandboxes, stages } from "@bento/db";
+import { agentProfiles, agentRuns, createDb, createPool, featureMessages, featurePullRequests, features, projectCoordinators, projectSessions, pullRequestUpdates, runArtifacts, runEvents, runMigrations, sandboxes } from "@bento/db";
 import { LocalProcessDriver, WorktreeManager, type SandboxHandle } from "@bento/sandbox";
 import PgBoss from "pg-boss";
 import pg from "pg";
@@ -183,7 +183,6 @@ test("a coordinator starts a thread with its command and hears how it ended", { 
     return row;
   });
   assert.equal(thread.title, "Fake thread");
-  assert.equal(thread.standalone, true);
   assert.match(thread.description, /Do the fake work/);
   const [coordinator] = await ctx.db.select().from(projectCoordinators).where(eq(projectCoordinators.projectId, projectId));
   assert.equal(thread.coordinatorId, coordinator?.id);
@@ -452,11 +451,10 @@ test("the thread limit counts working threads, and the commands reach only threa
     await setStatus(one.run.id, "succeeded");
 
     assert.match(await call("read_thread", { id: two.feature.id }), /Thread .*: Two/);
-    const [stage] = await ctx.db.select({ id: stages.id }).from(stages).where(eq(stages.pipelineId, two.feature.pipelineId)).limit(1);
-    await ctx.db.update(features).set({ currentStageId: stage!.id }).where(eq(features.id, two.feature.id));
-    assert.match(await call("read_thread", { id: two.feature.id }), /No thread in this project has that id/);
-    assert.match(await call("message_thread", { id: two.feature.id, text: "hi" }), /Nothing was sent: no thread/);
-    assert.match(await call("stop_thread", { id: two.feature.id }), /Nothing was stopped: no thread/);
+    const [filed] = await ctx.db.insert(features).values({ projectId, pipelineId: two.feature.pipelineId, title: "Filed and never started" }).returning();
+    assert.match(await call("read_thread", { id: filed!.id }), /No thread in this project has that id/);
+    assert.match(await call("message_thread", { id: filed!.id, text: "hi" }), /Nothing was sent: no thread/);
+    assert.match(await call("stop_thread", { id: filed!.id }), /Nothing was stopped: no thread/);
   } finally {
     await setStatus(one.run.id, "succeeded");
     await setStatus(first.run.id, "succeeded");
@@ -747,7 +745,7 @@ test("a thread opens its own pull request, and the project lists what its thread
   type Pull = { number: number; state: string; checks: string | null; mergeable: string | null; title: string; thread: boolean; featureId: string };
   const list = async () => (await (await app.request(`/api/projects/${projectId}/chat/pull-requests`)).json()) as Pull[];
   const listed = await list();
-  assert.deepEqual(listed.map((p) => [p.number, p.state, p.title, p.thread]).sort(), [[3, "open", "Ship it", true], [7, "open", "Ship it", true]]);
+  assert.deepEqual(listed.map((p) => [p.number, p.state, p.title]).sort(), [[3, "open", "Ship it"], [7, "open", "Ship it"]]);
 
   const github = (merged: number[]) => ({
     getPullRequest: async (ref: { prNumber: number }) => ({ title: `PR ${ref.prNumber}`, body: null, state: merged.includes(ref.prNumber) ? "closed" : "open", merged: merged.includes(ref.prNumber) }),
@@ -972,7 +970,7 @@ test("/agent-<name> starts a thread on that agent in a chat, and hands a session
   assert.equal(movedRun.cliSessionId, null);
   await runEnded(movedRun.id);
   const movedPrompt = await lastPrompt(conversation.featureId);
-  assert.match(movedPrompt, /Previous conversation on this card, compacted/);
+  assert.match(movedPrompt, /Previous conversation on this session, compacted/);
   assert.match(movedPrompt, /Review closely\./);
 
   // The same tool and model keep the session, and hear the new agent's instructions.

@@ -652,10 +652,15 @@ fn card_row(s: &State, card: &ProjectArtifactCard, matched: &[&str], q: &str, no
     c
 }
 
+/// The stage a file was saved in, which only work from before sessions replaced cards has.
+fn stage_of(a: &RunArtifact) -> Option<&str> {
+    Some(a.stage_name.as_str()).filter(|name| !name.is_empty() && a.stage_slug != "session")
+}
+
 fn file_row(s: &State, card: &ProjectArtifactCard, a: &RunArtifact, t: &Tokens) -> El {
     let current = s.artifacts.selected.as_ref().is_some_and(|(_, id)| *id == a.id);
     let (feature, id) = (card.feature_id.clone(), a.id.clone());
-    let stage = if a.stage_name.is_empty() { kind_label(&a.kind).to_owned() } else { format!("{} · {}", a.stage_name, kind_label(&a.kind)) };
+    let stage = stage_of(a).map_or_else(|| kind_label(&a.kind).to_owned(), |stage| format!("{stage} · {}", kind_label(&a.kind)));
     let mut r = row()
         .key(format!("artifact-{}", a.id))
         .w_full()
@@ -831,8 +836,10 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, _k: &Kit, _layer: &
         .pb(16.0)
         .gap(14.0)
         .child(crate::theme::pane_head(row().child(label("Details", 13.0, 600.0, t.text))))
-        .child(fact("Session", card))
-        .child(fact("Stage", a.stage_name.clone()));
+        .child(fact("Session", card));
+    if let Some(stage) = stage_of(a) {
+        c = c.child(fact("Stage", stage.to_owned()));
+    }
     if !agent.is_empty() {
         c = c.child(fact("Agent", agent));
     }

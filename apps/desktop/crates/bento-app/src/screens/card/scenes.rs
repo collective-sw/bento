@@ -55,7 +55,7 @@ fn stageless(s: &mut State) {
     open(
         s,
         "ratelimit",
-        json!({"id": "ratelimit", "projectId": "bento", "title": "Add a rate limit to the public API", "status": "active", "currentStageId": null, "standalone": true,
+        json!({"id": "ratelimit", "projectId": "bento", "title": "Add a rate limit to the public API", "status": "active", "currentStageId": null,
             "description": "Limit each API key to 100 requests a minute on the public routes.",
             "branchName": "bento/add-a-rate-limit-to-the-public-api-4b7e",
             "runs": [{"id": "run-ratelimit", "featureId": "ratelimit", "stageId": "investigation", "agentProfileId": "agent-implementation", "status": "running", "role": "stage"}]}),
@@ -73,7 +73,32 @@ fn stageless(s: &mut State) {
             run_id: Some("run-ratelimit".into()),
             run_status: Some(bento_client::RunStatus::Running),
             pr: None,
-            session: true,
+            held: false,
+        },
+    );
+}
+
+/// An imported issue no agent has worked: the first message starts one.
+fn unstarted(s: &mut State) {
+    let description = "New sign ups wait up to ten minutes for the welcome email. Find out where the queue stalls.";
+    open(
+        s,
+        "welcome",
+        json!({"id": "welcome", "projectId": "bento", "title": "Welcome email arrives late", "status": "backlog", "currentStageId": null, "description": description, "runs": []}),
+        false,
+    );
+    let backlog = s.lanes.iter_mut().find(|l| l.kind == crate::model::LaneKind::Backlog).expect("the backlog");
+    backlog.cards.insert(
+        0,
+        crate::model::Card {
+            id: "welcome".into(),
+            title: "Welcome email arrives late".into(),
+            description: description.into(),
+            note: String::new(),
+            status: crate::model::Status::Idle,
+            run_id: None,
+            run_status: None,
+            pr: None,
             held: false,
         },
     );
@@ -161,6 +186,7 @@ fn gated(s: &mut State) {
 }
 
 pub const SCENES: &[Scene] = &[
+    ("card/unstarted", unstarted),
     ("card/question", |s| {
         running(s, true);
         ask(s, one_question());
