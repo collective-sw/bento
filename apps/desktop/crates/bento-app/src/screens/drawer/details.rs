@@ -30,7 +30,7 @@ fn trigger_label(e: &FeatureEvent) -> String {
 }
 
 fn stages(s: &State) -> Vec<(&str, &str)> {
-    s.lanes
+    crate::data::home_lanes(s, s.selected_machine.as_deref())
         .iter()
         .filter_map(|l| match &l.kind {
             LaneKind::Stage(id) => Some((id.as_str(), l.name.as_str())),

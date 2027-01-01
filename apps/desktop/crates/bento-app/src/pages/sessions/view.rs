@@ -125,32 +125,60 @@ fn list(s: &State, rows: &[ProjectSession], t: &Tokens) -> El {
     let open = s.sessions.open.as_ref().map(|o| (o.machine.as_deref(), o.feature.as_str()));
     let m = &s.machines;
     let marked = s.settings.beta && !m.list.is_empty();
-    let mut items = col().key("session-list").w_full().gap(2.0).px(8.0).pt(10.0).pb(12.0);
-    if marked && !rows.is_empty() {
-        items = items.child(group_head("session-group-local", &icons::LAPTOP, "This Mac", s.project_name().unwrap_or_default(), None, t));
-    }
-    for r in rows {
-        let mark = marked.then(|| (&icons::LAPTOP, "On this Mac".to_owned()));
-        let selected = open == Some((None, r.feature_id.as_str()));
-        items = items.child(list_row(r, held(s, r), selected, false, now, t, None, Origin { machine: None, mark, reason: None }));
-    }
+    let reason_of = |id: &str| {
+        let status = m.status_of(id);
+        (*status != crate::machines::Status::Connected).then(|| status.sentence())
+    };
+    let help_for = |name: &str, reason: &Option<String>| match reason {
+        Some(why) => format!("On {name}. {why}"),
+        None => format!("On {name}"),
+    };
+    // This project's conversations from every machine that has it, newest first.
+    let mut here: Vec<(&ProjectSession, Option<&str>)> = rows.iter().map(|r| (r, None)).collect();
+    let mut also = Vec::new();
+    let mut elsewhere = Vec::new();
     if marked {
         for machine in &m.list {
             let Some(groups) = m.sessions.get(&machine.id) else { continue };
-            let status = m.status_of(&machine.id);
-            let reason = (*status != crate::machines::Status::Connected).then(|| status.sentence());
-            for (g, group) in groups.iter().enumerate() {
-                let key = format!("session-group-{}-{g}", machine.id);
-                items = items.child(group_head(&key, &icons::SERVER, &machine.name, &group.project, reason.as_deref(), t));
-                for r in &group.sessions {
-                    let help = match &reason {
-                        Some(why) => format!("On {}. {why}", machine.name),
-                        None => format!("On {}", machine.name),
-                    };
-                    let selected = open == Some((Some(machine.id.as_str()), r.feature_id.as_str()));
-                    items = items.child(list_row(r, held(s, r), selected, false, now, t, None, Origin { machine: Some(&machine.id), mark: Some((&icons::SERVER, help)), reason: reason.clone() }));
+            for group in groups {
+                match crate::placement::local_counterpart(s, &machine.id, &group.project_id) {
+                    Some(local) if s.project.as_deref() == Some(local.as_str()) => {
+                        here.extend(group.sessions.iter().map(|r| (r, Some(machine.id.as_str()))));
+                        if !also.contains(&machine.name) {
+                            also.push(machine.name.clone());
+                        }
+                    }
+                    Some(_) => {}
+                    None => elsewhere.push((machine, group)),
                 }
             }
+        }
+        here.sort_by(|a, b| b.0.latest_run.queued_at.cmp(&a.0.latest_run.queued_at));
+    }
+    let mut items = col().key("session-list").w_full().gap(2.0).px(8.0).pt(10.0).pb(12.0);
+    if marked && !here.is_empty() {
+        let mut places = vec!["This Mac".to_owned()];
+        places.extend(also);
+        items = items.child(group_head("session-group-local", &icons::LAPTOP, &places.join(", "), s.project_name().unwrap_or_default(), None, t));
+    }
+    for (r, machine) in here {
+        let origin = match machine {
+            None => Origin { machine: None, mark: marked.then(|| (&icons::LAPTOP, "On this Mac".to_owned())), reason: None },
+            Some(id) => {
+                let reason = reason_of(id);
+                Origin { machine: Some(id), mark: Some((&icons::SERVER, help_for(m.name(id), &reason))), reason }
+            }
+        };
+        let selected = open == Some((machine, r.feature_id.as_str()));
+        items = items.child(list_row(r, held(s, r), selected, false, now, t, None, origin));
+    }
+    for (g, (machine, group)) in elsewhere.into_iter().enumerate() {
+        let reason = reason_of(&machine.id);
+        let key = format!("session-group-{}-{g}", machine.id);
+        items = items.child(group_head(&key, &icons::SERVER, &machine.name, &group.project, reason.as_deref(), t));
+        for r in &group.sessions {
+            let selected = open == Some((Some(machine.id.as_str()), r.feature_id.as_str()));
+            items = items.child(list_row(r, held(s, r), selected, false, now, t, None, Origin { machine: Some(&machine.id), mark: Some((&icons::SERVER, help_for(&machine.name, &reason))), reason: reason.clone() }));
         }
     }
     let scroll = col().key("session-list-scroll").w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(items);
@@ -734,28 +762,37 @@ pub(crate) fn composer(s: &State, c: &Compose, alone: bool, heading: &str, t: &T
         k,
         layer,
     );
-    let tool_key = |name: &str| label(name.to_owned(), 11.5, 500.0, t.faint);
+    let cli = named.filter(|_| s.screen != Screen::Project).map_or(c.cli, |p| p.cli.as_str());
+    let machine = crate::screens::machine_picker::picker(s, "compose-machine", Some(cli), c.busy, t, k, layer);
+    // Three pickers fit one line only without their names.
+    let bare = machine.is_some();
+    let tool_key = |name: &str| (!bare).then(|| label(name.to_owned(), 11.5, 500.0, t.faint));
     let mut tools = row()
-        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
         .gap(8.0)
         .center_y()
         .flex_wrap()
         .child(crate::attach::control(s, Target::Compose, "compose-attach", c.busy, k, layer))
-        .children(crate::browser_use::control(s, Place::Compose, "compose-browser", c.busy, k, layer));
+        .children(if crate::placement::chosen(s).is_none() { crate::browser_use::control(s, Place::Compose, "compose-browser", c.busy, k, layer) } else { None });
     // In a workstream the pickers still choose the coordinator; the named agent gets a thread.
-    let pickers = |tools: El| tools.child(row().gap(4.0).center_y().child(tool_key("Harness")).child(harness)).child(row().gap(6.0).center_y().child(tool_key("Model")).child(model));
+    let pickers = |tools: El| tools.child(row().gap(4.0).center_y().children(tool_key("Harness")).child(harness)).child(row().gap(6.0).center_y().children(tool_key("Model")).child(model));
     tools = match named {
         Some(p) if s.screen == Screen::Project => pickers(tools).child(crate::agent_command::line(p, "Starts a thread on", t)),
         Some(p) => tools.child(crate::agent_command::line(p, "Starts a session with", t)),
         None => pickers(tools),
     };
-    tools = tools.child(spacer());
+    tools = tools.children(machine);
+    let mut tools = row().w_full().gap(8.0).center_y().child(tools);
     if !alone {
         tools = tools.child(
             icons::button(&icons::CLOSE, "Cancel").disabled(c.busy).on_press(|s: &mut State| super::page!(s).compose = None).build(k).key("compose-cancel"),
         );
     }
-    let missing = crate::pages::settings::agent_form::missing_tool_note(s, named.map_or(c.cli, |p| p.cli.as_str()), "compose", not_installed, t, k);
+    // A missing tool is this Mac's; another machine says what it has in the picker.
+    let elsewhere = crate::placement::chosen(s).is_some();
+    let missing = if elsewhere { None } else { crate::pages::settings::agent_form::missing_tool_note(s, named.map_or(c.cli, |p| p.cli.as_str()), "compose", not_installed, t, k) };
     tools = tools.child(icons::send("Start session", t, (c.ready() && missing.is_none()).then_some(start)).key("compose-start"));
     let edge = if crate::attach::dropping(s, Target::Compose) { t.focus } else { t.line };
     let mut card = col().key("compose-card").w_full().padding(12.0).gap(10.0).radius(12.0).fill(t.panel).border(1.0, edge).child(prompt);
@@ -767,6 +804,9 @@ pub(crate) fn composer(s: &State, c: &Compose, alone: bool, heading: &str, t: &T
     }
     if let Some(e) = &c.error {
         card = card.child(label(e.clone(), 12.5, 450.0, t.failed).wrap().selectable(true).key("compose-error"));
+    }
+    if let Some(line) = crate::screens::machine_picker::progress(s, "compose-machine-progress", Some(cli), t, k) {
+        card = card.child(line);
     }
     card = crate::attach::drop_target(card.child(tools), Target::Compose, c.busy);
     let under = row().w_full().gap(8.0).center_y().child(spacer()).child(crate::screens::parts::send_hint(c.busy.then_some("Starting the agent…"), t));
@@ -818,8 +858,7 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, _layer: &m
     if let Some(m) = o.machine.as_deref() {
         facts = facts.child(field("Machine", text(s.machines.name(m).to_owned())));
     }
-    // Another machine's lanes are not this Mac's.
-    if let Some(lane) = lane.filter(|_| o.machine.is_none()) {
+    if let Some(lane) = lane {
         facts = facts.child(field("Lane", text(lane)));
     }
     if let Some((name, model)) = agent {

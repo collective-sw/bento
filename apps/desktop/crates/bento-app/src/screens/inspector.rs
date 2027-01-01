@@ -45,11 +45,15 @@ fn pane(s: &State, t: &Tokens, k: &Kit, mut layer: Option<&mut Vec<El>>, surface
     let lane = if surface == Surface::WorkstreamThread { s.lane_of(&c.id).map(|l| l.name.clone()).unwrap_or_default() } else { String::new() };
     let asks = s.card.asks(c);
     let word = if held && !asks { HELD } else { crate::screens::board::pill_word(c.status, c.run_status.is_some(), asks) };
-    let place = row().gap(8.0).center_y().child(pill(
+    let mut place = row().gap(8.0).center_y().child(pill(
         word,
         status_color(if asks { crate::model::Status::Gated } else { c.status }, t),
         t,
     ));
+    if let Some(m) = &c.machine {
+        let name = s.machines.name(m);
+        place = place.child(crate::screens::board::machine_mark(name, &format!("On {name}. Everything done here goes to {name}."), t).key("inspector-machine"));
+    }
     let mut title = row().gap(10.0).center_y();
     if surface == Surface::WorkstreamThread {
         title = title.child(icons::button(&icons::BACK, "Back to threads").on_press(crate::pages::project::close_thread).build(k).key("thread-back"));

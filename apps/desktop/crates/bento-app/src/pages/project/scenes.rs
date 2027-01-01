@@ -152,6 +152,7 @@ fn open_thread(s: &mut State) {
         run_id: Some("run-t2".into()),
         run_status: Some(RunStatus::Running),
         pr: None,
+        machine: None,
         held: false,
     };
     if let Some(lane) = s.lanes.first_mut() {
@@ -281,6 +282,23 @@ pub const SCENES: &[Scene] = &[
         }
     }),
     ("project/workstreams", workstreams),
+    ("machines/workstreams", |s| {
+        workstreams(s);
+        crate::machines::sample(s, Vec::new(), Vec::new());
+        crate::placement::sample(s, None);
+        let mut theirs = chat(true);
+        theirs.sessions.truncate(1);
+        if let Some(x) = theirs.sessions.first_mut() {
+            x.id = "d1".into();
+            x.feature_id = "devbox-coordinator".into();
+            x.title = "Nightly import performance".into();
+        }
+        for th in &mut theirs.threads {
+            th.session_id = Some("d1".into());
+        }
+        theirs.threads.truncate(2);
+        s.chat.remote = vec![("devbox".into(), theirs)];
+    }),
     ("project/chats", |s| {
         base(s, true);
         s.chat.chats_open = true;

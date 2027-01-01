@@ -31,7 +31,7 @@ fn act(s: &mut State, work: impl FnOnce(&Client) -> bento_client::Result<()> + S
     let Some(feature) = s.card.feature.clone() else { return };
     s.busy = true;
     s.card.dialog = None;
-    if !s.conn.spawn(move |c| data::Msg::Acted { result: work(&c).map_err(err), feature }) {
+    if !s.conn.spawn_on(crate::data::selected_client(s), move |c| data::Msg::Acted { result: work(&c).map_err(err), feature }) {
         s.busy = false;
     }
 }
@@ -41,19 +41,20 @@ const LANE_SELECT: &str = "card-lane";
 
 fn file_under(s: &mut State, name: &str) {
     s.card.lane_open = false;
-    let Some(dest) = s.lanes.iter().find(|l| l.name == name).map(|l| l.kind.clone()) else { return };
+    let Some(dest) = data::home_lanes(s, s.selected_machine.as_deref()).iter().find(|l| l.name == name).map(|l| l.kind.clone()) else { return };
     let Some(id) = s.card.feature.clone() else { return };
     data::move_to_lane(s, &id, &dest);
 }
 
 pub fn actions(s: &State, c: &Card, k: &Kit, layer: &mut Vec<El>) -> El {
     let busy = s.busy;
-    let Some(lane) = s.lane_of(&c.id) else { return row().key("actions").w_full() };
+    let lanes = data::home_lanes(s, c.machine.as_deref());
+    let Some(lane) = lanes.iter().find(|l| l.cards.iter().any(|x| x.id == c.id)) else { return row().key("actions").w_full() };
     let mut group = row().key("action-buttons").gap(8.0).flex_wrap().center_y().grow(1.0).shrink().min_w(0.0);
     if lane.kind == LaneKind::Completed {
         group = group.child(button("Reopen", k, busy, action(&c.id, Action::Reopen)).key("reopen"));
     } else {
-        let names: Vec<&str> = s.lanes.iter().map(|l| l.name.as_str()).collect();
+        let names: Vec<&str> = lanes.iter().map(|l| l.name.as_str()).collect();
         let picker = Select::new(LANE_SELECT, &names)
             .label("Lane")
             .current(Some(lane.name.as_str()))
@@ -190,7 +191,7 @@ pub fn dialogs(s: &State, k: &Kit, layer: &mut Vec<El>) {
                     s.busy = true;
                     s.card.dialog = None;
                     let (feature, title, active) = (id.clone(), title.clone(), active.clone());
-                    s.conn.spawn(move |c| Msg::Deleted { result: delete_card(&c, &feature, active.as_deref()), feature, title });
+                    s.conn.spawn_on(crate::data::selected_client(s), move |c| Msg::Deleted { result: delete_card(&c, &feature, active.as_deref()), feature, title });
                 })
                 .build(k)
                 .key("delete-confirm");

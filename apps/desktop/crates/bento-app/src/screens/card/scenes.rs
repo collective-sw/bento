@@ -73,6 +73,7 @@ fn stageless(s: &mut State) {
             run_id: Some("run-ratelimit".into()),
             run_status: Some(bento_client::RunStatus::Running),
             pr: None,
+            machine: None,
             held: false,
         },
     );
@@ -99,6 +100,7 @@ fn unstarted(s: &mut State) {
             run_id: None,
             run_status: None,
             pr: None,
+            machine: None,
             held: false,
         },
     );
