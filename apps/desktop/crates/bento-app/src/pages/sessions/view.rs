@@ -10,7 +10,6 @@ use crate::browser_use::Place;
 use crate::icons;
 use crate::data;
 use crate::metal::{self, orb};
-use crate::model::LaneKind;
 use crate::pages;
 use crate::screens::drawer::changes;
 use crate::screens::inspector::{block, user};
@@ -336,17 +335,10 @@ fn list_row(r: &ProjectSession, held: bool, selected: bool, archived: bool, now:
     let cli = run.agent_cli.as_deref();
     let who = cli.map_or(agent.clone(), |c| harness_name(c).to_owned());
     let id = r.feature_id.clone();
-    let runs = if r.run_count == 1 { "1 run".to_owned() } else { format!("{} runs", r.run_count) };
-    let mut tail = row().gap(4.0).center_y().child(label(runs, 11.5, 400.0, t.faint));
-    if let Some(cost) = r.total_cost_usd {
-        tail = tail.child(label("·", 11.5, 400.0, t.faint)).child(crate::screens::parts::rolling(
-            format!("session-cost-{}", r.feature_id),
-            format!("${cost:.2}"),
-            rune::TextStyle::new(11.5, 400.0),
-            t.faint,
-            t,
-        ));
-    }
+    let cost = r.total_cost_usd.map(|cost| {
+        crate::screens::parts::rolling(format!("session-cost-{}", r.feature_id), format!("${cost:.2}"), rune::TextStyle::new(11.5, 400.0), t.faint, t)
+            .help("What this conversation's agents reported spending. Some agents report no cost, so it may be more.")
+    });
     let time = run.queued_at.as_deref().map(|q| ago(q, now)).unwrap_or_default();
     let mut top = row().w_full().gap(8.0).center_y().child(label(r.title.clone(), 13.0, 500.0, t.text).truncate().grow(1.0).shrink());
     if let Some((glyph, help)) = origin.mark {
@@ -371,7 +363,7 @@ fn list_row(r: &ProjectSession, held: bool, selected: bool, archived: bool, now:
         })
         .child(state)
         .child(spacer())
-        .child(tail.help("This conversation's agent runs. Judge runs are not counted, and runs that report no cost are missing from the total, so it is a floor, not a total."));
+        .children(cost);
     let key = match origin.machine {
         Some(m) => format!("session-{m}-{}", r.feature_id),
         None => format!("session-{}", r.feature_id),
@@ -524,7 +516,7 @@ pub(crate) fn session_with(s: &State, o: &Open, agent_picker: Option<El>, title:
             col()
                 .gap(6.0)
                 .items_center()
-                .child(label(if chat { "This workstream was deleted." } else { "This card was deleted." }, 14.0, 600.0, t.text)),
+                .child(label(if chat { "This workstream was deleted." } else { "This session was deleted." }, 14.0, 600.0, t.text)),
         )
     } else if let (Some(e), None) = (&o.error, &o.detail) {
         let feature = o.feature.clone();
@@ -537,7 +529,7 @@ pub(crate) fn session_with(s: &State, o: &Open, agent_picker: Option<El>, title:
             col()
                 .gap(8.0)
                 .items_center()
-                .child(label("Could not load this card.", 14.0, 600.0, t.text))
+                .child(label("Could not load this session.", 14.0, 600.0, t.text))
                 .child(label(e.clone(), 12.5, 400.0, t.dim).wrap().selectable(true).max_w(480.0))
                 .child(again.build(k).key("session-retry")),
         )
@@ -872,24 +864,18 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, _layer: &m
         return Some(col().key("session-inspector").w_full().h_full().center().child(note("Loading the conversation.", t)));
     };
     let f = &d.feature;
-    let stage = match (f.status, f.current_stage_id.as_deref()) {
-        (FeatureStatus::Done, _) => "Completed".to_owned(),
-        (_, None) if f.standalone => "Outside the pipeline".to_owned(),
-        (_, None) => "Backlog".to_owned(),
-        (_, Some(id)) => crate::data::home_lanes(s, o.machine.as_deref()).iter().find(|l| l.kind == LaneKind::Stage(id.to_owned())).map_or_else(String::new, |l| l.name.clone()),
-    };
+    let lane = s.lane_of(&f.id).map(|l| l.name.clone());
     let agent = o.latest_agent().map(|a| (a.name.clone(), a.model.clone()));
-    // Judge runs are left out, as the session list counts them.
-    let runs: Vec<_> = d.runs.iter().filter(|r| r.role.as_deref() != Some("judge")).collect();
-    let costs: Vec<f64> = runs.iter().filter_map(|r| r.cost_usd).collect();
+    // Judge runs are left out, as the session list's total leaves them out.
+    let costs: Vec<f64> = d.runs.iter().filter(|r| r.role.as_deref() != Some("judge")).filter_map(|r| r.cost_usd).collect();
     let cost = if costs.is_empty() { "Not reported".to_owned() } else { format!("${:.2}", costs.iter().sum::<f64>()) };
     let tokens = o.tokens + o.live_tokens;
     let tokens = if tokens == 0 { "Not reported".to_owned() } else { token_count(tokens) };
     let mut head = row().gap(8.0).child(chip(o, t)).child(spacer());
-    // A card on another machine is not on this Mac's board.
+    // A session on another machine is not on this Mac's board.
     if o.machine.is_none() {
         let id = f.id.clone();
-        let open_card = Button::new("Open card")
+        let open_card = Button::new("Show on board")
             .variant(ButtonVariant::Neutral)
             .on_press(move |s: &mut State| {
                 pages::show(s, Screen::Board);
@@ -907,9 +893,8 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, _layer: &m
     if let Some(m) = o.machine.as_deref() {
         facts = facts.child(field("Machine", text(s.machines.name(m).to_owned())));
     }
-    // Another machine's stages are not this Mac's lanes.
-    if o.machine.is_none() || f.standalone {
-        facts = facts.child(field("Stage", text(stage)));
+    if let Some(lane) = lane {
+        facts = facts.child(field("Lane", text(lane)));
     }
     if let Some((name, model)) = agent {
         facts = facts.child(field("Agent", col().gap(2.0).child(text(name)).child(mono(model, 11.5, t.faint).wrap())));
@@ -918,7 +903,6 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, _layer: &m
         facts = facts.child(field("Branch", mono(branch.clone(), 11.5, t.dim).wrap().selectable(true)));
     }
     facts = facts
-        .child(field("Runs", figure("session-runs", runs.len().to_string())))
         .child(field("Cost", figure("session-cost", cost)))
         .child(field("Tokens", figure("session-tokens", tokens)));
     let mut files = col().key("session-files").w_full().gap(2.0).child(label("Files changed", 11.0, 500.0, t.faint).pb(4.0));

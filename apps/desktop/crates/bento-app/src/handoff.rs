@@ -632,7 +632,7 @@ fn stale_words(subject: &HandoffSubject, destination: &str, removed: bool) -> St
     match subject {
         HandoffSubject::Card(_) => {
             let copy = if removed { format!("The copy on {destination} was removed.") } else { format!("A copy is still on {destination}. Delete it there.") };
-            format!("The card was used again where it was before the move finished, so it stays there. {copy}")
+            format!("The session was used again where it was before the move finished, so it stays there. {copy}")
         }
         HandoffSubject::Workstream { .. } => {
             let copy = if removed {
@@ -766,7 +766,7 @@ fn ended_unseen(s: &mut State, msg: Msg) {
         Msg::Unfinished { route, imported, .. } => {
             let (to, from) = (place_name(s, route.to.as_deref()), place_name(s, route.from.as_deref()));
             follow_route(s, &route, &imported.feature_id);
-            let what = if route.workstream { "workstream" } else { "card" };
+            let what = if route.workstream { "workstream" } else { "session" };
             s.toast(format!("The {what} is on {to}, but {from} could not be told yet. Continue it on {to}. Bento finishes the move once both are connected."));
         }
         _ => {}

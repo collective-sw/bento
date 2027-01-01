@@ -77,7 +77,7 @@ fn conversation(s: &mut State) {
     let msg = |role, text: &str| AgentEvent::Message { role, text: text.into() };
     let tool = |name: &str| AgentEvent::Tool { name: name.into(), phase: ToolPhase::Start, detail: None, raw: None };
     let detail: FeatureDetail = serde_json::from_value(json!({
-        "id": "coordinator", "projectId": "bento", "title": "Public API launch", "status": "backlog", "standalone": true,
+        "id": "coordinator", "projectId": "bento", "title": "Public API launch", "status": "backlog",
         "runs": [{"id": "run-c", "featureId": "coordinator", "agentProfileId": "lead", "status": "running", "liveSession": true, "role": "stage"}]
     }))
     .unwrap();
@@ -152,7 +152,6 @@ fn open_thread(s: &mut State) {
         run_id: Some("run-t2".into()),
         run_status: Some(RunStatus::Running),
         pr: None,
-        session: true,
         machine: None,
         moved_to: None,
         held: false,
@@ -437,7 +436,7 @@ pub const SCENES: &[Scene] = &[
             format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z", secs / 3600, secs / 60 % 60, secs % 60)
         };
         let pr = |n: u64, thread: &str, title: &str, repo: &str, state: &str, checks: Option<&str>, merge: Option<&str>, working: bool, ago: i64| {
-            json!({"id": format!("p{n}"), "featureId": thread, "title": title, "thread": true, "number": n, "url": format!("https://github.com/acme/{repo}/pull/{n}"),
+            json!({"id": format!("p{n}"), "featureId": thread, "title": title, "number": n, "url": format!("https://github.com/acme/{repo}/pull/{n}"),
                 "repository": repo, "state": state, "checks": checks, "mergeable": merge, "working": working, "updatedAt": at(ago)})
         };
         s.chat.pulls_open = true;
@@ -457,7 +456,7 @@ pub const SCENES: &[Scene] = &[
     ("project/pulls-confirm", |s| {
         base(s, true);
         s.chat.pulls_open = true;
-        s.chat.pulls = serde_json::from_value(json!([{"id": "p418", "featureId": "t4", "title": "Fix the double redirect after login", "thread": true, "number": 418,
+        s.chat.pulls = serde_json::from_value(json!([{"id": "p418", "featureId": "t4", "title": "Fix the double redirect after login", "number": 418,
             "url": "https://github.com/acme/api/pull/418", "repository": "api", "state": "open", "checks": "passed", "mergeable": "clean"}]))
         .ok();
         s.chat.pull_confirm = Some("p418".into());

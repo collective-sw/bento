@@ -267,8 +267,8 @@ export async function applyWorkstream(ctx: AppContext, staged: StagedWorkstream)
   }
   if (existing && !existing.movedTo) throw new HandoffRefused("This workstream is already on this machine.", "CARD_EXISTS");
   const existingCards = await ctx.db.select().from(features).where(inArray(features.id, manifest.cards));
-  if (existingCards.some((c) => !c.movedTo)) throw new HandoffRefused("A card of this workstream is already on this machine.", "CARD_EXISTS");
-  if (existing && existing.featureId !== manifest.featureId) throw new HandoffRefused("This workstream's chat is another card here.", "CARD_EXISTS");
+  if (existingCards.some((c) => !c.movedTo)) throw new HandoffRefused("A session of this workstream is already on this machine.", "CARD_EXISTS");
+  if (existing && existing.featureId !== manifest.featureId) throw new HandoffRefused("This workstream's chat is another session here.", "CARD_EXISTS");
 
   if (!manifest.repositories.length) throw new HandoffRefused("The workstream has no repository to move.", "PROJECT_MISSING");
   const project = await projectByKeys(ctx, manifest.repositories.map((r) => r.key));
@@ -306,7 +306,7 @@ export async function applyWorkstream(ctx: AppContext, staged: StagedWorkstream)
     for (const { spec, row } of repoRows) {
       const refs = spec.branches.map((b) => ({ branch: b.branch, head: b.head, workRef: workstreamRef(manifest.handoffId, b.featureId), work: b.work }));
       for (const ref of refs) {
-        if (ref.branch === row.defaultBranch) throw new HandoffRefused(`A card cannot arrive on ${row.name}'s default branch.`, "HANDOFF_INVALID");
+        if (ref.branch === row.defaultBranch) throw new HandoffRefused(`A session cannot arrive on ${row.name}'s default branch.`, "HANDOFF_INVALID");
       }
       const file = staged.bundles.get(spec.name)!;
       await verifyBundleRefs(row.localPath, file, refs);
@@ -416,7 +416,6 @@ export async function applyWorkstream(ctx: AppContext, staged: StagedWorkstream)
           prNumber: f.prNumber,
           pushedHeads: f.pushedHeads,
           parentId: null,
-          standalone: f.standalone,
           kind: f.kind,
           coordinatorId: f.thread ? shared.id : null,
           coordinatorTold: {},

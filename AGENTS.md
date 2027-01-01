@@ -19,9 +19,23 @@ checkout inside the machine, as a remote provider did) in the swarm
 orchestrator. Do not build on them. When you touch one, prefer removing
 it to keeping it working.
 
-A card's board lane (`features.board_stage_id`) is a label a person
-sets. Nothing moves a card, starts an agent, or judges work because of
+A session's board lane (`features.board_stage_id`) is a label a person
+sets. Nothing moves a session, starts an agent, or judges work because of
 a lane.
+
+## A card is a session
+
+There is one kind of thing a person starts: a session, a row of
+`features`. Everything a person or an agent reads says "session", never
+"card". Names in the code and the notes below still say card or feature
+for the same row, and no flag tells two kinds apart.
+
+One filed without an agent (an imported Linear issue, `create_session`,
+`POST /api/features`) is a session nobody has started. Its first message
+starts the project's most recent agent on what was filed
+(`orchestrator/first-run.ts`), and until then it is not a thread, not in
+Sessions, not counted as a session, and never archived as idle: each of
+those asks whether the row has a run.
 
 ## Every new endpoint needs a route check
 
@@ -543,11 +557,11 @@ boot steps out of every run after the first.
 Projects mode gives long conversations in a project
 (chats, which the Mac app calls workstreams) with coordinator agents that
 hand work to threads. Nothing about it is a new
-kind of run. Each chat's coordinator is a session card with
+kind of run. Each chat's coordinator is a session with
 `features.kind = 'coordinator'`, and its runs are ordinary `role:
 "stage"` runs, so the live session, the hold, resume, steering, Stop
-and billing are the card's, unchanged. A thread is a plain session card
-(`standalone`, no stage) with `coordinator_id` and `project_session_id`
+and billing are the card's, unchanged. A thread is a plain session
+with `coordinator_id` and `project_session_id`
 set when a coordinator started it. What every chat shares (goal, links,
 files, memory, instructions, the thread agent, the thread limit) is
 `project_coordinators`, one row per project; what is one chat's own
@@ -575,8 +589,7 @@ and `BENTO_PROJECT_AUTH` (the second is not named TOKEN or KEY, which
 Codex drops from its shell) and its prompt gives the curl command for
 each of `start_thread`, `list_threads`, `read_thread`,
 `message_thread` and `stop_thread` (`routes/project-tools.ts`). A thread to these commands is
-what `listThreads` lists (a session card in no stage), so a session a
-person moved onto the board is out of the coordinator's reach. The
+what `listThreads` lists (every session an agent has worked). The
 project's limit (`max_threads`, 10 unless the chat's settings say
 otherwise) counts threads that are working: one held open between turns
 is not, and `stop_thread` on such a thread releases it rather than
@@ -733,7 +746,8 @@ go first (`finishMergedSession`); one mid turn is not cut off, and the
 its turn is over, because each refresh sees a merge only once. A
 finished session is not closed for good: a message to it reopens it
 and starts the agent on the message, so a thread resolved by its merge
-takes a follow up without a reopen button.
+takes a follow up without a reopen button. One reopened after its merge was
+recorded is not finished by that merge again (`finishMergedSession`).
 
 ## Nothing is pushed unless someone asked, and a merged branch is never published again
 

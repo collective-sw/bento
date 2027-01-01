@@ -58,5 +58,5 @@ export function missingToolMessage(provider: string | undefined, binary: string,
     const how = guide?.installCommand && guide.installCommand !== "true" ? ` Install it with \`${guide.installCommand}\`, then run again.` : " Install it, then run again.";
     return `${name} is not installed on this computer, so the agent never started: Bento runs agents from your PATH and could not find \`${binary}\` on it.${how}`;
   }
-  return `${binary} is not installed in this sandbox, so the agent never started. Its install did not finish, and the next run installs it again. If it keeps failing, the sandbox cannot reach that CLI's installer.`;
+  return `${binary} is not installed in this sandbox, so the agent never started. Its install did not finish, and the next agent to start installs it again. If it keeps failing, the sandbox cannot reach that CLI's installer.`;
 }

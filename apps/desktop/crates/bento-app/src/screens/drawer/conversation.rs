@@ -243,7 +243,7 @@ pub fn view(s: &State, card: &str, thread: bool, t: &Tokens, k: &Kit) -> El {
     if tr.loading && tr.blocks.is_empty() {
         c = c.child(label("Loading the conversation.", 12.0, 400.0, t.faint));
     } else if tr.blocks.is_empty() && tr.live.is_none() && waiting.is_empty() {
-        c = c.child(label("No runs yet.", 12.0, 400.0, t.faint).wrap());
+        c = c.child(label("No agent has started yet. Send a message to start one.", 12.0, 400.0, t.faint).wrap());
     }
     c = c.child(el().key("transcript-end").w_full().h(1.0).on_layout_tx(|s: &mut State, r: [f32; 4], tx: &mut Tx| {
         s.enter_window(tx);

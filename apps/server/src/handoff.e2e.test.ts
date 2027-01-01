@@ -154,7 +154,7 @@ async function transcript(server: Server, featureId: string) {
 
 async function worktreeOf(server: Server, featureId: string): Promise<string> {
   const [card] = await server.ctx.db.select().from(features).where(eq(features.id, featureId));
-  assert.ok(card, "the card exists");
+  assert.ok(card, "the session exists");
   const [repo] = await server.ctx.db.select().from(repositories).where(eq(repositories.projectId, card.projectId));
   return server.ctx.worktrees.worktreePath(featureId, repo!.name);
 }
@@ -171,7 +171,7 @@ async function head(repo: string, branch: string): Promise<string> {
 /** Check, export, import and complete, as the desktop app relays it. Returns the archive. */
 async function move(from: Server, to: Server, featureId: string): Promise<{ archive: Buffer; handoffId: string }> {
   const plan = await json<Record<string, unknown> & { refusal: string | null }>(await from.app.request(`/api/features/${featureId}/handoff`));
-  assert.equal(plan.refusal, null, "the card can move");
+  assert.equal(plan.refusal, null, "the session can move");
   const check = await json<{ ok: boolean; fullBundle: string[]; items: { status: string; message: string }[] }>(
     await post(to, "/api/handoff/check", { plan, source: from.name }),
   );
@@ -222,7 +222,7 @@ test("a card moves to another machine, works there, and comes back", { timeout: 
   const projectA = await makeProject(a);
   await makeProject(b);
   const card = await json<{ id: string }>(
-    await post(a, "/api/features", { projectId: projectA, title: "Move me", description: "a card that travels" }),
+    await post(a, "/api/features", { projectId: projectA, title: "Move me", description: "a session that travels" }),
   );
   const profile = await json<{ id: string }>(await post(a, "/api/profiles", { name: "Mover", cli: "fake", model: "fake-1" }));
   const firstRun = await runToEnd(a, card.id, profile.id, "ARTIFACT remember the word PELICAN");
@@ -297,11 +297,11 @@ test("a card moves to another machine, works there, and comes back", { timeout: 
   const worktreeBack = await worktreeOf(a, card.id);
   assert.deepEqual(await status(worktreeBack), statusB);
   assert.equal(await readFile(path.join(worktreeBack, "from-b.txt"), "utf8"), "untracked on b\n");
-  assert.equal(await readFile(path.join(worktreeBack, "local.env"), "utf8"), "KEY=a\n", "a's ignored files are still there when the card comes back");
+  assert.equal(await readFile(path.join(worktreeBack, "local.env"), "utf8"), "KEY=a\n", "a's ignored files are still there when the session comes back");
   assert.equal(await readFile(path.join(worktreeBack, "deps", "pkg", "index.js"), "utf8"), "installed on a\n");
   assert.equal(await readFile(path.join(worktreeB, "local.env"), "utf8").catch(() => null), null, "and never went to b");
   const [back] = await a.ctx.db.select().from(features).where(eq(features.id, card.id));
-  assert.equal(back!.movedTo, null, "a's pointer was replaced by the card");
+  assert.equal(back!.movedTo, null, "a's pointer was replaced by the session");
   const [pointer] = await b.ctx.db.select().from(features).where(eq(features.id, card.id));
   assert.equal(pointer!.movedTo, "a", "b holds the pointer now");
 
@@ -346,7 +346,7 @@ test("a failed import leaves the source usable once the move is cancelled", { ti
   assert.equal(((await busy.json()) as { code: string }).code, "CARD_MOVING");
 
   const removed = await a.app.request(`/api/features/${card.id}`, { method: "DELETE" });
-  assert.equal(removed.status, 409, "a card in flight cannot be deleted");
+  assert.equal(removed.status, 409, "a session in flight cannot be deleted");
   assert.equal(((await removed.json()) as { code: string }).code, "CARD_MOVING");
   const linked = await post(a, `/api/features/${card.id}/link-pr`, { prNumber: 7 });
   assert.equal(linked.status, 409, "nor relinked");

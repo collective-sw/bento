@@ -121,7 +121,6 @@ export const featureRow = z
     prNumber: z.number().int().nullable(),
     pushedHeads: z.record(z.record(z.string().max(100))),
     parentId: uuid.nullable(),
-    standalone: z.boolean(),
     kind: z.literal("card"),
     createdAt: date,
     updatedAt: date,
@@ -303,7 +302,7 @@ export class HandoffRefused extends Error {
  * stage or agent the manifest lists.
  */
 export function validateArchive(m: Manifest, r: HandoffRows): void {
-  if (r.feature.id !== m.featureId) throw new HandoffRefused("The archive's card does not match its manifest.");
+  if (r.feature.id !== m.featureId) throw new HandoffRefused("The archive's session does not match its manifest.");
   const stageIds = new Set(m.stages.map((s) => s.id));
   const profileIds = new Set(m.profiles.map((p) => p.id));
   validateCardRows(m.featureId, r, stageIds, profileIds);
@@ -314,13 +313,13 @@ export function validateArchive(m: Manifest, r: HandoffRows): void {
   if (artifactIds.size !== r.artifacts.filter((a) => a.stored).length) throw new HandoffRefused("The manifest lists an artifact the archive does not hold.");
   const sessions = new Set(r.runs.map((run) => run.cliSessionId).filter(Boolean));
   for (const session of m.sessions) {
-    if (!sessions.has(session.sessionId)) throw new HandoffRefused("The manifest lists a session no run of the card used.");
+    if (!sessions.has(session.sessionId)) throw new HandoffRefused("The manifest lists an agent session this one never used.");
   }
   const names = new Set<string>();
   for (const repo of m.repositories) {
     if (names.has(repo.name)) throw new HandoffRefused("The manifest repeats a repository.");
     names.add(repo.name);
-    if (repo.branch !== (r.feature.followUpBranch ?? r.feature.branchName)) throw new HandoffRefused("A repository's branch is not the card's.");
+    if (repo.branch !== (r.feature.followUpBranch ?? r.feature.branchName)) throw new HandoffRefused("A repository's branch is not the session's.");
   }
 }
 
@@ -334,7 +333,7 @@ function validateCardRows(
   const runIds = new Set(r.runs.map((run) => run.id));
   if (runIds.size !== r.runs.length) throw new HandoffRefused("The archive repeats a run.");
   const foreign = (what: string) => {
-    throw new HandoffRefused(`The archive holds ${what} of another card.`);
+    throw new HandoffRefused(`The archive holds ${what} of another session.`);
   };
   for (const run of r.runs) {
     if (run.featureId !== card) foreign("a run");
@@ -342,7 +341,7 @@ function validateCardRows(
     if (!profileIds.has(run.agentProfileId)) throw new HandoffRefused("A run names an agent the manifest does not list.");
   }
   for (const lane of [r.feature.currentStageId, r.feature.boardStageId]) {
-    if (lane && !stageIds.has(lane)) throw new HandoffRefused("The card's lane is not in the manifest.");
+    if (lane && !stageIds.has(lane)) throw new HandoffRefused("The session's lane is not in the manifest.");
   }
   const seqs = new Set<string>();
   for (const event of r.runEvents) {
@@ -494,7 +493,7 @@ export function validateWorkstream(m: WorkstreamManifest, r: WorkstreamRows): vo
   if (r.session.id !== m.sessionId || r.session.featureId !== m.featureId) throw new HandoffRefused("The archive's chat does not match its manifest.");
   if (m.cards[0] !== m.featureId) throw new HandoffRefused("The manifest does not start with the chat's card.");
   const cardIds = new Set(m.cards);
-  if (cardIds.size !== m.cards.length || r.cards.length !== m.cards.length) throw new HandoffRefused("The archive's cards do not match its manifest.");
+  if (cardIds.size !== m.cards.length || r.cards.length !== m.cards.length) throw new HandoffRefused("The archive's sessions do not match its manifest.");
   const stageIds = new Set(m.stages.map((s) => s.id));
   const profileIds = new Set(m.profiles.map((p) => p.id));
   for (const id of [r.session.coordinatorProfileId, r.project.threadProfileId]) {
@@ -504,21 +503,21 @@ export function validateWorkstream(m: WorkstreamManifest, r: WorkstreamRows): vo
   const byCard = new Map<string, WorkstreamCardRows>();
   for (const card of r.cards) {
     const f = card.feature;
-    if (!cardIds.has(f.id) || byCard.has(f.id)) throw new HandoffRefused("The archive holds a card its manifest does not list.");
+    if (!cardIds.has(f.id) || byCard.has(f.id)) throw new HandoffRefused("The archive holds a session its manifest does not list.");
     byCard.set(f.id, card);
     const coordinator = f.id === m.featureId;
-    if (coordinator !== (f.kind === "coordinator")) throw new HandoffRefused("The archive's chat card is not the one its manifest names.");
-    if (coordinator ? f.projectSessionId !== null || f.thread : f.projectSessionId !== m.sessionId || !f.standalone) {
-      throw new HandoffRefused("The archive holds a card of another workstream.");
+    if (coordinator !== (f.kind === "coordinator")) throw new HandoffRefused("The archive's chat is not the one its manifest names.");
+    if (coordinator ? f.projectSessionId !== null || f.thread : f.projectSessionId !== m.sessionId) {
+      throw new HandoffRefused("The archive holds a session of another workstream.");
     }
-    if (f.parentId !== null) throw new HandoffRefused("A card of a workstream names a parent card.");
+    if (f.parentId !== null) throw new HandoffRefused("A session of a workstream names a parent.");
     const runIds = validateCardRows(f.id, card, stageIds, profileIds);
     for (const id of runIds) {
       if (allRuns.has(id)) throw new HandoffRefused("The archive repeats a run.");
       allRuns.add(id);
     }
     for (const message of card.messages) {
-      if (message.sourceFeatureId && !cardIds.has(message.sourceFeatureId)) throw new HandoffRefused("A message names a card of another workstream.");
+      if (message.sourceFeatureId && !cardIds.has(message.sourceFeatureId)) throw new HandoffRefused("A message names a session of another workstream.");
     }
     const told = f.coordinatorTold;
     if (told.event && !card.runEvents.some((e) => e.runId === told.event!.runId && e.seq === told.event!.seq)) {
@@ -537,7 +536,7 @@ export function validateWorkstream(m: WorkstreamManifest, r: WorkstreamRows): vo
   if (artifactIds.size !== stored.length || artifactIds.size !== m.artifacts.length) throw new HandoffRefused("The manifest lists an artifact the archive does not hold.");
   for (const session of m.sessions) {
     const card = byCard.get(session.featureId);
-    if (!card || !card.runs.some((run) => run.cliSessionId === session.sessionId)) throw new HandoffRefused("The manifest lists a session no run of its card used.");
+    if (!card || !card.runs.some((run) => run.cliSessionId === session.sessionId)) throw new HandoffRefused("The manifest lists an agent session none of its sessions used.");
   }
   if (new Set(m.sessions.map((s) => s.sessionId)).size !== m.sessions.length) throw new HandoffRefused("The manifest repeats a session.");
   if (new Set(m.files.map((f) => f.id)).size !== m.files.length || new Set(m.files.map((f) => f.name)).size !== m.files.length) {
@@ -550,18 +549,18 @@ export function validateWorkstream(m: WorkstreamManifest, r: WorkstreamRows): vo
     names.add(repo.name);
     const seen = new Set<string>();
     for (const branch of repo.branches) {
-      if (seen.has(branch.featureId)) throw new HandoffRefused("A repository repeats a card.");
+      if (seen.has(branch.featureId)) throw new HandoffRefused("A repository repeats a session.");
       seen.add(branch.featureId);
       const feature = byCard.get(branch.featureId)?.feature;
-      if (!feature || (feature.followUpBranch ?? feature.branchName) !== branch.branch) throw new HandoffRefused("A repository's branch is not its card's.");
+      if (!feature || (feature.followUpBranch ?? feature.branchName) !== branch.branch) throw new HandoffRefused("A repository's branch is not its session's.");
     }
     // Every repository carries the same cards, so each card's workspace is whole.
     const set = [...seen].sort().join(",");
-    if (carried !== null && carried !== set) throw new HandoffRefused("The repositories carry different cards.");
+    if (carried !== null && carried !== set) throw new HandoffRefused("The repositories carry different sessions.");
     carried = set;
   }
   if (new Set(m.repositories.flatMap((r) => r.branches.map((b) => b.branch))).size !== (carried ? carried.split(",").length : 0)) {
-    throw new HandoffRefused("Two cards of the archive share a branch.");
+    throw new HandoffRefused("Two sessions of the archive share a branch.");
   }
 }
 

@@ -51,13 +51,13 @@ fn help(name: &str) -> &'static str {
             "Used by DeepSeek Harness, opencode, and pi when running DeepSeek models against DeepSeek's own API. Create one in the DeepSeek platform console."
         }
         "OPENCODE_API_KEY" => {
-            "Used by opencode when a model starts with opencode-go/, so runs spend your OpenCode Go plan. Create a personal API key in the OpenCode Console, in the workspace that has Go. Go covers only the person who subscribes, so keep it personal rather than sharing it with your team. You can also connect your OpenCode account under Personal subscriptions instead of saving a key."
+            "Used by opencode when a model starts with opencode-go/, so agents spend your OpenCode Go plan. Create a personal API key in the OpenCode Console, in the workspace that has Go. Go covers only the person who subscribes, so keep it personal rather than sharing it with your team. You can also connect your OpenCode account under Personal subscriptions instead of saving a key."
         }
         "META_API_KEY" => {
             "Used by Muse Code, whichever Muse Spark model it runs. Create one in the Meta AI developer console. Muse Code signs in with a browser everywhere else and can only run headlessly against this key."
         }
         "AI_GATEWAY_API_KEY" => {
-            "Used by fx, and by opencode, pi, and Codex when a model is prefixed with vercel/. Create one in the Vercel AI Gateway dashboard. Gateway bills every model through this key, so those runs need no Anthropic or OpenAI key of their own. To use a vendor key instead, pick pi or opencode without the vercel/ prefix."
+            "Used by fx, and by opencode, pi, and Codex when a model is prefixed with vercel/. Create one in the Vercel AI Gateway dashboard. Gateway bills every model through this key, so those agents need no Anthropic or OpenAI key of their own. To use a vendor key instead, pick pi or opencode without the vercel/ prefix."
         }
         "OLLAMA_API_KEY" => {
             "Used by Claude Code, opencode, and DeepSeek Harness when an agent's model starts with ollama/. Create one in your ollama.com account to run on Ollama Cloud. A server of your own, set as the Ollama base URL, may not need one."
@@ -205,7 +205,7 @@ fn roster(s: &State, t: &Tokens, k: &Kit) -> El {
                 let remove = move |s: &mut State, _: &mut Tx| {
                     s.settings.confirm = Some(Confirm {
                         title: format!("Remove {name}?"),
-                        description: "Its recorded runs and transcripts go with it, and that cannot be undone. Board stages and swarms using it will need another agent. Cards keep their history.".into(),
+                        description: "Its transcripts go with it, and that cannot be undone. Board stages and swarms using it will need another agent. Sessions keep their history.".into(),
                         label: "Remove agent",
                         danger: true,
                         action: Pending::RemoveProfile(id.clone()),
@@ -253,7 +253,7 @@ fn roster(s: &State, t: &Tokens, k: &Kit) -> El {
 pub(super) fn keys(s: &State, t: &Tokens, k: &Kit) -> El {
     let a = &s.settings.agents;
     let mut p = panel("agents-keys", t).child(title_row("Model provider keys", None, t)).child(note(
-        "Keys are encrypted and personal by default. Your stage runs use your keys first; shared keys serve other runs. A personal key uses only your own endpoint settings.",
+        "Keys are encrypted and personal by default. Agents you start use your keys first; shared keys serve the rest. A personal key uses only your own endpoint settings.",
         t,
     ));
     let secrets = match &a.secrets {

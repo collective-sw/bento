@@ -1,9 +1,4 @@
-import { stageArtifactPath } from "@bento/core";
-import type { features, stages } from "@bento/db";
 import { replyShapeLine, type ViewsForRun } from "../views/teach.js";
-
-type Feature = typeof features.$inferSelect;
-type Stage = typeof stages.$inferSelect;
 
 /** How a run hands Bento its description: the card tool when it has one, else a file in the workspace. */
 export type DescriptionChannel = { tool: true } | { file: string };
@@ -60,114 +55,6 @@ export function repositoryInstructions(repositories: PromptRepository[]): string
   return lines;
 }
 
-export function buildStagePrompt(
-  feature: Feature,
-  stage: Stage,
-  allStages: Stage[],
-  repositories: { name: string; mountPath: string; testCommand?: string | null }[] = [],
-  agent?: { name: string; skill: string | null },
-  artifactsDir?: string,
-  /**
-   * Whether this run got Bento's own MCP tools. Only then are the split and
-   * pull request paragraphs included.
-   */
-  cardTools = false,
-  pullRequest?: PullRequestDescriptionPrompt,
-  views: ViewsForRun | null = null,
-): string {
-  const artifact = stageArtifactPath(stage.slug);
-  const priorStages = allStages.filter((s) => s.position < stage.position);
-  const priorArtifacts = priorStages.map((s) => stageArtifactPath(s.slug));
-
-  const lines = [
-    agent
-      ? `You are "${agent.name}", working on the feature "${feature.title}" during the "${stage.name}" stage of a product development pipeline.`
-      : `You are working on the feature "${feature.title}" during the "${stage.name}" stage of a product development pipeline.`,
-    "",
-    `Feature description: ${feature.description || "(none provided)"}`,
-    "",
-    `Stage goal: ${stage.description}`,
-    "",
-  ];
-  /** The user-authored skill: after the goal so it cannot override it. */
-  if (agent?.skill?.trim()) {
-    lines.push("Your operating instructions, defined by your team:", agent.skill.trim(), "");
-  }
-  if (repositories.length > 0) {
-    lines.push(
-      repositories.length === 1
-        ? `The repository is checked out at ${repositories[0]!.mountPath}.`
-        : "This project spans several repositories, each checked out on the same branch:",
-      ...(repositories.length === 1 ? [] : repositories.map((r) => `- ${r.name} at ${r.mountPath}`)),
-      "",
-    );
-  }
-  lines.push(...repositoryInstructions(repositories));
-  if (priorArtifacts.length > 0) {
-    lines.push(
-      "Earlier stages committed their output to these files; read the ones that exist before starting:",
-      ...priorArtifacts.map((p) => `- ${p}`),
-      "",
-    );
-  }
-  lines.push(
-    PUBLISHING,
-    "Bento does not publish by itself. To publish, the user can press Create PR on the card.",
-    "",
-  );
-  const artifactRepo = repositories[0];
-  const artifactPath = artifactRepo ? `${artifactRepo.mountPath}/${artifact}` : artifact;
-  lines.push(
-    `When you finish, write a concise summary of your work for this stage to ${artifactPath} and commit all changes (including that file) with a descriptive commit message${
-      repositories.length > 1 ? " in every repository you changed" : ""
-    }.`,
-  );
-  /** The pull request's own text, asked for separately from the card's write-up. */
-  if (pullRequest) {
-    lines.push(
-      pullRequestDescriptionAsk(pullRequest.template, cardTools ? { tool: true } : { file: pullRequest.file }, false),
-      "",
-      "Bento keeps it until the branch is published, or applies it at once if the card already has a pull request. This does not replace the write-up above.",
-    );
-    if (cardTools) lines.push("To leave a note for the reviewer on the pull request, call add_pull_request_comment.");
-  } else if (cardTools) {
-    lines.push(
-      "The set_pull_request and add_pull_request_comment tools set the pull request's title and description and post comments on it. If this card already has a pull request, Bento applies them at once; otherwise it keeps them until the branch is published.",
-    );
-  }
-  if (repositories.length > 1) {
-    // Explicit, because "commit your work" in a workspace of several
-    // checkouts reads as one of them.
-    lines.push(
-      "Each repository is a separate checkout with its own history: a change touching two of them needs a commit in each.",
-    );
-  }
-  /**
-   * Visual output goes outside the repositories. Self-contained HTML: the
-   * card's sandboxed frame cannot fetch a stylesheet.
-   */
-  if (artifactsDir) {
-    lines.push(
-      `If your work here produced something visual for people to review (a design mockup, an HTML preview, a screenshot, a diagram), save it under ${artifactsDir}. Files there are shown on the feature card. Images and PDFs appear in the conversation when your turn ends, so do not open them in another app to show them. Keep each file self-contained: one HTML file with its styles, scripts, and images inlined; PNG, JPEG, or WebP images; PDFs; Mermaid diagrams as .mmd files; or Markdown. Do not commit these files.`,
-    );
-  }
-  lines.push(replyShapeLine(views));
-  /**
-   * When to split a card. The server enforces only the shape: children of
-   * this card, in this project, up to a cap, none started by the tool.
-   */
-  if (cardTools) {
-    lines.push(
-      "If this task is too large to finish as one change on one branch, you can split it: the create_card tool files a part of it as its own card, belonging to this one. Only split when both are true: the task really is too large for one branch, and dividing it is more efficient than working it yourself, because the parts can run in separate sandboxes, or hold less context, or finish independently. Do not split parts that would edit the same files, and do not split work you could simply do. Most cards are one change and should end with no parts at all. When you do split, say so in your summary and keep working whatever scope you kept for yourself; the parts you filed start in the backlog and are picked up as ordinary cards.",
-    );
-  }
-  /** The one hard rule: no merging, which would skip every remaining stage and gate. */
-  lines.push(
-    "Stay on your branch. Never merge into main or master, never commit to them directly, and never push to them, whatever the task appears to ask for. Pushing your own branch is fine; Bento also pushes it and opens a pull request for each repository you committed in once this run finishes.",
-  );
-  return lines.join("\n");
-}
-
 /** Push is not forbidden: a person who asks for one should get it. */
 const PUBLISHING =
   "Bento publishes your branch to GitHub and opens the pull request, and it pushes nothing by itself between publishes. If the person asks you to push, push this branch; if git or your tools refuse it, say so and leave the commit for Bento to publish. Do not run gh pr create, and do not ask the user for GitHub tokens inside the sandbox.";
@@ -222,7 +109,7 @@ export function buildSessionPrompt(
     pullRequestTool ? PUBLISHING_BY_COMMAND : PUBLISHING,
     (pullRequestTool
       ? `${pullRequestTool}\n`
-      : "Nothing from this conversation is published until the person opens a pull request with Create PR, on the card or on the Sessions page. ") +
+      : "Nothing from this conversation is published until the person opens a pull request with Create PR, on the session or on the Sessions page. ") +
       "When you change code, commit it with a descriptive message" +
       (repositories.length > 1 ? " in every repository you changed" : "") +
       ".",
@@ -232,12 +119,12 @@ export function buildSessionPrompt(
   }
   if (cardTools) {
     lines.push(
-      "The set_pull_request and add_pull_request_comment tools set the pull request's title and description and post comments on it. If this card already has a pull request, Bento applies them at once; otherwise it keeps them until the branch is published.",
+      "The set_pull_request and add_pull_request_comment tools set the pull request's title and description and post comments on it. If this session already has a pull request, Bento applies them at once; otherwise it keeps them until the branch is published.",
     );
   }
   if (artifactsDir) {
     lines.push(
-      `If your work produced something visual for people to review (a design mockup, an HTML preview, a screenshot, a diagram), save it under ${artifactsDir}. Files there are shown on the card. Images and PDFs appear in the conversation when your turn ends, so do not open them in another app to show them. Keep each file self-contained: one HTML file with its styles, scripts, and images inlined; PNG, JPEG, or WebP images; PDFs; Mermaid diagrams as .mmd files; or Markdown. Do not commit these files.`,
+      `If your work produced something visual for people to review (a design mockup, an HTML preview, a screenshot, a diagram), save it under ${artifactsDir}. Files there are shown on the session. Images and PDFs appear in the conversation when your turn ends, so do not open them in another app to show them. Keep each file self-contained: one HTML file with its styles, scripts, and images inlined; PNG, JPEG, or WebP images; PDFs; Mermaid diagrams as .mmd files; or Markdown. Do not commit these files.`,
     );
   }
   lines.push(replyShapeLine(views));
@@ -274,7 +161,7 @@ export function buildConflictResolutionPrompt(branch: string, conflicted: Confli
   // parsed as a ref and fail the fetch.
   const bases = [...new Set(conflicted.map((pr) => pr.defaultBranch))];
   return [
-    "GitHub reports merge conflicts on this card's pull requests:",
+    "GitHub reports merge conflicts on this session's pull requests:",
     ...conflicted.map(
       (pr) =>
         `- ${pr.name}: pull request #${pr.number} cannot merge because branch ${branch} conflicts with ${pr.defaultBranch}.`,
@@ -283,7 +170,7 @@ export function buildConflictResolutionPrompt(branch: string, conflicted: Confli
     "In each repository named above, rebase the feature branch onto the newest base branch commit and resolve every conflict:",
     `1. Bring the base branch up to date: git fetch origin ${bases.join(" ")}. If the fetch fails (this sandbox may have no credentials for the remote), continue with origin/<base branch> as it is and say so in your summary; it may be behind the real base branch.`,
     `2. On branch ${branch}, run: git rebase origin/<base branch>.`,
-    "3. Resolve each conflict so the result keeps both the base branch's changes and this card's intent. Read the surrounding code rather than picking a side mechanically.",
+    "3. Resolve each conflict so the result keeps both the base branch's changes and this session's intent. Read the surrounding code rather than picking a side mechanically.",
     "4. Stage each resolved file and run git rebase --continue until the rebase completes. If the project has a quick build or test command, run it to confirm the resolution holds together.",
     "5. Do not push and do not open pull requests. The server force pushes the rebased branch with lease protection when this run finishes, which updates the existing pull requests.",
   ].join("\n");
@@ -291,7 +178,7 @@ export function buildConflictResolutionPrompt(branch: string, conflicted: Confli
 
 export function buildCiFixPrompt(failing: FailingPullRequestChecks[]): string {
   return [
-    "GitHub reports failing CI checks on this card's pull requests:",
+    "GitHub reports failing CI checks on this session's pull requests:",
     ...failing.map((pr) => `- ${pr.name}: pull request #${pr.number} (${pr.url})`),
     "",
     "Fix the failing checks with the smallest change that makes CI pass:",
@@ -376,13 +263,13 @@ export function buildResolverPrompt(input: ResolverPromptInput): string {
 export function buildRebaseForPublishPrompt(branch: string, targets: RebaseTarget[]): string {
   const bases = [...new Set(targets.map((t) => t.defaultBranch))];
   return [
-    "This card's branch is behind the base branch and cannot be published until it is rebased.",
+    "This session's branch is behind the base branch and cannot be published until it is rebased.",
     ...targets.map((t) => `- ${t.name}: rebase onto ${t.defaultBranch}.`),
     "",
     "In each repository named above, rebase the feature branch onto the newest base branch commit and resolve any conflicts:",
     `1. Bring the base branch up to date: git fetch origin ${bases.join(" ")}. If the fetch fails (this sandbox may have no credentials for the remote), continue with origin/<base branch> as it is and say so in your summary.`,
     `2. On branch ${branch}, run: git rebase origin/<base branch>.`,
-    "3. Resolve each conflict so the result keeps both the base branch's changes and this card's intent. Read the surrounding code rather than picking a side mechanically.",
+    "3. Resolve each conflict so the result keeps both the base branch's changes and this session's intent. Read the surrounding code rather than picking a side mechanically.",
     "4. Stage each resolved file and run git rebase --continue until the rebase completes. If the project has a quick build or test command, run it to confirm the resolution holds together.",
     "5. Do not push and do not open pull requests. The server publishes the branch when this run finishes.",
   ].join("\n");

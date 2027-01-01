@@ -24,12 +24,10 @@ pub fn button(s: &State, machine: Option<&str>, feature: &str, title: &str, key:
     Some(icons::button(&icons::MOVE, name).on_press(move |s: &mut State| handoff::open(s, machine.as_deref(), &feature, &title)).build(k).key(key.to_owned()))
 }
 
-/// What moves, in words: "card" or "workstream".
+/// What moves, in words: "session" or "workstream".
 fn noun(m: &Sheet) -> &'static str {
     if m.workstream.is_some() {
         "workstream"
-    } else if matches!(&m.plan, Some(Ok(p)) if !p.standalone) {
-        "card"
     } else {
         "session"
     }
@@ -105,7 +103,7 @@ fn subject(s: &State, m: &Sheet, dest: &str, t: &Tokens) -> El {
     let mut about = format!("{}{} on {from}", what[..1].to_uppercase(), &what[1..]);
     match &m.plan {
         Some(Ok(p)) if m.workstream.is_some() && !p.threads.is_empty() => about.push_str(&format!(" · {}", plural(p.threads.len(), "thread", "threads"))),
-        Some(Ok(p)) if m.workstream.is_none() && p.turns > 0 => about.push_str(&format!(" · {}", plural(p.turns as usize, "run", "runs"))),
+        Some(Ok(p)) if m.workstream.is_none() && p.turns > 0 => about.push_str(&format!(" · {}", plural(p.turns as usize, "turn", "turns"))),
         _ => {}
     }
     let carries = if m.workstream.is_some() {
@@ -242,7 +240,7 @@ fn refusals(plan: &HandoffPlan, check: &HandoffCheck, t: &Tokens) -> El {
         items = items.child(item_row(&format!("move-item-{n}"), i.status, &i.message, t));
     }
     if check.already_here {
-        let words = if plan.is_workstream() { "The workstream is already there." } else { "The card is already there." };
+        let words = if plan.is_workstream() { "The workstream is already there." } else { "The session is already there." };
         items = items.child(item_row("move-already", CheckStatus::Ok, words, t));
     }
     items
@@ -369,7 +367,7 @@ pub const SCENES: &[crate::pages::Scene] = &[
     ("move/moving", |s| scene(s, Phase::Moving(Step::Sending(18_400_000)), clean())),
     ("move/setting-up", |s| scene(s, Phase::Moving(Step::SettingUp), clean())),
     ("move/failed", |s| {
-        scene(s, Phase::Failed("devbox refused the archive: the bundle for bento does not hold the commit the card is on. (HTTP 400)".into()), clean())
+        scene(s, Phase::Failed("devbox refused the archive: the bundle for bento does not hold the commit the session is on. (HTTP 400)".into()), clean())
     }),
     ("move/unfinished", |s| scene(s, Phase::Unfinished("Bento cannot reach this Mac's server right now.".into()), clean())),
     ("move/waiting", |s| scene(s, Phase::Waiting { stopping: false }, clean())),
@@ -418,7 +416,7 @@ fn workstream_plan() -> HandoffPlan {
             "agent": {"name": "Codex", "cli": "codex", "model": "gpt-5-codex"}, "carriesBranch": !finished})
     };
     serde_json::from_value(serde_json::json!({
-        "kind": "workstream", "sessionId": "s1", "featureId": "coordinator", "title": "Public API launch", "standalone": true, "stage": null,
+        "kind": "workstream", "sessionId": "s1", "featureId": "coordinator", "title": "Public API launch", "stage": null,
         "refusal": null, "agentWorking": false, "workingThread": null, "version": "0.9.4", "migrations": 91, "format": 2,
         "agent": {"name": "Claude Code", "cli": "claude-code", "model": "claude-fable-5-2"},
         "profiles": [{"name": "Claude Code", "cli": "claude-code"}, {"name": "Codex", "cli": "codex"}], "stages": [], "mcpServers": [],
@@ -457,7 +455,7 @@ fn scene(s: &mut State, phase: Phase, check: HandoffCheck) {
 
 fn plan() -> HandoffPlan {
     serde_json::from_value(serde_json::json!({
-        "featureId": "webhooks", "title": "Retry failed webhook deliveries", "standalone": true, "stage": null, "refusal": null,
+        "featureId": "webhooks", "title": "Retry failed webhook deliveries", "stage": null, "refusal": null,
         "agentWorking": false, "version": "0.9.4", "migrations": 90, "format": 1,
         "agent": {"name": "Software Engineer", "cli": "claude-code", "model": "claude-sonnet-5"},
         "profiles": [{"name": "Software Engineer", "cli": "claude-code"}], "stages": [], "mcpServers": ["linear"],

@@ -7,7 +7,7 @@ import { bodyLimit } from "hono/body-limit";
 import { messageAttachments, stashRunInputs } from "../message-attachments.js";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { TERMINAL_RUN_STATUSES, WORKSPACE_ARTIFACT_DIR, agentCli, checkAgentPairing, modelGuidanceFor } from "@bento/core";
+import { TERMINAL_RUN_STATUSES, WORKSPACE_ARTIFACT_DIR, agentCli, checkAgentPairing, modelGuidanceFor, sessionTitle } from "@bento/core";
 import {
   agentProfiles,
   agentRuns,
@@ -40,7 +40,6 @@ import { ACTIVE_RUN_STATUSES, NO_REPOSITORIES, projectHasRepositories, startRunI
 import { enqueueRun } from "../orchestrator/queue.js";
 import { NOT_COORDINATOR, bareProfileFor } from "../orchestrator/project-chat.js";
 import { defaultFeatureBranch } from "../orchestrator/feature-lifecycle.js";
-import { sessionTitle } from "../orchestrator/session-card.js";
 import { UNKNOWN_AGENT, ownedProfile } from "../orchestrator/agent-switch.js";
 import { duplicateRepositoryLocation, repositoryKey, sameRepositoryLocation, withoutCredentials } from "../repository-identity.js";
 import { projectAnalytics, resolveAnalyticsWindow } from "../project-analytics.js";
@@ -679,9 +678,8 @@ export function projectRoutes(ctx: AppContext) {
       return c.json({ sessions, archivedCount: Number(archivedTotal?.n ?? 0) });
     })
     /**
-     * Starts a conversation without a stage: a standalone backlog card, so
-     * nothing publishes or gates (`isSessionCard`). The run names the first
-     * stage only because every card run names one. The agent is a bare one
+     * Starts a session in the backlog, with an agent on it. The run names the
+     * first lane only because every run names one. The agent is a bare one
      * with that tool and model, reused or created.
      */
     .post("/:id/sessions", bodyLimit({ maxSize: 12 * 1024 * 1024 }), zValidator("json", startSession), async (c) => {
@@ -732,7 +730,6 @@ export function projectRoutes(ctx: AppContext) {
           pipelineId: pipeline.id,
           title,
           description: body.prompt,
-          standalone: true,
           browser: body.browser ?? null,
           branchName: defaultFeatureBranch({ id: featureId, title }),
         })
@@ -910,7 +907,7 @@ export function projectRoutes(ctx: AppContext) {
         .limit(1);
       if (working) {
         return c.json(
-          { error: "an agent is still working a card here; wait for it to finish or cancel it first" },
+          { error: "an agent is still working a session here; wait for it to finish or cancel it first" },
           409,
         );
       }

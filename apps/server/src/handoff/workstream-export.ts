@@ -99,7 +99,7 @@ export function workstreamRefusal(session: Session, cards: Feature[], project: {
   if (cards[0]?.id !== session.featureId) return "This workstream's chat is missing, so it cannot move.";
   const moved = cards.find((c) => c.movedTo);
   if (moved) return `${moved.title} is already on ${moved.movedTo}, so this workstream cannot move as a whole.`;
-  if (project.executor !== "server") return "This project's runs are held for a runner, so its workstreams cannot move.";
+  if (project.executor !== "server") return "This project's work is held for a runner, so its workstreams cannot move.";
   return null;
 }
 
@@ -228,7 +228,6 @@ export async function workstreamPlan(
     sessionId: session.id,
     featureId: coordinator.id,
     title: coordinator.title,
-    standalone: true,
     status: coordinator.status,
     stage: null,
     refusal,

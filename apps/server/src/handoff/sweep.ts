@@ -33,7 +33,7 @@ export async function reapMovedCardWorkspaces(ctx: AppContext, now = new Date())
         if (still) await ctx.worktrees.removeWorkspace(repos, card.id);
       });
     } catch (err) {
-      console.warn(`could not remove the worktree of moved card ${card.id}:`, err);
+      console.warn(`could not remove the worktree of moved session ${card.id}:`, err);
     }
   }
 }

@@ -359,7 +359,7 @@ pub fn apply(s: &mut State, m: Msg) {
             s.busy = false;
             match result {
                 Ok(()) => s.toast(format!("Deleted “{}”.", clip_title(&title))),
-                Err(e) if e.is_not_found() => s.toast("That card was already deleted."),
+                Err(e) if e.is_not_found() => s.toast("That session was already deleted."),
                 Err(e) => {
                     s.toast(err(e));
                     return;

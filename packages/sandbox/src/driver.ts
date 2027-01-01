@@ -203,7 +203,7 @@ export async function reportToolchainMissing(
   machine: string,
 ): Promise<void> {
   await say(
-    `Could not install ${failure.missing.join(", ")} in this sandbox. Cards that use those agents will fail to start until an install succeeds, which the next run tries again.`,
+    `Could not install ${failure.missing.join(", ")} in this sandbox. Sessions that use those agents will fail to start until an install succeeds, which the next agent to start tries again.`,
   );
   try {
     await spec.onToolchainMissing?.(failure);

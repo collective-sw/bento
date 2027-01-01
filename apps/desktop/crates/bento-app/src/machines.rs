@@ -703,7 +703,7 @@ mod tests {
         let wait = |s: &mut State, connected: bool| {
             let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while s.machines.info["m"].can_publish != Some(connected) {
-                assert!(std::time::Instant::now() < end, "the card says so");
+                assert!(std::time::Instant::now() < end, "the session says so");
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 crate::data::drain(s);
             }

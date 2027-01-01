@@ -71,9 +71,9 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.screen == state::Screen::Board
         && !screens::onboarding::visible(s)
         && !s.onboarding.warning
-        && shortcuts::new_card_on_board(ev, tx)
+        && shortcuts::new_session_on_board(ev, tx)
     {
-        new_card(s, tx);
+        new_session(s, tx);
         return true;
     }
     // On macOS the Workstream menu item claims ⌘W from the standard Close item.
@@ -115,10 +115,6 @@ fn menu_keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let pressed = |keys: &str| rune::Chord::parse(keys).is_ok_and(|c| c.matches_tx(ev, tx));
     if pressed(shortcuts::NEW_WINDOW) {
         new_window(s, tx);
-        return true;
-    }
-    if pressed(shortcuts::NEW_CARD) {
-        new_card(s, tx);
         return true;
     }
     for &(_, keys, action) in CREATE_ACTIONS {
@@ -445,19 +441,17 @@ fn go(screen: Screen) -> impl Fn(&mut State, &mut Tx) + Send + Sync + 'static {
     }
 }
 
-fn new_card(s: &mut State, _: &mut Tx) {
+/// Opens the composer of the page the person is on: the board's over the board, Sessions' from anywhere else.
+fn new_session(s: &mut State, _: &mut Tx) {
     s.enter(s.focused);
-    if s.phase == Phase::Ready && s.project.is_some() {
-        pages::show(s, Screen::Board);
+    if s.phase != Phase::Ready || s.project.is_none() {
+        return;
+    }
+    if s.screen == Screen::Board {
         if s.new_card.is_none() {
             screens::new_card::open(s);
         }
-    }
-}
-
-fn new_session(s: &mut State, _: &mut Tx) {
-    s.enter(s.focused);
-    if s.phase == Phase::Ready && s.project.is_some() {
+    } else {
         pages::show(s, Screen::Sessions);
         s.sessions.archive = None;
         if s.sessions.compose.is_none() {
@@ -528,7 +522,6 @@ fn menus(update: (&'static str, bool)) -> Vec<MenuItem<State>> {
         MenuItem::with_action("Settings…", go(Screen::Settings)).id("app-settings").key_equivalent(chord(shortcuts::SETTINGS)),
         MenuItem::new("New Window", new_window).menu("File").key_equivalent(chord(shortcuts::NEW_WINDOW)),
         MenuItem::new("New Window", new_window).id("dock-new-window").dock(),
-        MenuItem::new("New Card", new_card).menu("File").key_equivalent(chord(shortcuts::NEW_CARD)),
     ];
     for &(title, keys, action) in CREATE_ACTIONS {
         items.push(MenuItem::new(title, action).menu("File").key_equivalent(chord(keys)));
@@ -708,6 +701,12 @@ mod tests {
         let mut tx = Tx::default();
         fixtures::board(&mut s);
 
+        s.screen = Screen::Board;
+        new_session(&mut s, &mut tx);
+        assert_eq!(s.screen, Screen::Board);
+        assert!(s.new_card.is_some());
+
+        s.screen = Screen::Swarms;
         new_session(&mut s, &mut tx);
         assert_eq!(s.screen, Screen::Sessions);
         s.sessions.compose.as_mut().unwrap().prompt.text = "Session draft".into();

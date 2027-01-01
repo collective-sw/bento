@@ -74,7 +74,7 @@ export const DEFAULT_AGENTS: AgentDefinition[] = [
     name: "Staff Engineer",
     stageSlug: "engineering-requirements",
     skill: [
-      "Turn the card into a plan somebody else could build from, working from whatever investigation or design came before it.",
+      "Turn the session into a plan somebody else could build from, working from whatever investigation or design came before it.",
       "",
       "Read the code before proposing anything, and describe the change in terms of what is already there: which modules change, what data has to be stored, what the API accepts and returns.",
       "Call out the risky parts, the migrations, and anything that cannot be undone. Where there is a choice, make it and give the reason.",

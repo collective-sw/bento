@@ -131,11 +131,6 @@ export interface Feature {
   prUrl?: string | null;
   /** The card this one was split out of, or null. */
   parentId?: string | null;
-  /**
-   * Started from the Sessions tab: no stage, no stage goal, and nothing
-   * publishes on its own.
-   */
-  standalone?: boolean;
   archivedAt?: string | null;
 }
 
@@ -273,6 +268,10 @@ export type AnalyticsBucketUnit = "6h" | "day" | "week" | "month";
 export type AnalyticsQuery = { range: AnalyticsRange } | { from: string; to: string };
 
 export interface AnalyticsTotals {
+  /** Conversations started in the window: by a person alone, as a workstream, and by a workstream. */
+  sessions: number;
+  workstreams: number;
+  threads: number;
   cardsCreated: number;
   /** Done cards, each at its latest completion, and only while still done. */
   cardsCompleted: number;
@@ -297,7 +296,16 @@ export interface ProjectAnalytics {
   window: { range: AnalyticsRange | "custom"; from: string; to: string; bucketUnit: AnalyticsBucketUnit };
   totals: AnalyticsTotals;
   previous: AnalyticsTotals;
-  buckets: { start: string; completed: number; created: number; stageMoves: number; runs: number }[];
+  buckets: {
+    start: string;
+    sessions: number;
+    workstreams: number;
+    threads: number;
+    completed: number;
+    created: number;
+    stageMoves: number;
+    runs: number;
+  }[];
   /** The pipeline's stages in order, then Done with a null id. */
   byStage: { stageId: string | null; name: string; position: number; movesIn: number; cardsNow: number }[];
   /** Cards with a run or a stage move in the window, spend measured over the window. */
