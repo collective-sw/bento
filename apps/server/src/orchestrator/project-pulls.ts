@@ -1,5 +1,5 @@
-import { and, asc, desc, eq, inArray, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
-import { agentRuns, featurePullRequests, features, projects, repositories, type Db } from "@bento/db";
+import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
+import { agentRuns, featureEvents, featurePullRequests, features, projects, repositories, type Db } from "@bento/db";
 import { parseRepoUrl, type GitHubClient, type GitHubPublisher } from "@bento/github";
 import type { AppContext } from "../context.js";
 import { pullRequestStateOf } from "../feature-prs.js";
@@ -8,7 +8,6 @@ import { cardBranch } from "./branch-rotation.js";
 import { finishFeature } from "./feature-lifecycle.js";
 import { afterRelease, releaseHeldRuns } from "./held-run.js";
 import { NOT_COORDINATOR, isCoordinatorCard } from "./project-chat.js";
-import { isSessionCard } from "./session-card.js";
 import { ACTIVE_RUN_STATUSES } from "./start-run.js";
 
 /** How many of a project's pull requests a console is shown. */
@@ -24,8 +23,6 @@ export interface ProjectPullRequest {
   featureId: string;
   /** The card's title, which is what the pull request was opened as. */
   title: string;
-  /** False for a card on the board: the Project page has no thread to open. */
-  thread: boolean;
   number: number;
   url: string;
   repository: string;
@@ -47,7 +44,7 @@ export async function listProjectPullRequests(db: Db, projectId: string): Promis
   const rows = await db
     .select({
       pr: featurePullRequests,
-      feature: { title: features.title, standalone: features.standalone, currentStageId: features.currentStageId },
+      feature: { title: features.title },
       repository: repositories.name,
       // As a thread's state: an agent held open between turns is not working.
       working: sql<boolean>`exists (
@@ -65,7 +62,6 @@ export async function listProjectPullRequests(db: Db, projectId: string): Promis
     id: pr.id,
     featureId: pr.featureId,
     title: pr.title ?? feature.title,
-    thread: isSessionCard(feature),
     number: pr.number,
     url: pr.url,
     repository: repositoryName(repository, pr.repoUrl),
@@ -182,8 +178,6 @@ export async function finishMergedSessions(ctx: AppContext): Promise<void> {
     .innerJoin(featurePullRequests, eq(featurePullRequests.featureId, features.id))
     .where(
       and(
-        eq(features.standalone, true),
-        isNull(features.currentStageId),
         NOT_COORDINATOR,
         notInArray(features.status, ["done", "cancelled"]),
         eq(featurePullRequests.state, "merged"),
@@ -201,17 +195,25 @@ export async function finishMergedSessions(ctx: AppContext): Promise<void> {
 /** A session whose pull requests all merged, with no agent working, is finished. */
 export async function finishMergedSession(ctx: AppContext, featureId: string, by?: string): Promise<void> {
   const [feature] = await ctx.db.select().from(features).where(eq(features.id, featureId)).limit(1);
-  if (!feature || feature.status === "done" || feature.status === "cancelled" || !isSessionCard(feature) || isCoordinatorCard(feature)) return;
+  if (!feature || feature.status === "done" || feature.status === "cancelled" || isCoordinatorCard(feature)) return;
   // The person wrote again after the merge, so the conversation is theirs to end.
   if (feature.followUpBranch) return;
   const live = await ctx.db
-    .select({ state: featurePullRequests.state })
+    .select({ state: featurePullRequests.state, updatedAt: featurePullRequests.updatedAt })
     .from(featurePullRequests)
     .where(and(eq(featurePullRequests.featureId, featureId), eq(featurePullRequests.branch, cardBranch(feature))))
     .orderBy(asc(featurePullRequests.createdAt));
   // A pull request closed without merging is not waited for: another repository's may carry the work.
   const waited = live.filter((row) => row.state !== "closed");
   if (waited.length === 0 || waited.some((row) => row.state !== "merged")) return;
+  // Reopened after the merge was recorded: it is the person's to finish.
+  const mergedAt = new Date(Math.max(...waited.map((row) => row.updatedAt.getTime())));
+  const [reopened] = await ctx.db
+    .select({ id: featureEvents.id })
+    .from(featureEvents)
+    .where(and(eq(featureEvents.featureId, featureId), eq(featureEvents.trigger, "manual_back"), gt(featureEvents.at, mergedAt)))
+    .limit(1);
+  if (reopened) return;
   const [active] = await ctx.db
     .select({ id: agentRuns.id })
     .from(agentRuns)

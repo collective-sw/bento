@@ -24,7 +24,7 @@ pub(super) fn base(s: &mut State, section: Section) {
     p.agents.profiles = Load::Ready(from!(json!([
         {"id": "pm", "name": "Product Manager", "cli": "claude-code", "model": "claude-opus-4-1"},
         {"id": "se", "name": "Software Engineer", "cli": "codex", "model": "gpt-5-codex"},
-        {"id": "judge", "name": "Reviewer", "cli": "pi", "model": "anthropic/claude-sonnet-4-5", "skill": "Review the diff against the card. Your write-up must list what blocks a merge, then what can wait."},
+        {"id": "judge", "name": "Reviewer", "cli": "pi", "model": "anthropic/claude-sonnet-4-5", "skill": "Review the diff against the session. Your write-up must list what blocks a merge, then what can wait."},
     ])));
     p.agents.catalog = Load::Ready(from!(json!([
         {"id": "anthropic", "name": "Anthropic", "models": [

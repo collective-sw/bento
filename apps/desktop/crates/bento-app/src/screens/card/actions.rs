@@ -97,18 +97,18 @@ fn more_actions(s: &State, c: &Card, lane: &Lane) -> Vec<menu::Action> {
     let finished = lane.kind == LaneKind::Completed;
     let mut more = Vec::new();
     if !finished && s.card.latest_run().is_some_and(|r| r.checkpoint_id.is_some()) {
-        more.push(menu::Action::new("rollback", "Undo this run", open(|| Dialog::Rollback)).disabled(busy));
+        more.push(menu::Action::new("rollback", "Undo last changes", open(|| Dialog::Rollback)).disabled(busy));
     }
     // An agent on the card does not block a delete: Delete ends the run
     // first. A stopped live agent keeps its run active while it waits for a
     // message.
     let blocked = if s.card.load_failed {
-        Some("Reopen the card first. This cannot be done while its details are missing.")
+        Some("Reopen the session first. This cannot be done while its details are missing.")
     } else {
         None
     };
     let loaded = s.card.detail.as_ref().is_some_and(|d| d.feature.id == c.id);
-    more.push(menu::Action::new("delete", "Delete card…", open(|| Dialog::Delete)).danger().disabled(busy || !loaded || blocked.is_some()).note(blocked));
+    more.push(menu::Action::new("delete", "Delete session…", open(|| Dialog::Delete)).danger().disabled(busy || !loaded || blocked.is_some()).note(blocked));
     more
 }
 
@@ -129,12 +129,10 @@ fn delete_card(c: &Client, feature: &str, active: Option<&str>) -> bento_client:
 pub fn delete_consequences(branch: Option<&str>, runs: &[CardRunRow], prs: &[u64]) -> String {
     let finished: Vec<&CardRunRow> = runs.iter().filter(|r| r.status.is_terminal() && r.role.as_deref() != Some("judge")).collect();
     let measured: Vec<f64> = finished.iter().filter_map(|r| r.cost_usd).collect();
-    let mut out = vec![match (runs.len(), measured.is_empty()) {
-        (0, _) => "Deletes the card.".to_owned(),
-        (1, true) => "Deletes the card and its run.".to_owned(),
-        (n, true) => format!("Deletes the card and its {n} runs."),
-        (1, false) => format!("Deletes the card and its run (${:.2}).", measured.iter().sum::<f64>()),
-        (n, false) => format!("Deletes the card and its {n} runs (${:.2}).", measured.iter().sum::<f64>()),
+    let mut out = vec![match (runs.is_empty(), measured.is_empty()) {
+        (true, _) => "Deletes the session.".to_owned(),
+        (false, true) => "Deletes the session and its conversation.".to_owned(),
+        (false, false) => format!("Deletes the session and its conversation (${:.2} spent).", measured.iter().sum::<f64>()),
     }];
     // A branch Bento never pushed lives only in the sandbox, so the dialog never says it stays.
     let (pronoun, verb) = if prs.len() > 1 { ("them", "stay") } else { ("it", "stays") };
@@ -182,7 +180,7 @@ pub fn dialogs(s: &State, k: &Kit, layer: &mut Vec<El>) {
             let on_board = s.card(&feature.feature.id).filter(|c| c.run_status.is_some_and(RunStatus::is_active)).and_then(|c| c.run_id.clone());
             let active = feature.runs.iter().find(|r| r.status.is_active()).map(|r| r.id.clone()).or(on_board);
             if active.is_some() {
-                text = format!("Stops the agent working this card. {text}");
+                text = format!("Stops the agent working this session. {text}");
             }
             let (id, title) = (feature.feature.id.clone(), feature.feature.title.clone());
             let confirm = Button::new("Delete")
@@ -212,7 +210,7 @@ pub fn dialogs(s: &State, k: &Kit, layer: &mut Vec<El>) {
                 })
                 .build(k)
                 .key("rollback-confirm");
-            dialog("rollback-dialog", "Undo this run?".into())
+            dialog("rollback-dialog", "Undo the agent's last changes?".into())
                 .description("The sandbox goes back to how it was before the agent started. Anything it wrote since is lost.")
                 .child(buttons(k, busy, confirm))
                 .build(k, layer);
@@ -226,7 +224,7 @@ mod tests {
 
     #[test]
     fn deleting_never_says_an_unpushed_branch_survives() {
-        assert_eq!(delete_consequences(None, &[], &[]), "Deletes the card. This cannot be undone.");
+        assert_eq!(delete_consequences(None, &[], &[]), "Deletes the session. This cannot be undone.");
         let run: CardRunRow = serde_json::from_value(serde_json::json!({"id": "r1", "status": "succeeded", "agentProfileId": "p1", "costUsd": 0.5})).unwrap();
         let text = delete_consequences(Some("feat/x"), std::slice::from_ref(&run), &[]);
         assert!(text.contains("Its sandbox goes too, with any commits on feat/x that were never pushed."), "{text}");

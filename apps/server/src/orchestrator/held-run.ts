@@ -62,6 +62,6 @@ export function afterRelease(ctx: Releasing, featureId: string, task: () => Prom
     }
     await task();
   };
-  const report = (err: unknown) => console.warn(`could not carry on with card ${featureId} after its held agent ended:`, err);
+  const report = (err: unknown) => console.warn(`could not carry on with session ${featureId} after its held agent ended:`, err);
   void poll().catch(report);
 }

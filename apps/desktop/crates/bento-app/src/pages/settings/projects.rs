@@ -124,8 +124,8 @@ fn remove(s: &mut State) {
     s.conn.spawn(move |c| {
         let result = c.delete_project(&id).map_err(data::err).map(|done| match done.deleted_cards.unwrap_or(0) {
             0 => format!("Removed {name}"),
-            1 => format!("Removed {name} and 1 card"),
-            n => format!("Removed {name} and {n} cards"),
+            1 => format!("Removed {name} and 1 session"),
+            n => format!("Removed {name} and {n} sessions"),
         });
         Msg::ProjectRemoved(result)
     });
@@ -135,9 +135,9 @@ fn remove(s: &mut State) {
 pub fn what_goes_with_it(cards: Option<usize>) -> String {
     let undone = "This cannot be undone.";
     match cards {
-        None => format!("Its cards, their runs and transcripts, its repositories, and its pipeline all go with it. {undone}"),
-        Some(0) => format!("It has no cards. Its repositories and its pipeline go with it. {undone}"),
-        Some(n) => format!("Its {n} card{}, their runs and transcripts, its repositories, and its pipeline all go with it. {undone}", if n == 1 { "" } else { "s" }),
+        None => format!("Its sessions, their transcripts, its repositories, and its pipeline all go with it. {undone}"),
+        Some(0) => format!("It has no sessions. Its repositories and its pipeline go with it. {undone}"),
+        Some(n) => format!("Its {n} session{}, their transcripts, its repositories, and its pipeline all go with it. {undone}", if n == 1 { "" } else { "s" }),
     }
 }
 
@@ -289,7 +289,7 @@ fn detail(s: &State, project: &Project, t: &Tokens, k: &Kit, layer: &mut Vec<El>
         .key("stage-add");
     let mut pipe = panel("project-pipeline", t)
         .child(title_row("Board lanes", Some(add), t))
-        .child(note("The columns between Backlog and Completed on this project's board. A lane is a label: moving a card starts nothing.", t));
+        .child(note("The columns between Backlog and Completed on this project's board. A lane is a label: moving a session starts nothing.", t));
     match &s.settings.projects.pipeline {
         Load::Loading => pipe = pipe.child(state_line("Loading the lanes.", t)),
         Load::Failed(e) => pipe = pipe.child(label(e.clone(), 12.5, 450.0, t.failed).wrap().selectable(true)),
@@ -344,7 +344,7 @@ fn stage_row(s: &State, stage: &Stage, features: &[Feature], t: &Tokens, k: &Kit
     let remove = move |s: &mut State, _: &mut Tx| {
         s.settings.confirm = Some(Confirm { title: format!("Remove {name}?"), description: removal(filed), label: "Remove lane", danger: true, action: Pending::RemoveStage(id.clone()) });
     };
-    let count = if filed == 1 { "1 card".to_owned() } else { format!("{filed} cards") };
+    let count = if filed == 1 { "1 session".to_owned() } else { format!("{filed} sessions") };
     row()
         .key(format!("stage-{}", stage.id))
         .w_full()
@@ -362,8 +362,8 @@ fn stage_row(s: &State, stage: &Stage, features: &[Feature], t: &Tokens, k: &Kit
 pub fn removal(filed: usize) -> String {
     match filed {
         0 => "The lane disappears from the board.".into(),
-        1 => "The lane disappears from the board, and its 1 card goes back to the backlog.".into(),
-        n => format!("The lane disappears from the board, and its {n} cards go back to the backlog."),
+        1 => "The lane disappears from the board, and its 1 session goes back to the backlog.".into(),
+        n => format!("The lane disappears from the board, and its {n} sessions go back to the backlog."),
     }
 }
 
@@ -390,7 +390,7 @@ fn dialogs(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) {
             .build(k);
         let ready = !busy && !r.edit.text.trim().is_empty();
         Dialog::new("rename-project", format!("Rename {}", r.name))
-            .description("Only the name changes. Repositories, cards, and the board stay exactly as they are.")
+            .description("Only the name changes. Repositories, sessions, and the board stay exactly as they are.")
             .width(crate::theme::dialog::CONFIRM)
             .fit()
             .open(true)
@@ -478,15 +478,15 @@ mod tests {
     #[test]
     fn removing_a_lane_says_where_its_cards_go() {
         assert_eq!(removal(0), "The lane disappears from the board.");
-        assert_eq!(removal(1), "The lane disappears from the board, and its 1 card goes back to the backlog.");
-        assert_eq!(removal(4), "The lane disappears from the board, and its 4 cards go back to the backlog.");
+        assert_eq!(removal(1), "The lane disappears from the board, and its 1 session goes back to the backlog.");
+        assert_eq!(removal(4), "The lane disappears from the board, and its 4 sessions go back to the backlog.");
     }
 
     #[test]
     fn removal_says_what_goes() {
-        assert!(what_goes_with_it(Some(0)).starts_with("It has no cards."));
-        assert!(what_goes_with_it(Some(1)).starts_with("Its 1 card, their runs"));
-        assert!(what_goes_with_it(Some(3)).starts_with("Its 3 cards,"));
-        assert!(what_goes_with_it(None).starts_with("Its cards,"));
+        assert!(what_goes_with_it(Some(0)).starts_with("It has no sessions."));
+        assert!(what_goes_with_it(Some(1)).starts_with("Its 1 session, their transcripts"));
+        assert!(what_goes_with_it(Some(3)).starts_with("Its 3 sessions,"));
+        assert!(what_goes_with_it(None).starts_with("Its sessions,"));
     }
 }

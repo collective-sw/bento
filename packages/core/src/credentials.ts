@@ -295,7 +295,7 @@ export function spendReportingTools(): { reporting: string[]; silent: string[] }
 /** Accompanies any spend figure: most tools report nothing, so totals are floors. */
 export function spendCoverageNote(): string {
   const { reporting, silent } = spendReportingTools();
-  return `Only ${joinNames(reporting)} report what a run cost, and ${joinNames(silent)} report none. Claude Code runs on Ollama models report none either, because Claude Code would price them as Claude models. A run that fails before finishing reports nothing either, whichever tool it used. Any figure here is a floor rather than a full total.`;
+  return `Only ${joinNames(reporting)} report what an agent's work cost, and ${joinNames(silent)} report none. Claude Code runs on Ollama models report none either, because Claude Code would price them as Claude models. An agent that fails before finishing reports nothing either, whichever tool it used. Any figure here is a floor rather than a full total.`;
 }
 
 export function modelGuidanceFor(cli: string): ModelGuidance | undefined {

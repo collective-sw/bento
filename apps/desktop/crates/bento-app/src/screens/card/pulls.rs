@@ -18,13 +18,13 @@ const NOT_COMMITTED: &str = "Nothing to publish yet: the agent's changes are not
 pub const COMMIT_AND_OPEN: &str = "Commit your work and open the pull request.";
 pub const ASKED_TO_COMMIT: &str = "Nothing is committed yet, so the agent was asked to commit its work and open the pull request.";
 pub const REPOSITORY_SETUP_MESSAGE: &str = "This project has no repositories, so agents cannot run. Open Repositories in the top bar and add one.";
-const NO_BRANCH: &str = "Run an agent on this card first.";
+const NO_BRANCH: &str = "Send a message to start an agent first.";
 const NO_GITHUB: &str = "Needs a GitHub connection. Save a GitHub token under Settings, GitHub.";
 const NO_REMOTE: &str = "This repository has no GitHub remote configured.";
-pub const AGENT_WORKING: &str = "An agent is working this card. Publish when it finishes.";
+pub const AGENT_WORKING: &str = "An agent is working this session. Publish when it finishes.";
 const FIX_CONFLICTS_WORKING: &str = "The agent is still working. You can fix conflicts when it finishes.";
 const FIX_CI_WORKING: &str = "The agent is still working. You can fix CI when it finishes.";
-const REQUEST_RUNNING: &str = "Another action on this card is still going through. Try again in a moment.";
+const REQUEST_RUNNING: &str = "Another action on this session is still going through. Try again in a moment.";
 
 impl CardState {
     fn finished(&self) -> bool {
@@ -114,10 +114,8 @@ pub fn published(s: &mut State, feature: &str, result: Result<Published, String>
             return;
         }
     };
-    let session = s.card.feature.as_deref() == Some(feature)
-        && s.selected.as_deref() == Some(feature)
-        && s.card.detail.as_ref().is_some_and(|d| d.feature.standalone && d.feature.current_stage_id.is_none());
-    if session && !p.uncommitted.is_empty() && crate::data::answer(s, COMMIT_AND_OPEN.into()) {
+    let open = s.card.feature.as_deref() == Some(feature) && s.selected.as_deref() == Some(feature);
+    if open && !p.uncommitted.is_empty() && crate::data::answer(s, COMMIT_AND_OPEN.into()) {
         s.toast(ASKED_TO_COMMIT);
         return;
     }
@@ -142,7 +140,7 @@ pub fn published(s: &mut State, feature: &str, result: Result<Published, String>
 /// What a publish that opened no pull request, or not simply one, says in a toast.
 pub fn publish_toast(p: &Published) -> Option<String> {
     if p.rebase_run.is_some() {
-        Some("The branch is behind the base branch. A rebase run was started; the pull request will be created when it finishes.".into())
+        Some("The branch is behind the base branch. A rebase was started; the pull request will be created when it finishes.".into())
     } else if p.published.iter().any(|pr| pr.draft == Some(true)) {
         Some("Opened draft pull requests for repositories that could not be rebased automatically. They may have merge conflicts until rebased.".into())
     } else {
