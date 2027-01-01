@@ -88,7 +88,7 @@ pub fn failed(message: &str, t: &Tokens) -> El {
     col()
         .w_full()
         .gap(4.0)
-        .child(label("Could not load this card's details. Check the connection and reopen the card.", 12.5, 450.0, t.failed).wrap())
+        .child(label("Could not load this session's details. Check the connection and reopen the session.", 12.5, 450.0, t.failed).wrap())
         .child(label(message.to_owned(), 11.5, 400.0, t.faint).wrap().selectable(true))
 }
 

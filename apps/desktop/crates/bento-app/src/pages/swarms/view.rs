@@ -541,7 +541,7 @@ fn planner_card(s: &State, d: &SwarmDetail, t: &Tokens) -> El {
                 t.faint,
                 t,
             ),
-            None => mono("Waiting for a run slot", 11.5, t.faint),
+            None => mono("Waiting for a free slot", 11.5, t.faint),
         });
     }
     card.child(status)
@@ -650,7 +650,7 @@ fn composer(s: &State, d: &SwarmDetail, k: &Kit, t: &Tokens, layer: &mut Vec<El>
     } else if run == Some(RunStatus::Running) {
         Some("Your message reaches the planner when its current turn ends.")
     } else if matches!(run, Some(RunStatus::Queued | RunStatus::Starting)) {
-        Some("Your message waits for this planner run to start.")
+        Some("Your message waits for the planner to start.")
     } else {
         None
     };

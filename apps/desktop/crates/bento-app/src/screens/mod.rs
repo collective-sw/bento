@@ -6,10 +6,14 @@ pub(crate) mod card;
 pub(crate) mod drawer;
 mod empty;
 pub(crate) mod feedback;
+pub(crate) mod git_access;
+pub(crate) mod github_access;
 pub(crate) mod inspector;
+pub(crate) mod machine_picker;
 pub(crate) mod menu;
 pub(crate) mod message;
 pub(crate) mod model_picker;
+pub(crate) mod move_card;
 pub(crate) mod new_card;
 pub(crate) mod new_project;
 pub(crate) mod onboarding;
@@ -176,7 +180,7 @@ fn shell(s: &State, cx: &mut Cx<State>, t: &Tokens, k: &Kit, layer: &mut Vec<El>
     let composing = s.screen == Screen::Board && s.project.is_some() && s.new_card.is_some();
     let title = sidebar::NAV.iter().find(|(screen, ..)| *screen == s.screen).map_or(pages::settings::TITLE, |(_, name, _)| name);
     let title = if composing {
-        "New card"
+        "New session"
     } else if s.screen == Screen::Swarms && pages::swarms::composing(s) {
         "New swarm"
     } else {
@@ -190,7 +194,7 @@ fn shell(s: &State, cx: &mut Cx<State>, t: &Tokens, k: &Kit, layer: &mut Vec<El>
         );
     } else if s.project.is_some() && s.screen == Screen::Board {
         let open: fn(&mut State, &mut Tx) = |s, _| new_card::open(s);
-        toolbar = toolbar.trailing(icons::key(&icons::PLUS, "New card", metal::KEY, t, Some(open)).key("new-card"));
+        toolbar = toolbar.trailing(icons::key(&icons::PLUS, "New session", metal::KEY, t, Some(open)).key("new-card"));
     }
     for item in trailing(s, pages::toolbar(s, cx, t, k), crate::browser::globe(s, t, k)) {
         toolbar = toolbar.trailing(item);
@@ -217,20 +221,21 @@ fn shell(s: &State, cx: &mut Cx<State>, t: &Tokens, k: &Kit, layer: &mut Vec<El>
         toolbar = toolbar.trailing(toggle);
     }
     // A glass, picture or animated background shows through the frame and, as much as the slider says, the panes.
-    let under = crate::backdrop::layer(s, k.c.bg_deep, t, crate::backdrop::moves(t.still, cx.window_focused()));
+    let under = crate::backdrop::layer(s, k.c.bg_deep, t, pages::settings::window_dark(s, cx.system_dark()), crate::backdrop::moves(t.still, cx.window_focused()));
     let mut frame = k.clone();
     if under.is_some() {
         frame.c.bg_deep = rune::Color::TRANSPARENT;
-        frame.c.bg_base = k.c.bg_base.alpha(s.backdrop.tint());
+        frame.c.bg_base = k.c.bg_base.alpha(crate::backdrop::tint(s));
     }
     let side = side.map(|e| theme::floating_pane(e, t, &frame));
     card::dialogs(s, k, layer);
     onboarding::walkthrough(s, t, k, layer);
     onboarding::warning(s, t, k, layer);
     feedback::dialog(s, t, k, layer);
+    move_card::sheet(s, t, k, layer);
     crate::skills::dialog(s, t, k, layer);
     new_project::dialog(s, t, k, layer);
-    crate::media::lightbox(s, k, layer);
+    crate::media::viewer(s, cx.window_size().into(), t, k, layer);
     // A hidden sidebar leaves its pages as a rail of icons: the split sees an
     // open pane the rail's width.
     let rail = PaneState::new(sidebar::RAIL).range(sidebar::RAIL, sidebar::RAIL);
@@ -380,5 +385,9 @@ mod tests {
         s.inspector_mut().toggle();
         pages::project::toggle_form(&mut s);
         assert!(s.chat.form.is_some() && pages::project::side_pane(&s).is_open(), "hidden settings are shown, not dropped");
+        pages::project::form_mut(&mut s).brief = true;
+        s.inspector_mut().toggle();
+        pages::project::toggle_settings(&mut s);
+        assert!(s.chat.form.as_ref().is_some_and(|f| f.brief) && pages::project::side_pane(&s).is_open(), "a hidden brief is shown as it was");
     }
 }

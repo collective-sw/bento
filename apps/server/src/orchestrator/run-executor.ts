@@ -46,7 +46,6 @@ import {
   runArtifacts,
   runEvents,
   sandboxes,
-  stages,
   swarmLandings,
   swarmTasks,
   swarms,
@@ -104,8 +103,7 @@ import {
 import { reportSandboxReady, runOwnerProperties, type SandboxOrigin, type SandboxReadyPhases } from "./sandbox-metrics.js";
 export { sandboxProvisionConflict } from "./sandbox-provision.js";
 import { allCandidates, driversForRun, driverForSandbox, SandboxDriverUnavailable, type ProvisionDrivers } from "./sandbox-driver.js";
-import { buildResolverPrompt, buildSessionPrompt, buildStagePrompt, PUBLISHING_BY_COMMAND_REMINDER, PUBLISHING_REMINDER, repositoryInstructions } from "./prompt.js";
-import { isSessionCard } from "./session-card.js";
+import { buildResolverPrompt, buildSessionPrompt, PUBLISHING_BY_COMMAND_REMINDER, PUBLISHING_REMINDER, repositoryInstructions } from "./prompt.js";
 import { COORDINATOR_CARRY_CHARS, COORDINATOR_SUMMARY_AT, DEFAULT_MAX_THREADS, coordinatorFollowUp, coordinatorOf, coordinatorSessionFill, sessionOf, coordinatorSessionStarted, summaryOwed, threadProfileId, isCoordinatorCard, listThreads, tellAllCoordinators, tellCoordinator, threadChanged } from "./project-chat.js";
 import { finishMergedSessions } from "./project-pulls.js";
 import { RUN_INPUTS_NOT_PLACED, placeRunInputs, withAttachedFiles, type RunInputFile } from "../message-attachments.js";
@@ -188,6 +186,7 @@ import { SWARM_LAND_QUEUE, resumeClaimedLandings } from "./swarm/landing.js";
 import { SWARM_PUSH_QUEUE, ensureSwarmPushWorker, remoteBranchBundles } from "./swarm/remote-branches.js";
 import { reapIdleCardSandboxes } from "./idle-card-sandbox.js";
 import { archiveIdleSessions } from "./session-auto-archive.js";
+import { reapMovedCardWorkspaces } from "../handoff/sweep.js";
 import { SWARM_START_OVER_QUEUE } from "./swarm/start-over.js";
 import {
   claimQueuedMessages,
@@ -296,8 +295,8 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
     customProvider = await customProviderRunEnv(ctx, project.organizationId, profile.cli, profile.model, run.startedBy, run.personalCredentialIds);
   } catch {
     await finishRun(ctx, runId, { ok: false, fault: "bento", error: hasPersonalKeys(run.personalCredentialIds)
-      ? "Your personal API key or provider configuration changed. Check Agents and start a new run."
-      : "Bento could not read this run's model credentials. Please try again." }, null);
+      ? "Your personal API key or provider configuration changed. Check Agents, then try again."
+      : "Bento could not read the agent's model credentials. Please try again." }, null);
     emitBoard("failed");
     await subject.settle(ctx);
     return;
@@ -313,7 +312,7 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
     ? await accountForRun(ctx, run.startedBy, project.organizationId, profile.cli, profile.model) : null;
   // A pinned subscription never silently falls back to billed API calls.
   if (run.personalAccountId && (!personalAccount || personalAccount.id !== run.personalAccountId || personalAccount.reconnectRequired)) {
-    await finishRun(ctx, runId, { ok: false, error: "Your personal account connection changed or needs reconnecting. Start a new run after checking Agents." }, null);
+    await finishRun(ctx, runId, { ok: false, error: "Your personal account connection changed or needs reconnecting. Check Agents, then try again." }, null);
     emitBoard("failed");
     await subject.settle(ctx);
     return;
@@ -356,7 +355,7 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
   if (run.prompt && run.role === "stage") await sayAsUser(run.shownPrompt ?? run.prompt);
   if (run.role === "rebase") {
     await saySystem(
-      "Resolving merge conflicts: the agent rebases the branch onto the latest base branch, and the server force pushes it with lease protection when the run finishes.",
+      "Resolving merge conflicts: the agent rebases the branch onto the latest base branch, and the server force pushes it with lease protection when the agent finishes.",
     );
   }
 
@@ -563,7 +562,7 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
     await finishRun(
       ctx,
       runId,
-      { ok: false, error: "Bento could not prepare this run's model credentials. Please try again.", fault: "bento" },
+      { ok: false, error: "Bento could not prepare the agent's model credentials. Please try again.", fault: "bento" },
       null,
     );
     emitBoard("failed");
@@ -575,7 +574,7 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
   // a run with no proxied key and no MCP server would otherwise never mint.
   const coordinatorRun = subject.kind === "pipeline" && isCoordinatorCard(subject.feature);
   // A session opens and updates its own pull request with the same grant.
-  const threadRun = subject.kind === "pipeline" && !coordinatorRun && run.role === "stage" && isSessionCard(subject.feature);
+  const threadRun = subject.kind === "pipeline" && !coordinatorRun && run.role === "stage";
   const browserWanted = subject.kind === "pipeline" && run.role === "stage" ? subject.feature.browser : null;
   let toolsBase = coordinatorRun || threadRun || browserWanted === "bento" ? resolveGatewayBase(ctx, driver) : null;
   // A local server binds loopback, which not every Docker forwards to. The
@@ -840,7 +839,7 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
    */
   if (live && liveChannel && wire) {
     const conversation = withTurnCapture(
-      await liveConversationFor(ctx, subject, driver, Object.keys(projectToolsEnv).length > 0),
+      await liveConversationFor(ctx, subject, driver, handle, Object.keys(projectToolsEnv).length > 0),
       runId,
       async () => {
         await settleFollowUpBranch(ctx, { driver, handle, runId, subject, repoRows });
@@ -1208,7 +1207,7 @@ function interruptOrStop(ctx: AppContext, runId: string, session: LiveConversati
       await appendRunEvent(ctx, runId, {
         type: "message",
         role: "system",
-        text: "Couldn't interrupt this turn, so the run was stopped. Your next message will resume the session.",
+        text: "Couldn't interrupt this turn, so the agent was stopped. Your next message will resume the session.",
       });
       requestRunAbort(ctx, runId);
       await markCancelled(ctx, runId);
@@ -1264,13 +1263,13 @@ async function settleAgentResult(ctx: AppContext, settlement: RunSettlement): Pr
         runId,
         {
           ...rest,
-          error: `${outcome.error}. The sandbox no longer holds this conversation, so it cannot be resumed. A fresh run with the same instructions starts now.`,
+          error: `${outcome.error}. The sandbox no longer holds this conversation, so it cannot be resumed. The agent starts over with the same instructions now.`,
         },
         exitCode,
       );
       emitBoard("failed");
       await saySystem(
-        "The sandbox no longer holds this conversation, so it cannot be resumed. A fresh run with the same instructions starts now.",
+        "The sandbox no longer holds this conversation, so it cannot be resumed. The agent starts over with the same instructions now.",
       );
       if (runRow && subject.kind === "pipeline") {
         const feature = subject.feature;
@@ -1416,7 +1415,7 @@ async function settleAgentResult(ctx: AppContext, settlement: RunSettlement): Pr
             noConnection:
               "This stage is set to create a pull request, but no GitHub connection is configured. Save a GitHub token under Settings, GitHub, or install the GitHub App, then run again.",
             noCommits:
-              "This stage is set to create a pull request, but the run left no commits on the branch, so there is nothing to publish yet.",
+              "This stage is set to create a pull request, but the agent left no commits on the branch, so there is nothing to publish yet.",
           };
     const publishNotes: string[] = [];
     if (mustPublish && !publisher) {
@@ -1591,8 +1590,8 @@ function execFailureReason(ctx: AppContext, err: unknown): string {
       : err instanceof SandboxExecError
         ? `exec failed: ${String(err)}`
         : err instanceof RunRecordingError
-          ? `the server failed while recording the run: ${String(err)}`
-          : `the agent run failed: ${String(err)}`;
+          ? `the server failed while recording the agent's work: ${String(err)}`
+          : `the agent failed: ${String(err)}`;
 }
 
 /**
@@ -1618,7 +1617,8 @@ function endedByBrowserChange(ctx: AppContext, feature: Pick<typeof features.$in
 async function liveConversationFor(
   ctx: AppContext,
   subject: RunSubject,
-  driver: Pick<SandboxDriver, "provider">,
+  driver: SandboxDriver,
+  handle: SandboxHandle,
   /** Whether this run can call the project tools, so a summary can be asked for. */
   projectTools = true,
 ): Promise<LiveConversation | null> {
@@ -1627,9 +1627,8 @@ async function liveConversationFor(
       featureId: subject.feature.id,
       runId: subject.run.id,
       role: subject.run.role,
-      gateType: subject.stage.gateType,
-      session: isSessionCard(subject.feature),
       idleSec: liveIdleSeconds({ configured: ctx.env.BENTO_LIVE_IDLE_SEC, provider: driver.provider }),
+      placeInputs: (files) => placeRunInputs(ctx, driver, handle, files),
     }));
     const featureId = subject.feature.id;
     // A held thread's run does not end with its turn, so the turn's end and a
@@ -1698,11 +1697,9 @@ function artifactCapture(
     ...(subject.kind === "pipeline"
       ? {
           owner: { featureId: subject.feature.id },
-          // A session's files belong to the session, not the stage its runs
-          // name.
-          ...(isSessionCard(subject.feature)
-            ? { stageSlug: "session", stageName: "Session" }
-            : { stageSlug: subject.stage.slug, stageName: subject.stage.name }),
+          // Its files belong to the session, not the lane its runs name.
+          stageSlug: "session",
+          stageName: "Session",
         }
       : {
           owner: { swarmId: subject.swarm.id, swarmTaskId: subject.task?.id ?? null },
@@ -1749,7 +1746,7 @@ async function settleFollowUpBranch(
     }
   } catch (err) {
     // The branch still waits, so the next turn or run asks again.
-    console.warn(`could not move card ${subject.feature.id} onto its follow-up branch:`, err);
+    console.warn(`could not move session ${subject.feature.id} onto its follow-up branch:`, err);
     ctx.analytics?.captureException(err, null, null, { run_id: run.runId, source: "follow_up_branch" });
   }
 }
@@ -1839,7 +1836,7 @@ async function buildRunCommand(
   // A conversation a person reads in the app, when this run's prompt will carry the paragraph:
   // not a reattach, a resumed session, a judge or a rebase, and not a swarm's agent.
   const teachesViews = subject.kind === "pipeline" && run.role === "stage" && input.sendInitialPrompt && !resume && viewsEnabled(ctx.env);
-  const holdsCommands = coordinator ? projectTools : input.projectTools === true && subject.kind === "pipeline" && isSessionCard(subject.feature);
+  const holdsCommands = coordinator ? projectTools : input.projectTools === true && subject.kind === "pipeline";
   const views = teachesViews ? await viewsForRun(driver, handle, holdsCommands ? checkViewCommand : null) : null;
   const rolePrompt = coordinator
     ? await coordinatorPrompt(ctx, subject, mounted, projectTools, Boolean(run.prompt) && !run.cliSessionId, views)
@@ -1881,7 +1878,7 @@ async function buildRunCommand(
       : "";
   const workstreamThread = subject.kind === "pipeline" && Boolean(subject.feature.projectSessionId);
   const sessionTools =
-    !coordinator && input.projectTools === true && subject.kind === "pipeline" && isSessionCard(subject.feature)
+    !coordinator && input.projectTools === true && subject.kind === "pipeline"
       ? threadTools(workspacePullRequestFile(handle.workdir), workstreamThread)
       : null;
   const toolsVersion = sessionTools ? THREAD_TOOLS_VERSION : 0;
@@ -2145,35 +2142,14 @@ async function buildSubjectPrompt(
   projectTools = false,
   views: ViewsForRun | null = null,
 ): Promise<string> {
-  const pullRequest =
-    subject.kind === "pipeline"
-      ? { template: await pullRequestTemplateFor(ctx), file: workspacePullRequestFile(handle.workdir) }
-      : undefined;
-  if (subject.kind === "pipeline" && pullRequest && isSessionCard(subject.feature)) {
+  if (subject.kind === "pipeline") {
+    const pullRequest = { template: await pullRequestTemplateFor(ctx), file: workspacePullRequestFile(handle.workdir) };
     return buildSessionPrompt(
       mounted,
       { name: subject.profile.name, skill: subject.profile.skill },
       `${handle.workdir}/${WORKSPACE_ARTIFACT_DIR}`,
       cardTools,
       projectTools ? threadTools(pullRequest.file, Boolean(subject.feature.projectSessionId)) : null,
-      pullRequest,
-      views,
-    );
-  }
-  if (subject.kind === "pipeline") {
-    const allStages = await ctx.db
-      .select()
-      .from(stages)
-      .where(eq(stages.pipelineId, subject.feature.pipelineId))
-      .orderBy(asc(stages.position));
-    return buildStagePrompt(
-      subject.feature,
-      subject.stage,
-      allStages,
-      mounted,
-      { name: subject.profile.name, skill: subject.profile.skill },
-      `${handle.workdir}/${WORKSPACE_ARTIFACT_DIR}`,
-      cardTools,
       pullRequest,
       views,
     );
@@ -2504,11 +2480,11 @@ async function cardRestoreBundles(
     await say(
       repoRows.length > 1
         ? `Everything on ${branch} in ${repo.name} is already in ${base}, so ${repo.name} continues from ${base} as it is now.`
-        : `Everything on ${branch} is already in ${base}, so this card continues from ${base} as it is now.`,
+        : `Everything on ${branch} is already in ${base}, so this session continues from ${base} as it is now.`,
     );
   }
   if (bundles.size === 0) return {};
-  await say(`This card's sandbox was released, so a new one is starting from ${branch} as it was saved to GitHub.`);
+  await say(`This session's sandbox was released, so a new one is starting from ${branch} as it was saved to GitHub.`);
   return { startFromBundles: bundles };
 }
 
@@ -2746,15 +2722,6 @@ export async function deliverQueuedMessage(ctx: AppContext, runId: string): Prom
     return;
   }
 
-  /**
-   * A send-back moved the card to another stage: parked messages wait for the
-   * person to start that conversation. Backlog (currentStageId null) is not a
-   * stage change.
-   */
-  if (feature.currentStageId && run.stageId !== feature.currentStageId) {
-    await requeueMessages(ctx.db, ids);
-    return;
-  }
   // With no checkout a follow-up run would be cancelled at once, so the
   // messages wait.
   if (!(await projectHasRepositories(ctx.db, feature.projectId))) {
@@ -2771,12 +2738,14 @@ export async function deliverQueuedMessage(ctx: AppContext, runId: string): Prom
   const author = claimed.map((m) => m.userId).filter((id): id is string => id !== null).at(-1);
   const priorStarter = (conversation ?? run).startedBy;
 
+  const inputFiles = claimed.flatMap((m) => m.inputFiles ?? []);
   const next = await startRunIfIdle(ctx.db, {
     type: "pipeline" as const,
     featureId: feature.id,
     stageId: source.stageId,
     agentProfileId: source.agentProfileId,
     prompt: claimed.map((m) => m.text).join("\n"),
+    ...(inputFiles.length > 0 ? { inputFiles } : {}),
     cliSessionId: source.cliSessionId,
     executor: source.executor,
     startedBy: author ?? priorStarter,
@@ -3185,12 +3154,12 @@ async function failRunAsInterrupted(
   const how = given ?? ((await agentNeverStarted(ctx, run))
     ? {
         error: `${RESTART_BEFORE_AGENT_PREFIX}, so no agent ran.`,
-        transcript: "Bento restarted before the agent started, so the run ended here. Nothing was changed. Try the run again.",
+        transcript: "Bento restarted before the agent started, so it never ran. Nothing was changed. Try again.",
         fault: "bento" as const,
       }
     : {
         error: "interrupted by a server restart",
-        transcript: "Bento restarted while this run was working, so the run ended here. Send a message to pick up where it left off.",
+        transcript: "Bento restarted while the agent was working, so it stopped here. Send a message to pick up where it left off.",
         fault: "bento" as const,
       });
   const billable = isBillable({ ok: false, fault: how.fault });
@@ -3261,7 +3230,7 @@ function stalledRunError(lastLine: string | null, agentStarted: boolean): string
 }
 
 function stalledRunTranscript(lastLine: string | null): string {
-  return `The sandbox stopped responding before the agent started, so the run ended here.${lastUpdate(lastLine)} Nothing was changed. Try the run again.`;
+  return `The sandbox stopped responding before the agent started, so it never ran.${lastUpdate(lastLine)} Nothing was changed. Try again.`;
 }
 
 function lastUpdate(lastLine: string | null): string {
@@ -3364,9 +3333,9 @@ async function sandboxConfirmedDown(driver: SandboxDriver, handle: SandboxHandle
 /** Minutes a running agent may be quiet before its machine is asked whether it is up. */
 export const QUIET_RUN_CHECK_MIN = 10;
 
-export const SANDBOX_STOPPED_RUN_ERROR = `${SANDBOX_STOPPED_AGENT_PREFIX}, so the run ended. Run again to continue.`;
+export const SANDBOX_STOPPED_RUN_ERROR = `${SANDBOX_STOPPED_AGENT_PREFIX}, so its work ended. Send a message to continue.`;
 const SANDBOX_STOPPED_RUN_TRANSCRIPT =
-  "The sandbox stopped while this run was working, so the run ended here. Send a message to pick up where it left off.";
+  "The sandbox stopped while the agent was working, so it stopped here. Send a message to pick up where it left off.";
 
 /**
  * Closes running server runs whose machine is down. Only a provider answer of
@@ -3599,7 +3568,7 @@ async function resumeInterruptedRun(
   let lastTurnInterrupted = false;
   if (live && liveChannel && wire) {
     const conversation = withTurnCapture(
-      await liveConversationFor(ctx, subject, driver),
+      await liveConversationFor(ctx, subject, driver, handle),
       run.id,
       async () => {
         await settleFollowUpBranch(ctx, { driver, handle, runId: run.id, subject, repoRows });
@@ -3894,6 +3863,7 @@ export async function registerJobs(ctx: AppContext): Promise<void> {
         ["swarm_reap", () => reapFinishedSwarmSandboxes(ctx)],
         ["session_auto_archive", () => archiveIdleSessions(ctx)],
         ["card_idle_reap", () => reapIdleCardSandboxes(ctx)],
+        ["moved_card_reap", () => reapMovedCardWorkspaces(ctx)],
       ];
       for (const [source, step] of steps) {
         try {
@@ -3917,8 +3887,12 @@ export async function registerJobs(ctx: AppContext): Promise<void> {
     })
     .then(() => reapIdleCardSandboxes(ctx))
     .catch((err: unknown) => {
-      console.warn("the idle card sandbox sweep did not finish:", err);
+      console.warn("the idle session sandbox sweep did not finish:", err);
       ctx.analytics?.captureException(err, null, null, { queue: "sandbox.sweep", source: "card_idle_reap" });
+    })
+    .then(() => reapMovedCardWorkspaces(ctx))
+    .catch((err: unknown) => {
+      console.warn("the moved session sweep did not finish:", err);
     });
 
   /**
@@ -3964,7 +3938,7 @@ export async function registerJobs(ctx: AppContext): Promise<void> {
       await appendRunEvent(ctx, run.id, {
         type: "message",
         role: "system",
-        text: "The machine running this stopped reporting, so the run was returned to the queue.",
+        text: "The machine running this stopped reporting, so the work was returned to the queue.",
       });
       const [feature] = await ctx.db.select().from(features).where(eq(features.id, run.featureId));
       if (feature) {

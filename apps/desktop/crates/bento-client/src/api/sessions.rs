@@ -46,11 +46,13 @@ pub struct SessionRun {
 pub struct ProjectSession {
     pub feature_id: String,
     pub title: String,
-    pub run_count: u64,
     /// None when no run reported a cost, which is not zero.
     #[serde(default, deserialize_with = "lenient_f64")]
     pub total_cost_usd: Option<f64>,
     pub latest_run: SessionRun,
+    /// The machine this session moved to; the row here is only a pointer.
+    #[serde(default)]
+    pub moved_to: Option<String>,
 }
 
 /// The Sessions list, and how many conversations are archived out of it.
@@ -155,7 +157,7 @@ impl Client {
         self.post_empty(&format!("/api/features/{}/unarchive", encode(feature_id)))
     }
 
-    /// Starts an agent with no stage: a standalone card in the backlog and its first run.
+    /// Starts an agent with no stage: a session in the backlog and its first run.
     pub fn start_session(&self, project_id: &str, input: &NewSession) -> Result<StartedSession> {
         self.post(&format!("/api/projects/{}/sessions", encode(project_id)), Some(input))
     }

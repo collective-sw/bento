@@ -208,14 +208,9 @@ export const features = pgTable(
    */
   parentId: uuid("parent_id").references((): AnyPgColumn => features.id),
   /**
-   * A session started from the Sessions tab, with no stage. Moving it into a
-   * stage makes it an ordinary card, so ask `isSessionCard`, not this column
-   * alone.
-   */
-  standalone: boolean("standalone").notNull().default(false),
-  /**
-   * "coordinator" is a project's chat: a session that is never a card, so it
-   * stays off the board, Sessions and analytics. Ask `isCoordinatorCard`.
+   * "card" is a session, whoever started it. "coordinator" is a project's
+   * chat, which stays off the board, Sessions and analytics. Ask
+   * `isCoordinatorCard`.
    */
   kind: text("kind", { enum: ["card", "coordinator"] }).notNull().default("card"),
   /** The project whose coordinator started this session. */
@@ -229,6 +224,13 @@ export const features = pgTable(
     .default({}),
   /** The browser its agents may use: Bento's own panel, the person's browser, or none. A thread takes its chat's choice when it starts. */
   browser: text("browser", { enum: ["bento", "own"] }),
+  /** Locked while it is exported to another machine; lapses (`handoff/lock.ts`). */
+  movingSince: timestamp("moving_since", { withTimezone: true }),
+  /** The machine it moved to, as the app named it. Set: this row is a pointer and starts nothing. */
+  movedTo: text("moved_to"),
+  movedAt: timestamp("moved_at", { withTimezone: true }),
+  /** The move this card last took part in, leaving or arriving. */
+  handoffId: uuid("handoff_id"),
   /** Sessions lists the card only under Archived when set. */
   archivedAt: timestamp("archived_at", { withTimezone: true }),
   ...timestamps,
@@ -292,6 +294,13 @@ export const projectSessions = pgTable(
     /** What the coordinator's session wrote for the one that replaces it. */
     summary: text("summary"),
     summaryAt: timestamp("summary_at", { withTimezone: true }),
+    /** The machine it moved to, as the app named it. Set: this chat and its cards are pointers. */
+    movedTo: text("moved_to"),
+    movedAt: timestamp("moved_at", { withTimezone: true }),
+    /** The move this chat last took part in, leaving or arriving. */
+    handoffId: uuid("handoff_id"),
+    /** When it arrived from another machine. */
+    arrivedAt: timestamp("arrived_at", { withTimezone: true }),
     ...timestamps,
   },
   (t) => [uniqueIndex("project_sessions_feature_idx").on(t.featureId), index("project_sessions_project_idx").on(t.projectId)],
@@ -634,6 +643,8 @@ export const featureMessages = pgTable(
       .default("queued"),
     /** The run that consumed this message; null while it waits. */
     runId: uuid("run_id").references(() => agentRuns.id, { onDelete: "set null" }),
+    /** Files attached to this message, waiting in the artifact store until a run has a workspace for them. */
+    inputFiles: jsonb("input_files").$type<{ name: string; mime: string; key: string }[]>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     sentAt: timestamp("sent_at", { withTimezone: true }),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
@@ -726,7 +737,7 @@ export const runArtifacts = pgTable(
     // title. Do not invent a placeholder stage.
     /** Where the agent wrote it, relative to the workspace. Display only. */
     path: text("path").notNull(),
-    kind: text("kind", { enum: ["markdown", "mermaid", "image", "html", "file"] }).notNull(),
+    kind: text("kind", { enum: ["markdown", "mermaid", "image", "html", "theme", "file"] }).notNull(),
     mime: text("mime").notNull(),
     size: integer("size").notNull(),
     content: text("content"),

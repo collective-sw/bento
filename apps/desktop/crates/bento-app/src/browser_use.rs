@@ -49,8 +49,17 @@ fn now(s: &State, place: Place) -> Option<Now> {
     }
 }
 
-/// The switch and, while open, its menu. None where the agent's tool has no way to use a browser.
+/// The switch and, while open, its menu. None where the agent's tool has no way to use a browser,
+/// and on another machine, whose agents reach neither browser here.
 pub fn control(s: &State, place: Place, key: &str, disabled: bool, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
+    let feature = match place {
+        Place::Compose => None,
+        Place::Session => crate::pages::sessions::showing(s).open.as_ref().map(|o| o.feature.as_str()),
+        Place::Card => s.selected.as_deref(),
+    };
+    if feature.is_some_and(|f| data::machine_of(s, f).is_some()) {
+        return None;
+    }
     let Now { cli, choice } = now(s, place).filter(|n| TOOLS.contains(&n.cli.as_str()))?;
     let open = s.browser_menu == Some(place);
     let name = match choice {

@@ -12,12 +12,17 @@ mod backdrop;
 mod browser;
 mod browser_use;
 mod fixtures;
+mod handoff;
+mod heartbeat;
 mod icons;
 mod instance;
+mod keychain;
+mod machines;
 mod media;
 mod metal;
 mod model;
 mod pages;
+mod placement;
 mod reader;
 mod screens;
 mod shell_env;
@@ -36,6 +41,7 @@ mod telemetry;
 #[cfg(feature = "tear")]
 mod tear_models;
 mod theme;
+mod tunnel;
 mod updates;
 mod view;
 
@@ -65,9 +71,9 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.screen == state::Screen::Board
         && !screens::onboarding::visible(s)
         && !s.onboarding.warning
-        && shortcuts::new_card_on_board(ev, tx)
+        && shortcuts::new_session_on_board(ev, tx)
     {
-        new_card(s, tx);
+        new_session(s, tx);
         return true;
     }
     // On macOS the Workstream menu item claims ⌘W from the standard Close item.
@@ -111,10 +117,6 @@ fn menu_keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         new_window(s, tx);
         return true;
     }
-    if pressed(shortcuts::NEW_CARD) {
-        new_card(s, tx);
-        return true;
-    }
     for &(_, keys, action) in CREATE_ACTIONS {
         if pressed(keys) {
             action(s, tx);
@@ -124,6 +126,12 @@ fn menu_keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     for (n, (screen, _)) in shortcuts::PAGES.into_iter().enumerate() {
         if pressed(&shortcuts::page(n)) {
             go(screen)(s, tx);
+            return true;
+        }
+    }
+    for &(_, keys, action) in THEME_ACTIONS {
+        if pressed(keys) {
+            action(s, tx);
             return true;
         }
     }
@@ -145,6 +153,7 @@ fn setup(s: &mut State, waker: Waker) {
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let changed = data::drain(s);
+    machines::poll(s, t, tx);
     let mut windows = false;
     let mut waiting = 0;
     s.each_window(|s| {
@@ -161,7 +170,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         let suggested = suggestions::poll(s, t, tx);
         let browsed = browser::poll(s, tx);
         waiting = waiting.max(pages::project::waiting_on_person(s));
-        windows |= aged || uncopied || paged || carded || suggested || browsed;
+        // Its clock and its frames are its own window's.
+        let zoomed = s.window() == state::window_id(tx.window_key()) && s.viewer.poll(t, tx);
+        windows |= aged || uncopied || paged || carded || suggested || browsed || zoomed;
     });
     let updated = poll_updates(s, t, tx);
     let onboarded = screens::onboarding::poll(s);
@@ -296,6 +307,8 @@ fn check_for_updates(s: &mut State, _: &mut Tx) {
 }
 
 fn on_quit(s: &mut State, _: &mut Tx) {
+    theme::trial::settle();
+    machines::stop(s);
     s.conn.shutdown();
 }
 
@@ -306,6 +319,11 @@ const SCENES: &[pages::Scene] = &[
     ("no-inspector", fixtures::no_inspector),
     ("board-glass", board_glass),
     ("board-picture", board_picture),
+    ("board-own-scene", board_own_scene),
+    ("board-shader-aurora", board_shader_aurora),
+    ("board-shader-aurora-light", board_shader_aurora_light),
+    ("board-shader-plasma", board_shader_plasma),
+    ("board-shader-stars", board_shader_stars),
     ("board-daybreak", board_daybreak),
     ("board-daybreak-light", board_daybreak_light),
     ("board-tide", board_tide),
@@ -334,6 +352,10 @@ const SCENES: &[pages::Scene] = &[
     ("new-card", fixtures::new_card),
     ("new-card-typed", fixtures::new_card_typed),
     ("new-card-missing-tool", fixtures::new_card_missing_tool),
+    ("machines/board", fixtures::machines_board),
+    ("machines/board-selected", fixtures::machines_board_selected),
+    ("machines/new-card", fixtures::machines_new_card),
+    ("machines/new-card-cloning", fixtures::machines_new_card_cloning),
     ("boot-cancelled", boot_cancelled),
     ("update-ready", fixtures::update_ready),
     ("update-available", fixtures::update_available),
@@ -360,6 +382,32 @@ fn board_glass(s: &mut State) {
 fn board_picture(s: &mut State) {
     fixtures::board(s);
     backdrop::fixtures::picture(s);
+}
+
+fn board_own_scene(s: &mut State) {
+    fixtures::board(s);
+    pages::settings::fixtures::own_animated(s);
+}
+
+fn board_shader(s: &mut State, i: usize, mode: pages::settings::Mode) {
+    fixtures::board(s);
+    pages::settings::fixtures::own_shader(s, i, mode);
+}
+
+fn board_shader_aurora(s: &mut State) {
+    board_shader(s, 0, pages::settings::Mode::Dark);
+}
+
+fn board_shader_aurora_light(s: &mut State) {
+    board_shader(s, 0, pages::settings::Mode::Light);
+}
+
+fn board_shader_plasma(s: &mut State) {
+    board_shader(s, 1, pages::settings::Mode::Dark);
+}
+
+fn board_shader_stars(s: &mut State) {
+    board_shader(s, 2, pages::settings::Mode::Dark);
 }
 
 macro_rules! board_animated {
@@ -393,19 +441,17 @@ fn go(screen: Screen) -> impl Fn(&mut State, &mut Tx) + Send + Sync + 'static {
     }
 }
 
-fn new_card(s: &mut State, _: &mut Tx) {
+/// Opens the composer of the page the person is on: the board's over the board, Sessions' from anywhere else.
+fn new_session(s: &mut State, _: &mut Tx) {
     s.enter(s.focused);
-    if s.phase == Phase::Ready && s.project.is_some() {
-        pages::show(s, Screen::Board);
+    if s.phase != Phase::Ready || s.project.is_none() {
+        return;
+    }
+    if s.screen == Screen::Board {
         if s.new_card.is_none() {
             screens::new_card::open(s);
         }
-    }
-}
-
-fn new_session(s: &mut State, _: &mut Tx) {
-    s.enter(s.focused);
-    if s.phase == Phase::Ready && s.project.is_some() {
+    } else {
         pages::show(s, Screen::Sessions);
         s.sessions.archive = None;
         if s.sessions.compose.is_none() {
@@ -443,7 +489,22 @@ fn toggle_browser(s: &mut State, _: &mut Tx) {
     }
 }
 
+fn next_theme(s: &mut State, _: &mut Tx) {
+    s.enter(s.focused);
+    pages::settings::cycle_theme(s, true);
+}
+
+fn previous_theme(s: &mut State, _: &mut Tx) {
+    s.enter(s.focused);
+    pages::settings::cycle_theme(s, false);
+}
+
 type MenuAction = fn(&mut State, &mut Tx);
+
+const THEME_ACTIONS: &[(&str, &str, MenuAction)] = &[
+    ("Next Theme", shortcuts::NEXT_THEME, next_theme),
+    ("Previous Theme", shortcuts::PREVIOUS_THEME, previous_theme),
+];
 
 const CREATE_ACTIONS: &[(&str, &str, MenuAction)] = &[
     ("New Session", shortcuts::NEW_SESSION, new_session),
@@ -461,13 +522,14 @@ fn menus(update: (&'static str, bool)) -> Vec<MenuItem<State>> {
         MenuItem::with_action("Settings…", go(Screen::Settings)).id("app-settings").key_equivalent(chord(shortcuts::SETTINGS)),
         MenuItem::new("New Window", new_window).menu("File").key_equivalent(chord(shortcuts::NEW_WINDOW)),
         MenuItem::new("New Window", new_window).id("dock-new-window").dock(),
-        MenuItem::new("New Card", new_card).menu("File").key_equivalent(chord(shortcuts::NEW_CARD)),
     ];
     for &(title, keys, action) in CREATE_ACTIONS {
         items.push(MenuItem::new(title, action).menu("File").key_equivalent(chord(keys)));
     }
     // From the menu, because a page that has the keyboard keeps every other key.
     items.push(MenuItem::new("Browser", toggle_browser).menu("View").key_equivalent(chord(shortcuts::BROWSER)));
+    let themes = THEME_ACTIONS.iter().map(|&(title, keys, action)| MenuItem::new(title, action).key_equivalent(chord(keys)));
+    items.push(MenuItem::submenu("Theme", themes).menu("View"));
     items.push(MenuItem::new("Send Feedback…", send_feedback).menu("Help"));
     for (n, (screen, name)) in shortcuts::PAGES.into_iter().enumerate() {
         items.push(MenuItem::with_action(name, go(screen)).id(format!("view-{name}")).menu("View").key_equivalent(chord(&shortcuts::page(n))));
@@ -493,8 +555,29 @@ fn main() {
     tear_models::serve();
 }
 
+/// `--check-theme <folder>`: says what is wrong with the theme in a folder, and exits.
+fn check_theme() {
+    let mut args = std::env::args().skip_while(|a| a != "--check-theme").skip(1);
+    if !std::env::args().any(|a| a == "--check-theme") {
+        return;
+    }
+    let Some(folder) = args.next() else {
+        eprintln!("--check-theme needs a theme's folder.");
+        std::process::exit(2);
+    };
+    match theme::library::check(std::path::Path::new(&folder)) {
+        Ok(theme) => println!("{}: no problems found.", theme.name),
+        Err(why) => {
+            eprintln!("{why}");
+            std::process::exit(1);
+        }
+    }
+    std::process::exit(0);
+}
+
 #[cfg(not(feature = "tear"))]
 fn main() {
+    check_theme();
     telemetry::load();
     let mut instance = None;
     let mut errors = None;
@@ -514,6 +597,10 @@ fn main() {
         telemetry::start();
         errors = errors::start();
     }
+    // After the claim: a second launch that only brings the first forward ended no trial.
+    if !rune::is_headless() {
+        theme::trial::start(&data::data_dir().join("mac-app"), theme::trial::asked_off());
+    }
     let mut app = rune::App::new(AppSpec {
         on_key: Some(on_key),
         setup: Some(setup),
@@ -528,6 +615,7 @@ fn main() {
             .chain(screens::drawer::SCENES.iter().copied())
             .chain(screens::onboarding::SCENES.iter().copied())
             .chain(screens::feedback::SCENES.iter().copied())
+            .chain(screens::move_card::SCENES.iter().copied())
             .chain(skills::scenes::SCENES.iter().copied())
             .chain(screens::new_project::SCENES.iter().copied())
             .collect::<Vec<_>>()
@@ -600,6 +688,10 @@ mod tests {
             let item = items.iter().find(|item| item.title() == title).unwrap();
             assert_eq!(item.key_equivalent_shortcut(), Some(&super::chord(keys)));
         }
+        let themes = items.iter().find(|item| item.title() == "Theme").and_then(|item| item.children()).unwrap();
+        for (item, &(title, keys, _)) in themes.iter().zip(super::THEME_ACTIONS) {
+            assert_eq!((item.title(), item.key_equivalent_shortcut()), (title, Some(&super::chord(keys))));
+        }
     }
 
     #[test]
@@ -609,6 +701,12 @@ mod tests {
         let mut tx = Tx::default();
         fixtures::board(&mut s);
 
+        s.screen = Screen::Board;
+        new_session(&mut s, &mut tx);
+        assert_eq!(s.screen, Screen::Board);
+        assert!(s.new_card.is_some());
+
+        s.screen = Screen::Swarms;
         new_session(&mut s, &mut tx);
         assert_eq!(s.screen, Screen::Sessions);
         s.sessions.compose.as_mut().unwrap().prompt.text = "Session draft".into();

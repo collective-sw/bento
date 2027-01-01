@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { isLoopbackBind } from "./remote-access.js";
 
 const envSchema = z.object({
   /** The only mode. Kept so a leftover BENTO_MODE=multi is refused at boot, not ignored. */
@@ -91,6 +92,15 @@ const envSchema = z.object({
   /** Address to bind. Defaults to loopback. */
   BENTO_HOST: z.string().optional(),
 
+  /**
+   * Every API request must carry the access token in
+   * BENTO_DATA_DIR/remote-access.json. Required to bind off loopback.
+   */
+  BENTO_REMOTE_ACCESS: z
+    .enum(["true", "false"])
+    .transform((v) => v === "true")
+    .optional(),
+
   /** Share the user's agent logins with sandboxes. */
   BENTO_SHARE_AGENT_AUTH: z
     .enum(["true", "false"])
@@ -149,7 +159,17 @@ export type Env = z.infer<typeof envSchema>;
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   const given = withoutEmpty(source);
   const env = envSchema.parse(given);
+  if (env.BENTO_HOST !== undefined && !isLoopbackBind(env.BENTO_HOST) && !env.BENTO_REMOTE_ACCESS) {
+    throw new Error(
+      `BENTO_HOST=${env.BENTO_HOST} would put this server, which has no sign in, on the network. Turn on remote access so every request needs a token (bento serve --remote, or BENTO_REMOTE_ACCESS=true), or bind 127.0.0.1.`,
+    );
+  }
   return env;
+}
+
+/** Whether this server asks every API request for the remote access token. */
+export function remoteAccessEnabled(env: Pick<Env, "BENTO_REMOTE_ACCESS">): boolean {
+  return env.BENTO_REMOTE_ACCESS === true;
 }
 
 /** Whether provider keys go through the model proxy. */

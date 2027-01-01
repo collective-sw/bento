@@ -431,9 +431,9 @@ fn entries(s: &State) -> [Entry; 5] {
             title: "Connect a repository",
             done: repo_done,
             body: if has_projects {
-                "Agents work in a checkout of your code. Add the repository this project builds, and every card on the board gets a branch of it."
+                "Agents work in a checkout of your code. Add the repository this project builds, and every session on the board gets a branch of it."
             } else {
-                "Agents work in a checkout of your code. Create a project from a repository on this machine, or start one empty and let an agent write the first code. Every card on that board gets a branch of it."
+                "Agents work in a checkout of your code. Create a project from a repository on this machine, or start one empty and let an agent write the first code. Every session on that board gets a branch of it."
             },
             // A project here is made from a folder, so it already has its
             // repository.
@@ -459,13 +459,13 @@ fn entries(s: &State) -> [Entry; 5] {
                 "Agents run on a model provider. Connect a subscription you already pay for (Claude, ChatGPT, or OpenCode Go), or save an API key for at least one provider: Anthropic for Claude Code, OpenAI for Codex, or any other provider your agents' models run on."
             },
             action: None,
-            hint: Some("Keys are stored encrypted and never shown again. A subscription is yours alone: only runs you start use it. You can change both later under Agents."),
+            hint: Some("Keys are stored encrypted and never shown again. A subscription is yours alone: only agents you start use it. You can change both later under Agents."),
         },
         Entry {
             step: Step::Agents,
             title: "Set up your agents",
             done: Done::reviewed_or(f.agents.is_some_and(|n| n > 0), o.reviewed_agents),
-            body: "Agents are a coding harness paired with a model and skill. Each stage in the pipeline has an agent and will repeat their actions for every card that enters their stage.",
+            body: "Agents are a coding harness paired with a model and skill. Pick one when you start a session.",
             action: Some(("Open agents", |s, _| {
                 s.onboarding.reviewed_agents = true;
                 open_settings(s, settings::Section::Agents);
@@ -602,7 +602,7 @@ pub fn walkthrough(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) {
         .child(el().w(1.0).h_full().fill(t.line))
         .child(body);
     Dialog::new("onboarding-walkthrough", "Welcome to Bento")
-        .description("A few steps take a card from an idea to a pull request. Do them now, or skip and come back later.")
+        .description("A few steps take a session from an idea to a pull request. Do them now, or skip and come back later.")
         .width(crate::theme::dialog::WIDE)
         .fit()
         .open(true)
@@ -632,7 +632,7 @@ pub fn warning(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) {
         [first, rest @ ..] => format!("{first} and {}", rest.join(" and ")),
     };
     let description = format!(
-        "Agents need {needs}. Until then every card's run fails. You can set them up later: projects from the board, and keys or subscriptions in Settings, Agents."
+        "Agents need {needs}. Until then every session's agent fails. You can set them up later: projects from the board, and keys or subscriptions in Settings, Agents."
     );
     let busy = o.busy;
     let buttons = row()

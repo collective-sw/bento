@@ -32,36 +32,36 @@ const MAX_PR_BODY = 65_000;
 const REPOSITORY_ARGUMENT = {
   type: "string",
   description:
-    "The repository this is for, by its name in the project. Leave it out to mean every repository the card opens a pull request in, which is right for a project with one.",
+    "The repository this is for, by its name in the project. Leave it out to mean every repository the session opens a pull request in, which is right for a project with one.",
 };
 
 const SET_PULL_REQUEST_DESCRIPTION = [
-  "Set the title and description of the pull request for the card you are working.",
+  "Set the title and description of the pull request for the session you are working.",
   "",
-  "Bento opens and updates the pull request with its own GitHub connection; you have none. If the card already has a pull request, this is applied to it at once. Otherwise it is kept and applied when the branch is next published, which happens when this run finishes if the stage is set to create a pull request.",
+  "Bento opens and updates the pull request with its own GitHub connection; you have none. If the session already has a pull request, this is applied to it at once. Otherwise it is kept and applied when the branch is next published, which happens when this run finishes if the stage is set to create a pull request.",
   "Calling it again before it is applied replaces the parts you give again and keeps the rest. Write the description for the reviewer, following the template in your instructions.",
 ].join("\n");
 
 const ADD_PULL_REQUEST_COMMENT_DESCRIPTION = [
-  "Post a comment on the pull request for the card you are working: a review, a question for the reviewer, or a note about what to look at.",
+  "Post a comment on the pull request for the session you are working: a review, a question for the reviewer, or a note about what to look at.",
   "",
-  "Applied at once if the card already has a pull request, otherwise kept and posted when the branch is next published. Each call is one comment; do not repeat yourself.",
+  "Applied at once if the session already has a pull request, otherwise kept and posted when the branch is next published. Each call is one comment; do not repeat yourself.",
 ].join("\n");
 
 /** The efficiency gate, as a refusal condition, so agents do not split everything. */
 const CREATE_CARD_DESCRIPTION = [
-  "Split the card you are working into a separate part, filed as its own card in this project.",
+  "Split the session you are working into a separate part, filed as its own session in this project.",
   "",
   "Only do this when both are true: the task is genuinely too large for one branch, and dividing it is more efficient than working it yourself (separate sandboxes, smaller context, or parts that can finish independently).",
-  "Do not split work whose parts would edit the same files, and do not split a task you could simply do. A card that is one change must end with no parts at all.",
+  "Do not split work whose parts would edit the same files, and do not split a task you could simply do. A session that is one change must end with no parts at all.",
   "",
-  "The new card belongs to the card you are working. It starts in the backlog with no agent on it; it does not run until the board starts it. Write the description as a brief for somebody who has not read your card.",
+  "The new session belongs to the session you are working. It starts in the backlog with no agent on it; it does not run until the board starts it. Write the description as a brief for somebody who has not read your session.",
 ].join("\n");
 
 const TOOLS = [
   {
-    name: "create_card",
-    title: "Split off a part of this card",
+    name: "create_session",
+    title: "Split off a part of this session",
     description: CREATE_CARD_DESCRIPTION,
     inputSchema: {
       type: "object",
@@ -77,10 +77,10 @@ const TOOLS = [
     },
   },
   {
-    name: "list_child_cards",
+    name: "list_child_sessions",
     title: "List the parts already split off",
     description:
-      "The cards already split off from the one you are working, with their status. Check this before creating parts if you may have been interrupted: a re-queued run that does not look would file everything twice.",
+      "The sessions already split off from the one you are working, with their status. Check this before creating parts if you may have been interrupted: a re-queued run that does not look would file everything twice.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -159,7 +159,7 @@ export async function handleBentoRpc(ctx: AppContext, grant: ResolvedGrant, raw:
         capabilities: { tools: {} },
         serverInfo: { name: "bento", title: "Bento board", version: "1" },
         instructions:
-          "The card you are working, from the inside. Use create_card only when the task is too large for one branch and dividing it is more efficient than doing it yourself. Use set_pull_request and add_pull_request_comment to say what the card's pull request should read; Bento writes it to GitHub for you.",
+          "The session you are working, from the inside. Use create_session only when the task is too large for one branch and dividing it is more efficient than doing it yourself. Use set_pull_request and add_pull_request_comment to say what the session's pull request should read; Bento writes it to GitHub for you.",
       });
     }
     case "ping":
@@ -169,8 +169,8 @@ export async function handleBentoRpc(ctx: AppContext, grant: ResolvedGrant, raw:
     case "tools/call": {
       const call = (params ?? {}) as { name?: unknown; arguments?: unknown };
       const args = (call.arguments ?? {}) as Record<string, unknown>;
-      if (call.name === "create_card") return reply(await createCard(ctx, grant, args));
-      if (call.name === "list_child_cards") return reply(await listChildCards(ctx, grant));
+      if (call.name === "create_session") return reply(await createCard(ctx, grant, args));
+      if (call.name === "list_child_sessions") return reply(await listChildCards(ctx, grant));
       if (call.name === "set_pull_request") return reply(await setPullRequest(ctx, grant, args));
       if (call.name === "add_pull_request_comment") return reply(await addPullRequestComment(ctx, grant, args));
       return fail(-32602, `unknown tool: ${String(call.name)}`);
@@ -200,7 +200,7 @@ async function runFeature(ctx: AppContext, grant: ResolvedGrant) {
 async function createCard(ctx: AppContext, grant: ResolvedGrant, args: Record<string, unknown>) {
   const title = typeof args.title === "string" ? args.title.trim() : "";
   const description = typeof args.description === "string" ? args.description.trim() : "";
-  if (!title) return say("A card needs a title. Nothing was created.", true);
+  if (!title) return say("A session needs a title. Nothing was created.", true);
   if (title.length > MAX_TITLE) return say(`Titles are at most ${MAX_TITLE} characters. Nothing was created.`, true);
   if (description.length > MAX_DESCRIPTION) {
     return say(`Descriptions are at most ${MAX_DESCRIPTION} characters. Nothing was created.`, true);
@@ -208,10 +208,10 @@ async function createCard(ctx: AppContext, grant: ResolvedGrant, args: Record<st
 
   const parent = await runFeature(ctx, grant);
   // The card was deleted mid-run, so there is nothing to parent to.
-  if (!parent) return say("The card this run belongs to no longer exists, so nothing was created.", true);
+  if (!parent) return say("The session this run belongs to no longer exists, so nothing was created.", true);
 
   const refusal = await parentRefusal(ctx.db, { parentId: parent.id, projectId: parent.projectId });
-  if (refusal) return say(`No card was created: ${refusal}.`, true);
+  if (refusal) return say(`No session was created: ${refusal}.`, true);
 
   const [child] = await ctx.db
     .insert(features)
@@ -223,7 +223,7 @@ async function createCard(ctx: AppContext, grant: ResolvedGrant, args: Record<st
       parentId: parent.id,
     })
     .returning();
-  if (!child) return say("The card could not be saved. Try once more.", true);
+  if (!child) return say("The session could not be saved. Try once more.", true);
 
   /**
    * As POST /api/features: count, mirror to Linear, notify boards. The insert
@@ -247,18 +247,18 @@ async function createCard(ctx: AppContext, grant: ResolvedGrant, args: Record<st
   const left = MAX_CHILDREN_PER_CARD - (await childCount(ctx.db, parent.id));
   return say(
     [
-      `Created card ${child.id}: ${child.title}`,
-      "It is in the backlog of this project, filed under the card you are working. It has no agent on it yet.",
-      `You may create ${left} more part${left === 1 ? "" : "s"} of this card.`,
+      `Created session ${child.id}: ${child.title}`,
+      "It is in the backlog of this project, filed under the session you are working. It has no agent on it yet.",
+      `You may create ${left} more part${left === 1 ? "" : "s"} of this session.`,
     ].join("\n"),
   );
 }
 
 async function listChildCards(ctx: AppContext, grant: ResolvedGrant) {
   const parent = await runFeature(ctx, grant);
-  if (!parent) return say("The card this run belongs to no longer exists.", true);
+  if (!parent) return say("The session this run belongs to no longer exists.", true);
   const children = await childCardsFor(ctx.db, parent.id);
-  if (children.length === 0) return say("This card has not been split. No parts exist yet.");
+  if (children.length === 0) return say("This session has not been split. No parts exist yet.");
   return say(
     children
       .map(
@@ -346,7 +346,7 @@ async function setPullRequest(ctx: AppContext, grant: ResolvedGrant, args: Recor
   }
 
   const feature = await runFeature(ctx, grant);
-  if (!feature) return say("The card this run belongs to no longer exists, so nothing was set.", true);
+  if (!feature) return say("The session this run belongs to no longer exists, so nothing was set.", true);
   const repos = await resolveRepositories(ctx, feature.projectId, args.repository);
   if (!repos.ok) return say(`Nothing was set: ${repos.reason}.`, true);
   const branch = workBranch(feature);
@@ -408,7 +408,7 @@ async function addPullRequestComment(ctx: AppContext, grant: ResolvedGrant, args
   }
 
   const feature = await runFeature(ctx, grant);
-  if (!feature) return say("The card this run belongs to no longer exists, so nothing was posted.", true);
+  if (!feature) return say("The session this run belongs to no longer exists, so nothing was posted.", true);
   const repos = await resolveRepositories(ctx, feature.projectId, args.repository);
   if (!repos.ok) return say(`Nothing was posted: ${repos.reason}.`, true);
   const branch = cardBranch(feature);

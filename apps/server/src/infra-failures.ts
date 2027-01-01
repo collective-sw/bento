@@ -23,7 +23,7 @@ export type InfraFailureReason = {
  * needs a new one. The executor writes them and the rules below match them.
  */
 export const SANDBOX_REFUSED_AGENT_PREFIX = "The sandbox did not accept the command that starts the agent";
-export const SANDBOX_GONE_AGENT_PREFIX = "The sandbox for this run no longer exists";
+export const SANDBOX_GONE_AGENT_PREFIX = "The sandbox for this agent no longer exists";
 /**
  * How a run record opens when the sandbox stopped answering before the agent
  * launched and reapStalledRuns closed it.
@@ -44,7 +44,7 @@ export const RESTART_BEFORE_AGENT_PREFIX = "Bento restarted before the agent sta
  */
 export const SANDBOX_STOPPED_AGENT_PREFIX = "The sandbox stopped while the agent was running";
 export const PREVIOUS_AGENT_RUNNING_PREFIX =
-  "An agent from an earlier run of this task is still running in its sandbox and could not be stopped";
+  "An agent that worked on this task earlier is still running in its sandbox and could not be stopped";
 /**
  * How a run record opens when the sandbox never answered whether an earlier
  * agent was still in the machine. The listing hung, so a retry is worthwhile.
@@ -109,17 +109,17 @@ export const INFRA_FAILURE_REASONS: readonly InfraFailureReason[] = [
   },
   {
     id: "sandbox-stopped",
-    summary: "The sandbox stopped while the agent was running, so the run ended with the machine.",
+    summary: "The sandbox stopped while the agent was running, so it stopped with the machine.",
     match: { kind: "prefix", text: SANDBOX_STOPPED_AGENT_PREFIX },
   },
   {
     id: "restart-before-agent",
-    summary: "A restart of the server ended the run before its agent was launched, so no agent ran.",
+    summary: "A restart of the server came before the agent was launched, so no agent ran.",
     match: { kind: "prefix", text: RESTART_BEFORE_AGENT_PREFIX },
   },
   {
     id: "previous-agent-running",
-    summary: "An earlier run's agent was still in the task's sandbox and could not be stopped, so no second agent ran.",
+    summary: "An earlier agent was still in the task's sandbox and could not be stopped, so no second agent ran.",
     match: { kind: "prefix", text: PREVIOUS_AGENT_RUNNING_PREFIX },
   },
   {

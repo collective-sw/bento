@@ -1,9 +1,10 @@
-import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, inArray, ne, sql } from "drizzle-orm";
 import { checkView } from "../views/check.js";
 import { Hono, type Context } from "hono";
 import { threadTodoItems } from "@bento/core";
 import { agentRuns, features, projectCoordinators, projectSessions, runEvents } from "@bento/db";
 import type { AppContext } from "../context.js";
+import { moveRefusal } from "../handoff/lock.js";
 import { resolveGrant, recordGrantUse } from "../mcp/grants.js";
 import { TokenBuckets } from "../mcp/rate-limit.js";
 import {
@@ -24,7 +25,6 @@ import {
 import { listProjectPullRequests } from "../orchestrator/project-pulls.js";
 import { publishCard } from "../orchestrator/publish-card.js";
 import { recordPullRequestText } from "../orchestrator/pull-request-description.js";
-import { isSessionCard } from "../orchestrator/session-card.js";
 import { releaseHeldRuns } from "../orchestrator/held-run.js";
 import { proposeSkill } from "../orchestrator/skill-proposals.js";
 import { appendRunEvent } from "../orchestrator/transcript.js";
@@ -78,10 +78,10 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
       .innerJoin(features, eq(features.id, agentRuns.featureId))
       .where(eq(agentRuns.id, grant.runId))
       .limit(1);
-    if (!row) return null;
+    if (!row || moveRefusal(row.feature)) return null;
     const thread = !isCoordinatorCard(row.feature);
     if (thread) {
-      if (row.feature.kind !== "card" || !isSessionCard(row.feature) || row.run.role !== "stage") return null;
+      if (row.feature.kind !== "card" || row.run.role !== "stage") return null;
       return { run: row.run, feature: row.feature, coordinator: null, session: null, grantId: grant.id };
     }
     const [coordinator] = await ctx.db.select().from(projectCoordinators).where(eq(projectCoordinators.projectId, row.feature.projectId)).limit(1);
@@ -98,6 +98,7 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
     if ("refused" in result) return `No pull request was opened: ${result.refused}`;
     const lines = [
       ...result.published.map((pr) => `Pull request #${pr.prNumber} for ${pr.name} is open${pr.draft ? " as a draft" : ""}: ${pr.url}`),
+      ...result.pushed.map((p) => `Pushed ${p.name}, but this machine has no GitHub connection, so the person opens the pull request themselves. Give them this link as it is: ${p.url}`),
       ...result.failures.map((f) => `Not published for ${f.name}: ${f.reason}`),
     ];
     if (result.rebaseRun) lines.push("The branch conflicts with its base, so a rebase was started on it.");
@@ -106,7 +107,7 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
         ? "No pull request was opened: your branch has no commits beyond the base branch. Commit your work, then run this again."
         : "No pull request was opened: that thread's branch has no commits beyond the base branch.";
     }
-    if (result.published.length > 0) {
+    if (result.published.length > 0 || (own && result.pushed.length > 0)) {
       lines.push(own ? "Later commits are not pushed for you: run this again after you commit more work." : "The person sees it in the project's pull requests.");
     }
     return lines.join("\n");
@@ -123,9 +124,9 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
         and(
           eq(features.projectId, coordinator.projectId),
           eq(features.kind, "card"),
-          eq(features.standalone, true),
-          // As listThreads: a session moved into a stage is a board card.
-          isNull(features.currentStageId),
+          isNull(features.movedTo),
+          // As listThreads: one no agent has worked is not a thread yet.
+          sql`exists (select 1 from agent_runs r where r.feature_id = ${features.id})`,
           sql`${features.id}::text like ${`${id}%`}`,
         ),
       )
@@ -195,7 +196,7 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
               [
                 `#${pr.number} ${pr.repository}`,
                 pr.state === "open" ? ["open", pr.checks ? `checks ${pr.checks}` : null, pr.mergeable === "conflicted" ? "conflicts" : null].filter(Boolean).join(", ") : pr.state,
-                pr.thread ? `thread ${pr.featureId}` : "a board card",
+                `thread ${pr.featureId}`,
                 pr.title,
                 pr.url,
               ].join(" | "),

@@ -4,7 +4,7 @@
 
 pub mod news;
 pub mod workstreams;
-mod scenes;
+pub(crate) mod scenes;
 mod view;
 
 use bento_client::{AgentChoice, ChatLink, ChatSession, ChatSettings, Merged, ProjectChat, ProjectPull};
@@ -56,7 +56,7 @@ impl Pick {
 pub const THREAD_STARTED: &str = "Started a thread: ";
 
 pub struct Form {
-    /// Only what a new project is asked for: its goal, links and files.
+    /// Show only the project's goal, links and files.
     pub brief: bool,
     pub goal: TextEdit,
     pub links: Vec<ChatLink>,
@@ -99,7 +99,7 @@ impl Form {
 
     pub fn ready(&self) -> bool {
         let named = |p: &Pick| !p.model.text.trim().is_empty();
-        !self.busy && named(&self.coordinator) && self.thread.as_ref().is_none_or(named)
+        !self.busy && (self.brief || named(&self.coordinator) && self.thread.as_ref().is_none_or(named))
     }
 }
 
@@ -182,6 +182,10 @@ pub struct PageState {
     briefed: bool,
     /// The project's workstreams show in place of one. Outlives a change of project.
     pub listing: bool,
+    /// The machine the shown chat lives on; None for this Mac. Every read and action goes there.
+    pub machine: Option<String>,
+    /// The same project's chats on other machines, for the list, in the order the machines were added.
+    pub remote: Vec<(String, ProjectChat)>,
 }
 
 pub enum Msg {
@@ -193,12 +197,34 @@ pub enum Msg {
     Switched { project: String, model: String, result: Result<ProjectChat, String> },
     Pulls { project: String, result: Result<Vec<ProjectPull>, String> },
     PullMerged { result: Result<Merged, String> },
+    Remote { project: String, machine: String, result: Result<ProjectChat, String> },
+}
+
+/// The shown chat's server and that server's id for the open project. None
+/// while the machine cannot be asked or no longer has the project.
+pub fn place(s: &State) -> Option<(bento_client::Client, String)> {
+    let project = s.project.clone()?;
+    match s.chat.machine.as_deref() {
+        None => Some((s.conn.client.clone()?, project)),
+        Some(m) => Some((s.machines.client(m)?, crate::placement::counterpart(s, m, &project)?.id.clone())),
+    }
+}
+
+/// `Conn::spawn` on the shown chat's server, with that server's project id.
+fn spawn_here<M: Into<crate::data::Msg> + Send + 'static>(s: &State, work: impl FnOnce(bento_client::Client, String) -> M + Send + 'static) -> bool {
+    let Some((client, project)) = place(s) else { return false };
+    s.conn.spawn_on(Some(client), move |c| work(c, project))
 }
 
 /// The page's state is one project's: another project starts it over.
 fn follow_project(s: &mut State) {
     if s.chat.project != s.project {
         s.chat = PageState { project: s.project.clone(), side: s.chat.side, listing: s.chat.listing, ..PageState::default() };
+        s.chat.page.project = s.project.clone();
+    }
+    if s.chat.machine.as_ref().is_some_and(|m| s.machines.client(m).is_none() && !s.machines.list.iter().any(|x| &x.id == m)) {
+        s.chat.machine = None;
+        s.chat.chat = None;
         s.chat.page.project = s.project.clone();
     }
 }
@@ -234,9 +260,63 @@ pub fn refresh(s: &mut State) {
     }
     s.chat.loading = true;
     s.chat.dirty = false;
-    if !s.conn.spawn(move |c| Msg::Loaded { result: c.project_chat(&project), project }) {
+    if !spawn_here(s, move |c, there| Msg::Loaded { result: c.project_chat(&there), project }) {
         s.chat.loading = false;
     }
+    refresh_remote(s);
+}
+
+/// Reads the project's chats on every machine that has it, for the list.
+fn refresh_remote(s: &mut State) {
+    let Some(project) = s.project.clone() else { return };
+    if !crate::placement::active(s) {
+        s.chat.remote.clear();
+        return;
+    }
+    let mut placed = crate::placement::placed(s, &project);
+    s.chat.remote.retain(|(m, _)| m.is_empty() || placed.iter().any(|(p, _)| p == m));
+    placed.retain(|(m, _)| s.chat.machine.as_deref() != Some(m.as_str()));
+    if s.chat.machine.is_some() {
+        // This Mac's chats, listed under the key "", while a machine's is shown.
+        let local = project.clone();
+        s.conn.spawn(move |c| Msg::Remote { result: c.project_chat(&local).map_err(err), project: local, machine: String::new() });
+    }
+    for (machine, there) in placed {
+        let local = project.clone();
+        s.conn.spawn_on(s.machines.client(&machine), move |c| Msg::Remote { result: c.project_chat(&there).map_err(err), project: local, machine });
+    }
+}
+
+/// Every chat in the list: this Mac's, then each machine's, with the machine they live on.
+pub fn listed(s: &State) -> Vec<(Option<&str>, &ChatSession, &[bento_client::ChatThread])> {
+    let mut all: Vec<(Option<&str>, &ProjectChat)> = Vec::new();
+    if let Some(c) = s.chat.chat.as_ref() {
+        all.push((s.chat.machine.as_deref(), c));
+    }
+    for (m, c) in &s.chat.remote {
+        all.push(((!m.is_empty()).then_some(m.as_str()), c));
+    }
+    let order = |m: Option<&str>| m.map_or(0, |m| 1 + s.machines.list.iter().position(|x| x.id == m).unwrap_or(usize::MAX - 1));
+    all.sort_by_key(|(m, _)| order(*m));
+    let rows: Vec<_> = all.into_iter().flat_map(|(m, c)| c.sessions.iter().map(move |x| (m, x, c.threads.as_slice()))).collect();
+    // A moved workstream's pointer is listed only while the copy it points at is not: one row per workstream.
+    let live: std::collections::HashSet<&str> = rows.iter().filter(|(_, x, _)| x.moved_to.is_none()).map(|(_, x, _)| x.id.as_str()).collect();
+    rows.into_iter().filter(|(_, x, _)| x.moved_to.is_none() || !live.contains(x.id.as_str())).collect()
+}
+
+/// The open project's id on `machine`, which may differ from this Mac's.
+pub fn project_on(s: &State, machine: Option<&str>) -> Option<String> {
+    let project = s.project.clone()?;
+    match machine {
+        None => Some(project),
+        Some(m) => Some(crate::placement::counterpart(s, m, &project)?.id.clone()),
+    }
+}
+
+/// Opens the move sheet for one of the project's workstreams, on the machine it is on.
+pub fn move_workstream(s: &mut State, machine: Option<&str>, x: &ChatSession) {
+    let Some(project) = project_on(s, machine) else { return };
+    crate::handoff::open_workstream(s, machine, &project, &x.id, &x.feature_id, &x.title);
 }
 
 /// While the list shows, GitHub is asked again this often.
@@ -248,7 +328,7 @@ pub fn load_pulls(s: &mut State) {
     if s.chat.pulls_loading || s.chat.hidden {
         return;
     }
-    s.chat.pulls_loading = s.conn.spawn(move |c| Msg::Pulls { result: c.project_pulls(&project).map_err(err), project });
+    s.chat.pulls_loading = spawn_here(s, move |c, there| Msg::Pulls { result: c.project_pulls(&there).map_err(err), project });
 }
 
 pub fn show_pulls(s: &mut State, on: bool) {
@@ -284,7 +364,7 @@ pub fn merge_pull(s: &mut State, id: &str) {
     s.chat.pull_confirm = None;
     let Some(feature) = s.chat.pulls.as_ref().and_then(|l| l.iter().find(|p| p.id == id)).map(|p| p.feature_id.clone()) else { return };
     s.chat.pull_merging = Some(feature.clone());
-    if !s.conn.spawn(move |c| Msg::PullMerged { result: c.merge_feature(&feature).map_err(err) }) {
+    if !spawn_here(s, move |c, _| Msg::PullMerged { result: c.merge_feature(&feature).map_err(err) }) {
         s.chat.pull_merging = None;
     }
 }
@@ -300,21 +380,57 @@ pub fn in_shown_chat(p: &PageState, x: &bento_client::ChatThread) -> bool {
     x.session_id.is_none() || shown(p).is_some_and(|c| x.session_id.as_deref() == Some(c.id.as_str()))
 }
 
-/// A first message made a chat's conversation.
-pub fn started(s: &mut State, feature: &str) {
+fn close_brief(s: &mut State) {
+    if s.chat.form.as_ref().is_some_and(|f| f.brief) {
+        s.chat.form = None;
+    }
+}
+
+/// A first message made a chat's conversation, on `machine`.
+pub fn started(s: &mut State, machine: Option<&str>, feature: &str) {
+    move_to(s, machine);
+    close_brief(s);
     s.chat.listing = false;
     s.chat.current = Some(feature.to_owned());
     s.chat.new_chat = false;
+    sessions::open_on(s, machine, feature);
     refresh(s);
 }
 
-pub fn open_chat(s: &mut State, feature: &str) {
+/// Shows another server's chats: what was read from this one is dropped.
+fn move_to(s: &mut State, machine: Option<&str>) {
+    if s.chat.machine.as_deref() == machine {
+        return;
+    }
+    let old = s.chat.machine.take();
+    let mine = s.chat.chat.take();
+    if let Some(chat) = mine {
+        s.chat.remote.retain(|(m, _)| Some(m.as_str()) != old.as_deref().or(Some("")));
+        s.chat.remote.insert(0, (old.unwrap_or_default(), chat));
+    }
+    s.chat.machine = machine.map(str::to_owned);
+    s.chat.chat = s.chat.remote.iter().find(|(m, _)| Some(m.as_str()) == machine.or(Some(""))).map(|(_, c)| c.clone());
+    s.chat.remote.retain(|(m, _)| Some(m.as_str()) != machine.or(Some("")));
+    s.chat.pulls = None;
+    s.chat.form = None;
+    close_thread(s);
+}
+
+/// Opens a chat on the machine it lives on: its conversation, threads, settings and pull requests all go there.
+pub fn open_chat_on(s: &mut State, machine: Option<&str>, feature: &str) {
+    let moved = s.chat.machine.as_deref() != machine;
+    move_to(s, machine);
     s.chat.listing = false;
     s.chat.chats_open = false;
     s.chat.new_chat = false;
     s.chat.current = Some(feature.to_owned());
     close_thread(s);
-    sessions::open_session(s, feature);
+    close_brief(s);
+    sessions::open_on(s, machine, feature);
+    if moved {
+        refresh(s);
+        load_pulls(s);
+    }
 }
 
 /// A composer for another chat's first message, on the agent the project starts chats on.
@@ -331,6 +447,8 @@ pub fn new_chat(s: &mut State) {
         let free = sessions::free_start(s);
         s.chat.page.compose = s.chat.chat.as_ref().map(|chat| first_message(chat, free));
     }
+    crate::browser::uncover(s);
+    open_brief(&mut s.chat);
 }
 
 /// Opens a thread in place of the thread list, or goes back to the list when it is the one open.
@@ -341,7 +459,8 @@ pub fn open_thread(s: &mut State, id: &str) {
     s.chat.form = None;
     s.chat.drawer = Some(id.to_owned());
     s.chat.side.thread.set_open(true);
-    crate::data::select_card(s, id);
+    let machine = s.chat.machine.clone();
+    crate::data::select_card_on(s, machine.as_deref(), id);
 }
 
 pub fn close_thread(s: &mut State) {
@@ -357,7 +476,15 @@ pub fn thread_open(s: &State) -> Option<&str> {
     s.chat.drawer.as_deref().filter(|id| s.selected.as_deref() == Some(*id))
 }
 
-/// Opens the settings as the brief of a project nobody has described yet.
+fn open_brief(p: &mut PageState) {
+    p.side.list.set_open(true);
+    if p.form.is_none() && let Some(chat) = p.chat.as_ref() {
+        p.form = Some(Form { brief: true, ..Form::new(chat) });
+        p.briefed = true;
+    }
+}
+
+/// Offers the brief once to a project nobody has described yet.
 fn offer_brief(s: &mut State) {
     let s: &mut crate::state::Desk = s;
     let Some(chat) = s.chat.chat.as_ref() else { return };
@@ -365,9 +492,7 @@ fn offer_brief(s: &mut State) {
     if s.chat.briefed || described || s.chat.form.is_some() {
         return;
     }
-    s.chat.briefed = true;
-    s.chat.side.list.set_open(true);
-    s.chat.form = Some(Form { brief: true, ..Form::new(chat) });
+    open_brief(&mut s.chat);
 }
 
 /// A message that is nothing but a link: the address, when the project does not have it yet.
@@ -389,21 +514,36 @@ pub fn keep_link(s: &mut State) {
     let mut links = s.chat.chat.as_ref().map(|c| c.links.clone()).unwrap_or_default();
     links.push(link);
     s.chat.link_busy = true;
-    if !s.conn.spawn(move |c| Msg::Linked { result: c.save_project_links(&project, &links).map_err(err), project }) {
+    if !spawn_here(s, move |c, there| Msg::Linked { result: c.save_project_links(&there, &links).map_err(err), project }) {
         s.chat.link_busy = false;
     }
 }
 
-pub fn toggle_form(s: &mut State) {
+/// Brings the settings' panel on screen. True when it was hidden or covered.
+fn reveal_side(s: &mut State) -> bool {
     let hidden = !s.chat.side.list.is_open();
     s.chat.side.list.set_open(true);
-    if (crate::browser::uncover(s) || hidden) && s.chat.form.is_some() {
+    crate::browser::uncover(s) || hidden
+}
+
+pub fn toggle_form(s: &mut State) {
+    if reveal_side(s) && s.chat.form.is_some() {
         return;
     }
     s.chat.form = match (&s.chat.form, &s.chat.chat) {
         (None, Some(chat)) => Some(Form::new(chat)),
         _ => None,
     };
+}
+
+pub fn toggle_settings(s: &mut State) {
+    if s.chat.form.as_ref().is_some_and(|f| f.brief) {
+        if !reveal_side(s) {
+            form_mut(s).brief = false;
+        }
+    } else {
+        toggle_form(s);
+    }
 }
 
 pub fn form_mut(s: &mut State) -> &mut Form {
@@ -495,11 +635,12 @@ pub fn upload(s: &mut State, paths: Vec<std::path::PathBuf>) {
     }
     let limit = s.chat.chat.as_ref().and_then(|c| c.file_max_bytes);
     let bus = s.conn.bus.clone();
-    if !s.conn.spawn(move |c| {
+    if !spawn_here(s, move |c, there| {
+        let sent_to = |name: &str, sent, total| bus.send(Msg::Uploading { project: project.clone(), name: name.to_owned(), sent, total });
         let mut last = Err("No file was chosen.".to_owned());
         for path in paths {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            last = send_file(&c, &bus, &project, &path, &name, limit);
+            last = send_file(&c, &sent_to, &there, &path, &name, limit);
             if last.is_err() {
                 break;
             }
@@ -511,7 +652,7 @@ pub fn upload(s: &mut State, paths: Vec<std::path::PathBuf>) {
 }
 
 /// Streams one file from disk on the worker thread, announcing each whole percent sent.
-fn send_file(c: &bento_client::Client, bus: &crate::data::Bus, project: &str, path: &std::path::Path, name: &str, limit: Option<u64>) -> Result<ProjectChat, String> {
+fn send_file(c: &bento_client::Client, say: &impl Fn(&str, u64, u64), project: &str, path: &std::path::Path, name: &str, limit: Option<u64>) -> Result<ProjectChat, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("Could not read {name}: {e}"))?;
     let total = file.metadata().map_err(|e| format!("Could not read {name}: {e}"))?.len();
     if let Some(max) = limit.filter(|max| total > *max) {
@@ -522,7 +663,7 @@ fn send_file(c: &bento_client::Client, bus: &crate::data::Bus, project: &str, pa
         let percent = sent.saturating_mul(100).checked_div(total).unwrap_or(100);
         if shown != Some(percent) {
             shown = Some(percent);
-            bus.send(Msg::Uploading { project: project.to_owned(), name: name.to_owned(), sent, total });
+            say(name, sent, total);
         }
     };
     c.upload_project_file(project, name, mime_of(path), std::io::BufReader::with_capacity(256 * 1024, file), total, progress).map_err(err)
@@ -538,7 +679,7 @@ pub fn remove_file(s: &mut State, id: &str) {
         f.error = None;
     }
     let id = id.to_owned();
-    if !s.conn.spawn(move |c| Msg::Files { result: c.delete_project_file(&project, &id).map_err(err), project }) {
+    if !spawn_here(s, move |c, there| Msg::Files { result: c.delete_project_file(&there, &id).map_err(err), project }) {
         s.chat.files_busy = false;
     }
 }
@@ -564,7 +705,7 @@ pub fn switch_model(s: &mut State, model: &str) {
         memory_base: None,
     };
     let model = model.trim().to_owned();
-    s.chat.switching = s.conn.spawn(move |c| Msg::Switched { result: c.save_project_chat(&project, &settings).map_err(err), project, model });
+    s.chat.switching = spawn_here(s, move |c, there| Msg::Switched { result: c.save_project_chat(&there, &settings).map_err(err), project, model });
 }
 
 pub fn save(s: &mut State) {
@@ -578,6 +719,16 @@ pub fn save(s: &mut State) {
     // Before any chat the composer's choice is the coordinator.
     let started = s.chat.chat.as_ref().is_some_and(|c| !c.sessions.is_empty());
     let Some(f) = s.chat.form.as_mut().filter(|f| f.ready()) else { return };
+    let goal = Some(f.goal.text.trim().to_owned()).filter(|g| !g.is_empty());
+    if f.brief {
+        let links = f.links.clone();
+        f.busy = true;
+        f.error = None;
+        if !spawn_here(s, move |c, there| Msg::Saved { result: c.save_project_brief(&there, goal.as_deref(), &links).map_err(err), project }) {
+            form_mut(s).busy = false;
+        }
+        return;
+    }
     let instructions = f.instructions.text.trim();
     let memory = f.memory.text.trim();
     let memory_edited = memory != f.memory_base;
@@ -587,14 +738,14 @@ pub fn save(s: &mut State) {
         thread: f.thread.as_ref().map(Pick::choice),
         instructions: (!instructions.is_empty()).then(|| instructions.to_owned()),
         max_threads: f.max_threads,
-        goal: Some(f.goal.text.trim().to_owned()).filter(|g| !g.is_empty()),
+        goal,
         links: f.links.clone(),
         memory: memory_edited.then(|| (!memory.is_empty()).then(|| memory.to_owned())),
         memory_base: memory_edited.then(|| (!f.memory_base.is_empty()).then(|| f.memory_base.clone())),
     };
     f.busy = true;
     f.error = None;
-    if !s.conn.spawn(move |c| Msg::Saved { result: c.save_project_chat(&project, &settings).map_err(err), project })
+    if !spawn_here(s, move |c, there| Msg::Saved { result: c.save_project_chat(&there, &settings).map_err(err), project })
         && let Some(f) = s.chat.form.as_mut()
     {
         f.busy = false;
@@ -644,6 +795,23 @@ pub fn apply(s: &mut State, m: Msg) {
                 // A stale list beats none; only a first load says so.
                 Err(e) if s.chat.pulls.is_none() && s.chat.pulls_open => s.toast(e),
                 Err(_) => {}
+            }
+        }
+        Msg::Remote { project, .. } if s.project.as_deref() != Some(&project) => {}
+        Msg::Remote { machine, result, .. } => {
+            if let Ok(chat) = result
+                && s.chat.machine.as_deref().unwrap_or("") != machine
+            {
+                match s.chat.remote.iter_mut().find(|(m, _)| *m == machine) {
+                    Some(slot) => slot.1 = chat,
+                    None => {
+                        s.chat.remote.push((machine, chat));
+                        let mut list = std::mem::take(&mut s.chat.remote);
+                        let order = |m: &str| if m.is_empty() { 0 } else { 1 + s.machines.list.iter().position(|x| x.id == m).unwrap_or(usize::MAX - 1) };
+                        list.sort_by_key(|(m, _)| order(m));
+                        s.chat.remote = list;
+                    }
+                }
             }
         }
         Msg::PullMerged { result } => {
@@ -738,6 +906,9 @@ fn loaded(s: &mut State, chat: ProjectChat) {
         return;
     }
     let Some(feature) = feature else {
+        if s.chat.page.compose.is_none() && s.chat.new_chat {
+            open_brief(&mut s.chat);
+        }
         if s.chat.page.compose.is_none() || fresh {
             let free = sessions::free_start(s);
             let compose = s.chat.chat.as_ref().map(|chat| first_message(chat, free));
@@ -746,8 +917,10 @@ fn loaded(s: &mut State, chat: ProjectChat) {
         offer_brief(s);
         return;
     };
-    let Some(o) = s.chat.page.open.as_ref().filter(|o| o.feature == feature) else {
-        return sessions::open_session(s, &feature);
+    let machine = s.chat.machine.clone();
+    let Some(o) = s.chat.page.open.as_ref().filter(|o| o.feature == feature && o.machine == machine) else {
+        close_brief(s);
+        return sessions::open_on(s, machine.as_deref(), &feature);
     };
     // The coordinator is woken by its threads, so a run can start with nobody here asking.
     let Some(run) = run else { return };
@@ -826,9 +999,66 @@ mod tests {
             "sessions": [{"id": "old", "featureId": "existing", "title": "Previous workstream"}],
         })));
         assert!(!s.chat.listing && s.chat.page.open.is_none());
+        assert!(form_mut(&mut s).brief);
         s.chat.page.compose.as_mut().unwrap().prompt.text = "Workstream draft".into();
         new_chat(&mut s);
         assert_eq!(s.chat.page.compose.as_ref().unwrap().prompt.text, "Workstream draft");
+    }
+
+    #[test]
+    fn drafts_show_the_project_brief_instead_of_threads_and_pulls() {
+        let mut s = State::new();
+        s.screen = Screen::Project;
+        let project = || chat(json!({"maxThreads": 3, "goal": "Ship the project",
+            "links": [{"title": "Spec", "url": "https://example.com/spec"}],
+            "sessions": [{"id": "old", "featureId": "existing", "title": "Previous workstream"}],
+        }));
+        s.chat.chat = Some(project());
+        let t = crate::theme::tokens("bento", true, &[]);
+        let k = crate::theme::kit(&t);
+        let has_side = |s: &State| view::side(s, &t, &k, &mut Vec::new()).is_some();
+
+        assert!(!has_side(&s));
+        open_chat_on(&mut s, None, "existing");
+        assert!(has_side(&s));
+        s.chat.pulls_open = true;
+        new_chat(&mut s);
+        assert!(has_side(&s));
+        let brief = form_mut(&mut s);
+        assert!(brief.brief);
+        assert_eq!(brief.goal.text, "Ship the project");
+        assert_eq!(brief.links[0].url, "https://example.com/spec");
+        toggle_form(&mut s);
+        loaded(&mut s, project());
+        assert!(!has_side(&s));
+        new_chat(&mut s);
+        assert!(form_mut(&mut s).brief);
+        toggle_settings(&mut s);
+        assert!(!form_mut(&mut s).brief && has_side(&s));
+        toggle_settings(&mut s);
+        new_chat(&mut s);
+        open_chat_on(&mut s, None, "existing");
+        assert!(s.chat.form.is_none() && has_side(&s));
+        new_chat(&mut s);
+        started(&mut s, None, "created");
+        assert!(s.chat.form.is_none());
+    }
+
+    #[test]
+    fn an_empty_project_still_offers_its_brief_once() {
+        for explicit in [false, true] {
+            let mut s = State::new();
+            s.screen = Screen::Project;
+            let project = || chat(json!({"maxThreads": 3}));
+            if explicit {
+                new_chat(&mut s);
+            }
+            loaded(&mut s, project());
+            assert!(form_mut(&mut s).brief);
+            toggle_form(&mut s);
+            loaded(&mut s, project());
+            assert!(s.chat.form.is_none());
+        }
     }
 
     #[test]

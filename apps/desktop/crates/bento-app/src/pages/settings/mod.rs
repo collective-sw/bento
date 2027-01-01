@@ -12,11 +12,15 @@ mod github;
 mod keyboard;
 mod linear;
 mod local;
+mod machines;
 mod mcp;
 mod projects;
 mod providers;
+mod server;
 mod skills;
 mod theme_editor;
+mod scene_editor;
+pub(crate) mod themes;
 
 use bento_client::{AccountLogin, AgentAccount, AgentProfile, AgentTool, CatalogProvider, Feature, Health, MachineSettings, Pipeline, Project, SavedSecret, SkillList};
 use rune::{Cx, El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, spacer};
@@ -26,7 +30,7 @@ use crate::data;
 use crate::icons;
 use crate::pages::Scene;
 use crate::state::{Screen, State};
-use crate::theme::{self, Tokens, label, Touch};
+use crate::theme::{self, Motion, Tokens, label, Touch};
 
 pub const TITLE: &str = "Settings";
 
@@ -42,13 +46,14 @@ pub enum Section {
     Config,
     Providers,
     Browser,
+    Server,
     Local,
     Appearance,
     Shortcuts,
     Account,
 }
 
-const SECTIONS: [(Section, &str, &str); 13] = [
+const SECTIONS: [(Section, &str, &str); 14] = [
     (Section::Agents, "agents", "Agents"),
     (Section::Skills, "skills", "Skills"),
     (Section::Projects, "projects", "Projects"),
@@ -58,6 +63,7 @@ const SECTIONS: [(Section, &str, &str); 13] = [
     (Section::Config, "config", "Config"),
     (Section::Providers, "providers", "Providers"),
     (Section::Browser, "browser", "Browser"),
+    (Section::Server, "server", "Server"),
     (Section::Local, "local", "Local Bento"),
     (Section::Appearance, "appearance", "Appearance"),
     (Section::Shortcuts, "shortcuts", "Keyboard shortcuts"),
@@ -103,6 +109,9 @@ pub enum Pending {
     /// A custom theme, by id.
     RemoveTheme(String),
     Restart,
+    RemoveMachine(String),
+    /// The GitHub token saved on a server, by the server's id.
+    DisconnectGithub(String),
 }
 
 pub struct Confirm {
@@ -134,8 +143,10 @@ pub struct PageState {
     pub mode: Mode,
     /// The chosen theme's id, in `custom` or `theme::catalog::THEMES`.
     pub theme: String,
-    /// The themes this person made, in the order they made them.
+    /// The themes this person keeps, as their folders were last read, by name.
     pub custom: Vec<theme::custom::Custom>,
+    /// The ids of the themes Next Theme goes through.
+    pub rotation: Vec<String>,
     /// A custom theme being made or changed, which the window shows until it is saved or cancelled.
     pub editor: Option<theme_editor::Editor>,
     pub theme_name: TextEdit,
@@ -150,6 +161,7 @@ pub struct PageState {
     pub agents: agents::Agents,
     pub skills: Load<SkillList>,
     pub projects: projects::Projects,
+    pub server: server::Server,
     pub local: local::Local,
     pub browser: browser::Page,
     pub github: github::Page,
@@ -167,7 +179,13 @@ pub enum Msg {
     Pipeline { project: String, result: Result<(Pipeline, Vec<Feature>), String> },
     Cards { project: String, result: Result<usize, String> },
     Health(Result<Health, String>),
-    Flags(bool),
+    ServerHealth(Result<Health, String>),
+    /// None when the server could not be asked: nothing changes on a failed read.
+    Flags(Option<bool>),
+    /// Something under the themes folder changed.
+    ThemesChanged,
+    /// A shader on trial has drawn its time (`theme::trial`).
+    ShaderSettled(u32),
     FreeModels(Result<bento_client::FreeModels, String>),
     Saved { name: &'static str, result: Result<(), String> },
     Acted { reload: Reload, result: Result<(), String> },
@@ -216,7 +234,18 @@ pub fn apply(s: &mut State, m: Msg) {
             }
         }
         Msg::Health(r) => s.settings.local.health = r.into(),
-        Msg::Flags(beta) => s.settings.beta = beta,
+        Msg::ServerHealth(r) => server::apply(s, r),
+        Msg::Flags(None) => {}
+        Msg::Flags(Some(beta)) => {
+            s.settings.beta = beta;
+            if beta {
+                crate::machines::start(s);
+            } else {
+                crate::machines::stop(s);
+            }
+        }
+        Msg::ThemesChanged => themes::reload(s),
+        Msg::ShaderSettled(trial) => theme::trial::settled(trial),
         // A failed read keeps what was known: an older server has no answer, and none is no fallback.
         Msg::FreeModels(Ok(free)) => s.settings.free_models = Some(free),
         Msg::FreeModels(Err(_)) => {}
@@ -314,6 +343,7 @@ pub fn enter(s: &mut State) {
     agents::enter(s);
     crate::skills::load(s);
     projects::enter(s);
+    server::enter(s);
     local::enter(s);
     browser::enter(s);
     github::enter(s);
@@ -322,7 +352,7 @@ pub fn enter(s: &mut State) {
     config::enter(s);
     providers::enter(s);
     crate::screens::onboarding::load_flag(s);
-    s.conn.spawn(|c| Msg::Flags(c.flags().is_ok_and(|f| f.beta_testers)));
+    s.conn.spawn(|c| Msg::Flags(c.flags().ok().map(|f| f.beta_testers)));
 }
 
 /// The API key each provider tab is lit by, as the console's
@@ -393,6 +423,7 @@ pub fn leave(s: &mut State) {
 
 /// The page is already showing when a restart brings a new server, so it loads again here.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    server::poll(s, now, tx);
     if mcp::poll(s, tx) || browser::poll(s, now, tx) {
         return true;
     }
@@ -416,6 +447,11 @@ pub fn toolbar(_s: &State, _cx: &mut Cx<State>, _t: &Tokens, _k: &Kit) -> Option
 }
 
 /// The window's palette: the person's choice here, else the system's.
+/// The variant the window wears: the one being edited, else the mode's.
+pub fn window_dark(s: &State, system: bool) -> bool {
+    editing(s).map_or_else(|| dark(s, system), |e| e.dark)
+}
+
 pub fn dark(s: &State, system: bool) -> bool {
     match s.settings.mode {
         Mode::System => system,
@@ -432,15 +468,19 @@ fn theme_file() -> std::path::PathBuf {
     data::data_dir().join("mac-app").join("theme")
 }
 
-fn custom_file() -> std::path::PathBuf {
-    data::data_dir().join("mac-app").join("custom-themes.json")
+/// The theme being edited, while its page shows: the window wears it.
+pub fn editing(s: &State) -> Option<&theme_editor::Editor> {
+    s.settings.editor.as_ref().filter(|_| s.screen == Screen::Settings && s.settings.section == Section::Appearance)
 }
+
+/// The name the editor's draft draws its scene under, which no theme's id can be.
+pub const DRAFT_SCENE: &str = "draft scene";
 
 /// The window's tokens: a theme being edited on this page, else the chosen one.
 pub fn window_tokens(s: &State, system_dark: bool) -> Tokens {
-    match &s.settings.editor {
-        Some(e) if s.screen == Screen::Settings && s.settings.section == Section::Appearance => theme::derive(e.draft.palette(e.dark), e.dark),
-        _ => theme::tokens(&s.settings.theme, dark(s, system_dark), &s.settings.custom),
+    match editing(s) {
+        Some(e) => theme::derive(e.draft.palette(e.dark), e.dark),
+        None => theme::tokens(&s.settings.theme, dark(s, system_dark), &s.settings.custom),
     }
 }
 
@@ -459,14 +499,14 @@ pub fn load_appearance(s: &mut State) {
         Ok("light") => Mode::Light,
         _ => Mode::System,
     };
-    s.settings.custom = std::fs::read_to_string(custom_file()).map(|t| theme::custom::from_json(&t)).unwrap_or_default();
+    themes::load(s);
     let id = std::fs::read_to_string(theme_file()).unwrap_or_default().trim().to_owned();
-    s.settings.theme = if s.settings.custom.iter().any(|c| c.id == id) { id } else { theme::catalog::find(&id).id.to_owned() };
+    s.settings.theme = if themes::is_known(s, &id) { id } else { theme::catalog::BENTO.to_owned() };
+    themes::say_left_out(s);
 }
 
-fn save_custom(s: &mut State) {
-    let json = (!s.settings.custom.is_empty()).then(|| theme::custom::to_json(&s.settings.custom));
-    keep(s, custom_file(), json.as_deref());
+pub fn cycle_theme(s: &mut State, forward: bool) {
+    themes::cycle(s, forward);
 }
 
 /// Writes `value` to `path`, or removes the file when there is nothing to keep.
@@ -488,6 +528,14 @@ fn choose_mode(s: &mut State, mode: Mode) {
         Mode::Light => Some("light"),
     };
     keep(s, appearance_file(), value);
+}
+
+/// A person pressed a theme's card: a shader left out after a crash gets another try.
+pub(crate) fn pick_theme(s: &mut State, id: String) {
+    if let Some(shader) = s.settings.custom.iter().find(|c| c.id == id).and_then(|c| c.shader.as_ref()) {
+        theme::trial::retry(shader.mark());
+    }
+    choose_theme(s, id);
 }
 
 fn choose_theme(s: &mut State, id: String) {
@@ -562,6 +610,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, layer: &mut Vec
         Section::Config => config::view(s, t, k, layer),
         Section::Providers => providers::view(s, t, k, layer),
         Section::Browser => browser::view(s, t, k),
+        Section::Server => server::view(s, t, k),
         Section::Local => local::view(s, t, k, layer),
         Section::Appearance => appearance(s, t, k),
         Section::Shortcuts => keyboard::view(t),
@@ -588,6 +637,7 @@ fn nav_icon(section: Section) -> &'static rune::Icon {
         Section::Config => &icons::SLIDERS,
         Section::Providers => &icons::SWARMS,
         Section::Browser => &icons::GLOBE,
+        Section::Server => &icons::SERVER,
         Section::Local => &icons::LAPTOP,
         Section::Appearance => &icons::PALETTE,
         Section::Shortcuts => &icons::KEYBOARD,
@@ -623,6 +673,16 @@ fn nav(s: &State, t: &Tokens) -> El {
     n
 }
 
+pub fn confirm_github_disconnect(s: &mut State, machine: &str) {
+    s.settings.confirm = Some(Confirm {
+        title: format!("Disconnect GitHub on {}?", s.machines.name(machine)),
+        description: "Agents there can still push, and you open their pull requests on GitHub.".into(),
+        label: "Disconnect",
+        danger: true,
+        action: Pending::DisconnectGithub(machine.to_owned()),
+    });
+}
+
 fn confirm(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) {
     let Some(c) = &s.settings.confirm else { return };
     let busy = s.settings.busy;
@@ -639,8 +699,10 @@ fn confirm(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) {
             Pending::RemoveProfile(id) => spawn(s, Reload::Profiles, Box::new(move |c| c.delete_profile(&id).map(drop).map_err(data::err))),
             Pending::RemoveStage(id) => spawn(s, Reload::Pipeline, Box::new(move |c| c.delete_stage(&id).map_err(data::err))),
             Pending::RemoveSkill(at) => spawn(s, Reload::Skills, Box::new(move |c| c.delete_skill(&at).map_err(data::err))),
-            Pending::RemoveTheme(id) => theme_editor::remove(s, &id),
+            Pending::RemoveTheme(id) => themes::remove(s, &id),
             Pending::Restart => local::check_and_restart(s),
+            Pending::RemoveMachine(id) => crate::machines::remove(s, &id),
+            Pending::DisconnectGithub(id) => crate::screens::github_access::disconnect(s, &id),
         }
     };
     let buttons = row()
@@ -685,7 +747,8 @@ fn appearance(s: &State, t: &Tokens, k: &Kit) -> El {
         let id = theme.id;
         let look = |dark: bool| theme::tokens(id, dark, &[]);
         let help = theme.scene.map_or(theme.source, |scene| scene.about());
-        let card = theme_card(id, theme.name, help, chosen == id, &look, mode, window_dark, theme.scene, None, t)
+        let card = theme_card(id, theme.name, help, chosen == id, &look, mode, window_dark, theme.scene.map(|scene| (id, Motion::Style(scene.look()))), marks(s, id, None, t), t)
+            .child(themes::actions(s, id, theme.name, None, &format!("theme-{id}"), window_dark, t, k))
             .on_press(move |s: &mut State| choose_theme(s, id.to_owned()));
         if theme.scene.is_some() {
             animated = animated.child(card);
@@ -693,28 +756,32 @@ fn appearance(s: &State, t: &Tokens, k: &Kit) -> El {
             grid = grid.child(card);
         }
     }
+    let mut own = row().key("themes-own").w_full().gap(12.0).flex_wrap().role("radiogroup").label("Yours");
     let editing = s.settings.editor.as_ref();
     for c in &s.settings.custom {
-        let c = editing.map(|e| &e.draft).filter(|d| d.id == c.id).unwrap_or(c);
+        let draft = editing.map(|e| &e.draft).filter(|d| d.id == c.id);
+        let scene_name = if draft.is_some() { DRAFT_SCENE } else { c.id.as_str() };
+        let c = draft.unwrap_or(c);
         let look = |dark: bool| theme::derive(c.palette(dark), dark);
-        let (id, edit_id) = (c.id.clone(), c.id.clone());
-        let edit = icons::button(&icons::EDIT, &format!("Edit {}", c.name))
-            .on_press(move |s: &mut State| theme_editor::edit(s, &edit_id, window_dark))
-            .build(k)
-            .key(format!("theme-edit-{}", c.id));
-        let card = theme_card(&c.id, &c.name, "A theme you made", chosen == c.id, &look, mode, window_dark, None, Some(edit), t)
-            .on_press(move |s: &mut State| choose_theme(s, id.clone()));
-        grid = grid.child(card);
+        let id = c.id.clone();
+        let problem = c.problem.as_deref().or(themes::left_out(c));
+        let help = problem.unwrap_or(if c.about.is_empty() { "A theme of your own" } else { &c.about });
+        // A shader runs only where its theme is worn: the window already draws it there.
+        let motion = c.motion().filter(|m| matches!(m, Motion::Style(_)) || draft.is_some() || (chosen == c.id && editing.is_none()));
+        let card = theme_card(&c.id, &c.name, help, chosen == c.id, &look, mode, window_dark, motion.map(|motion| (scene_name, motion)), marks(s, &c.id, problem, t), t)
+            .child(themes::actions(s, &c.id, &c.name, Some(c), &format!("theme-{}", c.id), window_dark, t, k))
+            .on_press(move |s: &mut State| pick_theme(s, id.clone()));
+        own = own.child(card);
     }
     if let Some(e) = editing.filter(|e| e.new) {
         let look = |dark: bool| theme::derive(e.draft.palette(dark), dark);
         let name = if s.settings.theme_name.text.trim().is_empty() { "My theme" } else { s.settings.theme_name.text.trim() };
-        grid = grid.child(theme_card(&e.draft.id, name, "Not saved yet", true, &look, mode, window_dark, None, None, t));
+        own = own.child(theme_card(&e.draft.id, name, "Not saved yet", true, &look, mode, window_dark, e.draft.motion().map(|motion| (DRAFT_SCENE, motion)), None, t));
     } else {
         let from = s.settings.theme.clone();
-        grid = grid.child(
+        own = own.child(
             col()
-                .key("theme-new")
+                .key("new-theme")
                 .w(136.0)
                 .h(THEME_CARD_H)
                 .gap(8.0)
@@ -730,12 +797,32 @@ fn appearance(s: &State, t: &Tokens, k: &Kit) -> El {
                 .child(el().w(32.0).h(32.0).radius(16.0).center().fill(t.text.alpha(0.07)).child(rune::icon(&icons::PLUS, 16.0).color(t.dim)))
                 .child(label("New theme", 12.5, 450.0, t.dim)),
         );
+        if s.phase == crate::state::Phase::Ready && s.project.is_some() {
+            own = own.child(
+                col()
+                    .key("design-theme")
+                    .w(136.0)
+                    .h(THEME_CARD_H)
+                    .gap(8.0)
+                    .center()
+                    .radius(10.0)
+                    .border(1.0, t.line)
+                    .role("button")
+                    .label("Design with an agent")
+                    .help("Start a session that designs a theme from your words. It comes back as a card to use or add.")
+                    .focusable(true)
+                    .touch(t)
+                    .on_press(themes::design_with_agent)
+                    .child(el().w(32.0).h(32.0).radius(16.0).center().fill(t.text.alpha(0.07)).child(rune::icon(&icons::AGENT, 16.0).color(t.dim)))
+                    .child(label("Ask an agent", 12.5, 450.0, t.dim)),
+            );
+        }
     }
-    const RAIL_LIVE: &str = "Show running and waiting cards in the hidden sidebar";
+    const RAIL_LIVE: &str = "Show running and waiting sessions in the hidden sidebar";
     let on = s.settings.rail_live;
     let rail = panel("appearance-rail", t)
         .child(title_row("Hidden sidebar", None, t))
-        .child(note("With the sidebar hidden, its pages stay as icons. This adds a dot under them for each card an agent is working on (silver) or that needs you (gold).", t))
+        .child(note("With the sidebar hidden, its pages stay as icons. This adds a dot under them for each session an agent is working on (silver) or that needs you (gold).", t))
         .child(
             row()
                 .w_full()
@@ -764,11 +851,22 @@ fn appearance(s: &State, t: &Tokens, k: &Kit) -> El {
                 .child(label("Animated", 11.5, 550.0, t.dim))
                 .child(animated)
                 .child(label("Colors", 11.5, 550.0, t.dim))
-                .child(grid),
+                .child(grid)
+                .child(label("Yours", 11.5, 550.0, t.dim))
+                .child(own),
         )
         .child(background::view(s, t, k));
     let page = if crate::app_icon::supported() { page.child(app_icon::view(s, t, k)) } else { page };
     page.child(rail)
+}
+
+/// What a card says beside its theme's name: a warning about its file, and its place in the
+/// rotation.
+fn marks(s: &State, id: &str, problem: Option<&str>, t: &Tokens) -> Option<El> {
+    let starred = themes::starred(s, id);
+    let warning = problem.map(|why| rune::icon(&icons::WARNING, 12.0).color(t.gated).role("img").label(why.to_owned()).help(why.to_owned()));
+    let star = starred.then(|| rune::icon(&icons::STAR_ON, 11.0).color(t.faint).role("img").label("In the rotation").help("In the rotation Next Theme goes through"));
+    (starred || problem.is_some()).then(|| row().gap(4.0).center_y().children(warning.into_iter().chain(star)))
 }
 
 /// A theme card's height: its preview, swatches and name.
@@ -776,7 +874,7 @@ const THEME_CARD_H: f32 = 128.0;
 
 /// A card in the theme grid: a drawing of the window in `look`, its colors, and its name.
 #[allow(clippy::too_many_arguments)]
-fn theme_card(id: &str, name: &str, help: &str, on: bool, look: &dyn Fn(bool) -> Tokens, mode: Mode, window_dark: bool, scene: Option<theme::scene::Scene>, trailing: Option<El>, t: &Tokens) -> El {
+fn theme_card(id: &str, name: &str, help: &str, on: bool, look: &dyn Fn(bool) -> Tokens, mode: Mode, window_dark: bool, scene: Option<(&str, Motion)>, trailing: Option<El>, t: &Tokens) -> El {
     let mut title = row()
         .w_full()
         .h(18.0)
@@ -803,6 +901,7 @@ fn theme_card(id: &str, name: &str, help: &str, on: bool, look: &dyn Fn(bool) ->
         .label(name.to_owned())
         .help(help.to_owned())
         .checked(on)
+        .hover_group()
         .focusable(true)
         .touch(t)
         .child(preview(look, mode, scene, crate::backdrop::moves(t.still, true)))
@@ -811,7 +910,7 @@ fn theme_card(id: &str, name: &str, help: &str, on: bool, look: &dyn Fn(bool) ->
 }
 
 /// The colors a theme paints with, in the variant the window shows now.
-fn swatches(p: &Tokens) -> El {
+pub(crate) fn swatches(p: &Tokens) -> El {
     let dot = |c: rune::color::Color| el().w(10.0).h(10.0).radius(5.0).fill(c).border(1.0, p.text.alpha(0.18));
     let chip = row().px(2.0).gap(2.0).child(dot(p.bg)).child(dot(p.raised)).child(dot(p.text));
     let colors = [p.brand, p.running, p.succeeded, p.gated, p.failed].into_iter().fold(row().gap(4.0), |r, c| r.child(dot(c)));
@@ -820,7 +919,7 @@ fn swatches(p: &Tokens) -> El {
 
 /// A small drawing of the window in a theme, over its moving background if it has one; System is
 /// split down the middle.
-fn preview(look: &dyn Fn(bool) -> Tokens, mode: Mode, scene: Option<theme::scene::Scene>, moving: bool) -> El {
+pub(crate) fn preview(look: &dyn Fn(bool) -> Tokens, mode: Mode, scene: Option<(&str, Motion)>, moving: bool) -> El {
     let half = |dark: bool| {
         let p = look(dark);
         let (panel, page) = if scene.is_some() { (p.panel.alpha(0.72), p.bg.alpha(0.2)) } else { (p.panel, p.bg) };
@@ -842,7 +941,7 @@ fn preview(look: &dyn Fn(bool) -> Tokens, mode: Mode, scene: Option<theme::scene
         });
         let window = row().grow(1.0).h_full().child(nav).child(board);
         match scene {
-            Some(scene) => col().grow(1.0).h_full().child(crate::metal::scene(scene, dark, moving)).child(window.w_full()),
+            Some((name, scene)) => col().grow(1.0).h_full().fill(p.bg).children(crate::backdrop::motion(name, scene, p.bg, p.brand, dark, moving)).child(window.w_full()),
             None => window,
         }
     };
@@ -874,8 +973,15 @@ const SCENES: &[Scene] = &[
     ("settings/project", fixtures::project),
     ("settings/stage", fixtures::stage),
     ("settings/remove-project", fixtures::remove_project),
+    ("settings/server", fixtures::server),
+    ("settings/server-not-connected", fixtures::server_not_connected),
     ("settings/local", fixtures::local),
     ("settings/local-changed", fixtures::local_changed),
+    ("settings/servers", fixtures::servers),
+    ("settings/servers-github", fixtures::servers_github),
+    ("settings/servers-none", fixtures::servers_none),
+    ("settings/server-add", fixtures::server_add),
+    ("settings/server-add-direct", fixtures::server_add_direct),
     ("settings/appearance", fixtures::appearance),
     ("settings/appearance-light", fixtures::appearance_light),
     ("settings/appearance-glass", fixtures::appearance_glass),
@@ -885,7 +991,15 @@ const SCENES: &[Scene] = &[
     ("settings/appearance-icon", fixtures::appearance_icon),
     ("settings/appearance-icon-light", fixtures::appearance_icon_light),
     ("settings/appearance-custom", fixtures::appearance_custom),
+    ("settings/appearance-yours", fixtures::appearance_yours),
     ("settings/appearance-editor", fixtures::appearance_editor),
+    ("settings/appearance-scene", fixtures::appearance_scene),
+    ("settings/appearance-shader", fixtures::appearance_shader),
+    ("settings/appearance-shader-own", fixtures::appearance_shader_own),
+    ("settings/appearance-shader-broken", fixtures::appearance_shader_broken),
+    ("settings/appearance-scene-light", fixtures::appearance_scene_light),
+    ("settings/appearance-scene-dither", fixtures::appearance_scene_dither),
+    ("settings/appearance-scene-grain", fixtures::appearance_scene_grain),
     ("settings/appearance-editor-new", fixtures::appearance_editor_new),
     ("settings/shortcuts", fixtures::shortcuts),
     ("settings/loading", fixtures::loading),

@@ -1,4 +1,5 @@
 use std::cell::{Cell, UnsafeCell};
+use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
 use bento_client::RunStatus;
@@ -6,7 +7,7 @@ use rune::TextEdit;
 use rune_kit::shell::PaneState;
 
 use crate::data::Conn;
-use crate::model::{Card, Entry, Lane};
+use crate::model::{Card, Entry, Lane, LaneKind};
 use crate::pages::{analytics, artifacts, project, sessions, settings, swarms};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -118,6 +119,8 @@ impl Transcript {
 pub struct NewCard {
     pub message: TextEdit,
     pub busy: bool,
+    /// The machine its project is being put on, before the card can start there.
+    pub waiting: Option<String>,
     pub error: Option<String>,
 }
 
@@ -125,7 +128,7 @@ impl NewCard {
     pub fn new() -> NewCard {
         let mut message = TextEdit::new("");
         message.focused = true;
-        NewCard { message, busy: false, error: None }
+        NewCard { message, busy: false, waiting: None, error: None }
     }
 
     pub fn parts(&self) -> (String, String) {
@@ -192,15 +195,27 @@ pub struct Desk {
     pub window_w: f32,
     /// The person opened the sidebar while the window was narrow, which otherwise shows the rail.
     pub narrow_sidebar: bool,
-    /// The board's visible width, from its last layout, to tell whether its lanes overflow.
     pub board_w: f32,
+    pub board_h: f32,
+    pub board_drop_lane: Option<LaneKind>,
     pub project: Option<String>,
     pub picking_project: bool,
     pub creating_project: bool,
     /// The board for the open project has arrived at least once.
     pub loaded: bool,
     pub lanes: Vec<Lane>,
+    /// This Mac's board as last read, which `lanes` merges with the machines'.
+    pub local_board: Option<bento_client::Board>,
+    /// This Mac's lanes alone: what a card on this Mac can move to.
+    pub local_lanes: Vec<crate::model::Lane>,
     pub selected: Option<String>,
+    /// The machine the selected card lives on; None for this Mac.
+    pub selected_machine: Option<String>,
+    /// The open project's board on each machine that has it, and the streams following them.
+    pub machine_boards: HashMap<String, crate::placement::RemoteBoard>,
+    pub machine_streams: crate::placement::BoardStreams,
+    /// The menu of a composer's machine picker is open.
+    pub machine_picker: bool,
     pub transcript: Transcript,
     pub new_card: Option<NewCard>,
     pub composer: TextEdit,
@@ -208,10 +223,14 @@ pub struct Desk {
     pub attach: crate::attach::Attach,
     pub busy: bool,
     pub toasts: Vec<Toast>,
+    /// The notice naming the theme Next Theme last showed here, which the next one replaces.
+    pub theme_notice: Option<u64>,
     /// The message whose copy button shows its check, and until when (`screens::message`).
     pub copied: Option<(String, Option<f64>)>,
     /// What is open or picked in the views on screen (`view`).
     pub views: std::rc::Rc<crate::view::Shown>,
+    /// The image open over this window.
+    pub viewer: crate::media::Viewer,
     next_toast: u64,
     /// Which example an empty composer shows (`suggestions.rs`).
     pub suggestion: usize,
@@ -230,6 +249,8 @@ pub struct Desk {
     pub new_project: Option<crate::screens::new_project::Form>,
     /// The skill dialog, while it is open.
     pub skill: Option<crate::skills::Editor>,
+    /// The Move to machine sheet.
+    pub moving: Option<crate::handoff::Sheet>,
 }
 
 impl Desk {
@@ -245,20 +266,30 @@ impl Desk {
             window_w: 0.0,
             narrow_sidebar: false,
             board_w: 0.0,
+            board_h: 0.0,
+            board_drop_lane: None,
             project: None,
             picking_project: false,
             creating_project: false,
             loaded: false,
             lanes: Vec::new(),
+            local_board: None,
+            local_lanes: Vec::new(),
             selected: None,
+            selected_machine: None,
+            machine_boards: HashMap::new(),
+            machine_streams: Default::default(),
+            machine_picker: false,
             transcript: Transcript::default(),
             new_card: None,
             composer: TextEdit::new(""),
             attach: Default::default(),
             busy: false,
             toasts: Vec::new(),
+            theme_notice: None,
             copied: None,
             views: Default::default(),
+            viewer: Default::default(),
             next_toast: 0,
             suggestion: 0,
             sessions: Default::default(),
@@ -272,6 +303,7 @@ impl Desk {
             feedback: None,
             new_project: None,
             skill: None,
+            moving: None,
         }
     }
 
@@ -378,6 +410,8 @@ pub struct State {
     pub backdrop: crate::backdrop::Backdrop,
     pub app_icon: crate::app_icon::AppIcon,
     pub browsing: crate::browser::Host,
+    /// Other computers' Bento, with beta features on.
+    pub machines: crate::machines::Machines,
     /// The window that last had focus, which the menu bar acts on.
     pub focused: WinId,
     desks: Desks,
@@ -536,6 +570,7 @@ impl State {
             backdrop: crate::backdrop::Backdrop::default(),
             app_icon: crate::app_icon::AppIcon::default(),
             browsing: Default::default(),
+            machines: Default::default(),
             focused: 0,
             desks: Desks::new(Desk::new()),
         }

@@ -57,7 +57,7 @@ pub fn pill(word: &str, color: rune::color::Color, t: &Tokens) -> El {
         .center_y()
         .border(1.0, t.line)
         .child(el().size(7.0, 7.0).radius(3.5).fill(color))
-        .child(label(word.to_owned(), 11.0, 450.0, t.dim))
+        .child(if word == "Running" { live_label(word, 11.0, 450.0, t) } else { label(word.to_owned(), 11.0, 450.0, t.dim) })
 }
 
 /// A chord as keycaps: single glyphs sit in squares so columns of modifiers line up.
@@ -91,32 +91,35 @@ pub fn rolling(key: impl Into<String>, value: String, font: rune::TextStyle, col
         .build(&crate::theme::kit(t))
 }
 
-/// A working agent's label: a band of light crosses it, then rests out of sight. Reduce
-/// Motion leaves the plain label, since a held sweep would park the light mid word.
+/// A working agent's label: two bands of light cross it from opposite sides and swap at the
+/// edges, so a highlight is always on the words. Reduce Motion keeps the label lit, still.
 pub fn live_label(words: impl Into<String>, size: f32, weight: f32, t: &Tokens) -> El {
     const SPEED: f32 = 70.0;
-    const PAUSE: f64 = 0.7;
     let words = words.into();
     let font = rune::TextStyle::new(size, weight);
-    let base = rune::text(words.clone()).font(font).color(t.dim);
     if t.still {
-        return base;
+        return rune::text(words).font(font).color(t.text);
     }
+    let base = rune::text(words.clone()).font(font).color(t.dim);
     let w = rune::text::measure(&words, &[], font, None).0;
     let band = (w * 0.4).max(28.0);
     let pass = f64::from((w + band) / SPEED);
-    let period = pass + PAUSE;
-    let (x0, x1) = (-band, -band + (w + band) * (period / pass) as f32);
-    let slide = |from: f32, to: f32| rune::LoopSpec::slide(period, [from, 0.0], [to, 0.0]).easing(rune::Easing::LINEAR);
+    let right = w / band;
+    let slide = |from: f32, to: f32| rune::LoopSpec::slide(pass, [from, 0.0], [to, 0.0]).easing(rune::Easing::LINEAR);
     // The window slides one way and the bright copy inside it slides back, so the copy stays on the label.
-    let lit = el()
-        .absolute(0.0, 0.0)
-        .w(band)
-        .h_full()
-        .looping(slide(-x0 / band, -x1 / band))
-        .child(rune::text(words).font(font).color(t.text).absolute(0.0, 0.0));
-    let window = el().absolute(0.0, 0.0).w(band).h_full().clip_fade(band / 2.0, 0.0, band / 2.0, 0.0).looping(slide(x0 / band, x1 / band)).a11y_hidden().child(lit);
-    row().child(base).child(window)
+    let layer = |from: f32, to: f32| {
+        let lit = el()
+            .absolute(0.0, 0.0)
+            .w(band)
+            .h_full()
+            .looping(slide(-from, -to))
+            .child(rune::text(words.clone()).font(font).color(t.text).absolute(0.0, 0.0));
+        el().absolute(0.0, 0.0).w(band).h_full().clip_fade(band / 2.0, 0.0, band / 2.0, 0.0).looping(slide(from, to)).a11y_hidden().child(lit)
+    };
+    // Each pass ends where the other starts, so at the loop boundary the two bands simply swap
+    // and never leave the words dark.
+    let (a, b) = (-0.4, right - 0.6);
+    row().child(base).child(layer(a, b)).child(layer(b, a))
 }
 
 /// A run of tool calls where it cannot be opened: the drawer's closed row, without its arrow.

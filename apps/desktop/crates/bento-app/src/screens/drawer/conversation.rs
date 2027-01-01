@@ -198,7 +198,7 @@ fn finished(s: &State, b: &Block, i: usize, page: Option<&RunPage>, thread: bool
 }
 
 /// The agent is in its run and has nothing on the way yet. A boot step names where it is.
-fn working(agent: &str, entries: &[Entry], t: &Tokens) -> El {
+pub(crate) fn working(agent: &str, entries: &[Entry], t: &Tokens) -> El {
     let name = if agent.is_empty() { "The agent" } else { agent };
     let words = match Entry::trailing_step(entries) {
         Some(step) => step.to_owned(),
@@ -243,7 +243,7 @@ pub fn view(s: &State, card: &str, thread: bool, t: &Tokens, k: &Kit) -> El {
     if tr.loading && tr.blocks.is_empty() {
         c = c.child(label("Loading the conversation.", 12.0, 400.0, t.faint));
     } else if tr.blocks.is_empty() && tr.live.is_none() && waiting.is_empty() {
-        c = c.child(label("No runs yet.", 12.0, 400.0, t.faint).wrap());
+        c = c.child(label("No agent has started yet. Send a message to start one.", 12.0, 400.0, t.faint).wrap());
     }
     c = c.child(el().key("transcript-end").w_full().h(1.0).on_layout_tx(|s: &mut State, r: [f32; 4], tx: &mut Tx| {
         s.enter_window(tx);

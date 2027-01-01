@@ -35,6 +35,10 @@ import { modelProxyRoutes } from "./routes/model-proxy.js";
 import { accountRoutes } from "./routes/account.js";
 import { flagRoutes } from "./routes/flags.js";
 import { feedbackRoutes } from "./routes/feedback.js";
+import { cloneRoutes } from "./routes/clones.js";
+import { machineRoutes } from "./routes/machine.js";
+import { featureHandoffRoutes, handoffRoutes, workstreamHandoffRoutes } from "./routes/handoff.js";
+import { remoteAccessGuard } from "./middleware/remote-access.js";
 
 export function createApp(ctx: AppContext) {
   const app = new Hono();
@@ -58,6 +62,8 @@ export function createApp(ctx: AppContext) {
     console.error(`unhandled error on ${c.req.method} ${c.req.path}:`, err);
     return c.json({ error: "internal server error" }, 500);
   });
+
+  if (ctx.remoteAccess) app.use("*", remoteAccessGuard(ctx.remoteAccess));
 
   app.get("/api/health", async (c) => {
     try {
@@ -94,6 +100,18 @@ export function createApp(ctx: AppContext) {
   );
 
   app.route("/api/flags", flagRoutes(ctx));
+  // Asks sandboxes and CLIs, so it sits outside the tenant transaction.
+  app.route("/api/machine", new Hono().use("*", actorMiddleware(ctx)).route("/", machineRoutes(ctx)));
+  // A clone can take minutes, so it too sits outside the tenant transaction.
+  app.route("/api/clones", new Hono().use("*", actorMiddleware(ctx)).route("/", cloneRoutes(ctx)));
+  // A move streams a card's repositories, so it too sits outside the tenant transaction.
+  app.route("/api/handoff", new Hono().use("*", actorMiddleware(ctx)).route("/", handoffRoutes(ctx)));
+  app.route("/api/features", new Hono().use("/:id/handoff/*", actorMiddleware(ctx)).use("/:id/handoff", actorMiddleware(ctx)).route("/", featureHandoffRoutes(ctx)));
+  const workstreamHandoff = "/:id/chat/sessions/:sessionId/handoff";
+  app.route(
+    "/api/projects",
+    new Hono().use(`${workstreamHandoff}/*`, actorMiddleware(ctx)).use(workstreamHandoff, actorMiddleware(ctx)).route("/", workstreamHandoffRoutes(ctx)),
+  );
   app.route("/api/feedback", new Hono().use("*", actorMiddleware(ctx)).route("/", feedbackRoutes(ctx)));
 
   const api = new Hono()

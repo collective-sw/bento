@@ -7,7 +7,7 @@ import { bodyLimit } from "hono/body-limit";
 import { messageAttachments, stashRunInputs } from "../message-attachments.js";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { TERMINAL_RUN_STATUSES, WORKSPACE_ARTIFACT_DIR, agentCli, checkAgentPairing, modelGuidanceFor } from "@bento/core";
+import { TERMINAL_RUN_STATUSES, WORKSPACE_ARTIFACT_DIR, agentCli, checkAgentPairing, modelGuidanceFor, sessionTitle } from "@bento/core";
 import {
   agentProfiles,
   agentRuns,
@@ -34,15 +34,14 @@ import { captureProjectCreated, captureRepositoryAdded } from "../onboarding-ana
 import { candidateDrivers, driverForProject } from "../orchestrator/sandbox-driver.js";
 import { seedAgentFor } from "../free-models.js";
 import { missingAgentTool, missingToolMessage } from "../tool-availability.js";
-import { branchExists, detectDefaultBranch, gitCommonDir, githubRemoteOf, linkGitHubRemotes } from "../orchestrator/repo-remote.js";
+import { branchExists, detectDefaultBranch, firstRemoteUrl, gitCommonDir, githubRemoteOf, linkGitHubRemotes } from "../orchestrator/repo-remote.js";
 import { NEW_REPOSITORY_BRANCH, createProjectRepository } from "../orchestrator/project-workspace.js";
 import { ACTIVE_RUN_STATUSES, NO_REPOSITORIES, projectHasRepositories, startRunIfIdle } from "../orchestrator/start-run.js";
 import { enqueueRun } from "../orchestrator/queue.js";
 import { NOT_COORDINATOR, bareProfileFor } from "../orchestrator/project-chat.js";
 import { defaultFeatureBranch } from "../orchestrator/feature-lifecycle.js";
-import { sessionTitle } from "../orchestrator/session-card.js";
 import { UNKNOWN_AGENT, ownedProfile } from "../orchestrator/agent-switch.js";
-import { duplicateRepositoryLocation, sameRepositoryLocation } from "../repository-identity.js";
+import { duplicateRepositoryLocation, repositoryKey, sameRepositoryLocation, withoutCredentials } from "../repository-identity.js";
 import { projectAnalytics, resolveAnalyticsWindow } from "../project-analytics.js";
 
 /** A session started from the Sessions tab. */
@@ -298,6 +297,45 @@ export function projectRoutes(ctx: AppContext) {
         .where(await visibleProjectFilter(ctx, c))
         .orderBy(...byName);
       return c.json(rows);
+    })
+    /**
+     * Each visible project's repositories with the key that names them on
+     * every machine (`repositoryKey`), so a client can match one project
+     * across servers without a normalizer of its own, and the remote to clone
+     * from. Local mode reads the checkout's own remote, which keeps the form
+     * (ssh or https) its owner's credentials work with.
+     */
+    .get("/identities", async (c) => {
+      const visible = await db(c, ctx)
+        .select({ id: projects.id })
+        .from(projects)
+        .where(await visibleProjectFilter(ctx, c));
+      if (visible.length === 0) return c.json([]);
+      const rows = await db(c, ctx)
+        .select()
+        .from(repositories)
+        .where(inArray(repositories.projectId, visible.map((p) => p.id)))
+        .orderBy(asc(repositories.position));
+      const out = await Promise.all(
+        visible.map(async (p) => ({
+          projectId: p.id,
+          repositories: await Promise.all(
+            rows
+              .filter((r) => r.projectId === p.id)
+              .map(async (r) => {
+                const raw = (ctx.env.BENTO_MODE === "local" ? await firstRemoteUrl(r.localPath) : null) ?? r.repoUrl;
+                return {
+                  id: r.id,
+                  name: r.name,
+                  key: raw ? repositoryKey(raw) : null,
+                  remote: raw ? withoutCredentials(raw) : null,
+                  defaultBranch: r.defaultBranch,
+                };
+              }),
+          ),
+        })),
+      );
+      return c.json(out);
     })
     .post("/", zValidator("json", createProject), async (c) => {
       const body = c.req.valid("json");
@@ -586,6 +624,8 @@ export function projectRoutes(ctx: AppContext) {
           .select({
             featureId: agentRuns.featureId,
             title: features.title,
+            // A card that moved to another machine is listed with where it went.
+            movedTo: features.movedTo,
             runCount: count(agentRuns.id),
             // sum() skips nulls, so null means no run on the card reported a
             // figure, which is not $0.
@@ -594,7 +634,7 @@ export function projectRoutes(ctx: AppContext) {
           .from(agentRuns)
           .innerJoin(features, eq(features.id, agentRuns.featureId))
           .where(conversationRuns)
-          .groupBy(agentRuns.featureId, features.title),
+          .groupBy(agentRuns.featureId, features.title, features.movedTo),
         db(c, ctx)
           .selectDistinctOn([agentRuns.featureId], {
             featureId: agentRuns.featureId,
@@ -628,6 +668,7 @@ export function projectRoutes(ctx: AppContext) {
         .map((row) => ({
           featureId: row.featureId,
           title: row.title,
+          movedTo: row.movedTo,
           runCount: Number(row.runCount),
           totalCostUsd: row.totalCostUsd === null ? null : Number(row.totalCostUsd),
           latestRun: latestByFeature.get(row.featureId)!,
@@ -637,9 +678,8 @@ export function projectRoutes(ctx: AppContext) {
       return c.json({ sessions, archivedCount: Number(archivedTotal?.n ?? 0) });
     })
     /**
-     * Starts a conversation without a stage: a standalone backlog card, so
-     * nothing publishes or gates (`isSessionCard`). The run names the first
-     * stage only because every card run names one. The agent is a bare one
+     * Starts a session in the backlog, with an agent on it. The run names the
+     * first lane only because every run names one. The agent is a bare one
      * with that tool and model, reused or created.
      */
     .post("/:id/sessions", bodyLimit({ maxSize: 12 * 1024 * 1024 }), zValidator("json", startSession), async (c) => {
@@ -690,7 +730,6 @@ export function projectRoutes(ctx: AppContext) {
           pipelineId: pipeline.id,
           title,
           description: body.prompt,
-          standalone: true,
           browser: body.browser ?? null,
           branchName: defaultFeatureBranch({ id: featureId, title }),
         })
@@ -795,7 +834,7 @@ export function projectRoutes(ctx: AppContext) {
         pathsByFeature.set(row.featureId, paths);
       }
 
-      const kindOrder = ["markdown", "mermaid", "image", "html", "file"] as const;
+      const kindOrder = ["markdown", "mermaid", "image", "html", "theme", "file"] as const;
       const cards = grouped.map((row) => {
         const previewRow = previewByFeature.get(row.featureId)!;
         const kinds = kindOrder.filter((kind) => kindsByFeature.get(row.featureId)?.has(kind));
@@ -868,7 +907,7 @@ export function projectRoutes(ctx: AppContext) {
         .limit(1);
       if (working) {
         return c.json(
-          { error: "an agent is still working a card here; wait for it to finish or cancel it first" },
+          { error: "an agent is still working a session here; wait for it to finish or cancel it first" },
           409,
         );
       }

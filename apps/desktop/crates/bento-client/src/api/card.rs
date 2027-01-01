@@ -79,6 +79,9 @@ pub struct PullRequestState {
 pub struct GithubStatus {
     /// Something can push: an App installation or a saved token.
     pub can_publish: bool,
+    /// With none, it pushes with the machine's own git and a person opens the pull request.
+    #[serde(default)]
+    pub can_push: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -100,6 +103,13 @@ pub struct PublishedPullRequest {
     pub draft: Option<bool>,
 }
 
+/// A branch on GitHub whose pull request a person opens, on the page `url` names.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PushedBranch {
+    pub name: String,
+    pub url: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct PublishFailure {
     pub name: String,
@@ -112,10 +122,15 @@ pub struct Published {
     #[serde(default)]
     pub published: Vec<PublishedPullRequest>,
     #[serde(default)]
+    pub pushed: Vec<PushedBranch>,
+    #[serde(default)]
     pub failures: Vec<PublishFailure>,
     /// The branch was behind; this run rebases it and publishes when it ends.
     #[serde(default)]
     pub rebase_run: Option<AgentRun>,
+    /// The repositories with edits nobody committed, when there was nothing to publish.
+    #[serde(default)]
+    pub uncommitted: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

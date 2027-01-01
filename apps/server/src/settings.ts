@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_PULL_REQUEST_TEMPLATE, storedPullRequestTemplate } from "@bento/core";
 import type { AppContext } from "./context.js";
+import { remoteAccessEnabled } from "./env.js";
 
 /** Machine settings, read per run. An explicit environment variable pins a setting. */
 export interface MachineSettings {
@@ -27,17 +28,20 @@ function settingsPath(ctx: SettingsContext): string {
 }
 
 export async function readSettings(ctx: SettingsContext): Promise<MachineSettings> {
+  // Someone set this machine up to run agents on the logins made there, so
+  // sharing them is on until it is turned off.
+  const sharesByDefault = remoteAccessEnabled(ctx.env);
   try {
     const raw = await readFile(settingsPath(ctx), "utf8");
     const parsed = JSON.parse(raw) as Partial<MachineSettings>;
     return {
-      shareAgentAuth: parsed.shareAgentAuth === true,
+      shareAgentAuth: typeof parsed.shareAgentAuth === "boolean" ? parsed.shareAgentAuth : sharesByDefault,
       gitAuthorName: typeof parsed.gitAuthorName === "string" ? parsed.gitAuthorName : "",
       gitAuthorEmail: typeof parsed.gitAuthorEmail === "string" ? parsed.gitAuthorEmail : "",
       pullRequestTemplate: typeof parsed.pullRequestTemplate === "string" ? storedPullRequestTemplate(parsed.pullRequestTemplate) : null,
     };
   } catch {
-    return { ...DEFAULTS };
+    return { ...DEFAULTS, shareAgentAuth: sharesByDefault };
   }
 }
 

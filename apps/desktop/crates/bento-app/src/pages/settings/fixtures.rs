@@ -24,7 +24,7 @@ pub(super) fn base(s: &mut State, section: Section) {
     p.agents.profiles = Load::Ready(from!(json!([
         {"id": "pm", "name": "Product Manager", "cli": "claude-code", "model": "claude-opus-4-1"},
         {"id": "se", "name": "Software Engineer", "cli": "codex", "model": "gpt-5-codex"},
-        {"id": "judge", "name": "Reviewer", "cli": "pi", "model": "anthropic/claude-sonnet-4-5", "skill": "Review the diff against the card. Your write-up must list what blocks a merge, then what can wait."},
+        {"id": "judge", "name": "Reviewer", "cli": "pi", "model": "anthropic/claude-sonnet-4-5", "skill": "Review the diff against the session. Your write-up must list what blocks a merge, then what can wait."},
     ])));
     p.agents.catalog = Load::Ready(from!(json!([
         {"id": "anthropic", "name": "Anthropic", "models": [
@@ -211,6 +211,20 @@ pub fn remove_project(s: &mut State) {
     s.settings.projects.remove = Some(Remove { id: "site".into(), name: "usebento.ai".into(), cards: Some(3), typed: TextEdit::new("usebento") });
 }
 
+pub fn server(s: &mut State) {
+    base(s, Section::Server);
+    s.conn.client = bento_client::Client::new("http://127.0.0.1:4400").ok();
+    s.settings.loaded_for = Some("http://127.0.0.1:4400".into());
+    // No scene asks a real server.
+    s.settings.server.next_check = 1e9;
+    s.settings.server.health = Load::Ready(from!(json!({"ok": true, "mode": "local", "driver": "local-process"})));
+}
+
+pub fn server_not_connected(s: &mut State) {
+    server(s);
+    s.settings.server.health = Load::Failed("The Bento server did not answer.".into());
+}
+
 pub fn local(s: &mut State) {
     base(s, Section::Local);
 }
@@ -218,6 +232,37 @@ pub fn local(s: &mut State) {
 pub fn local_changed(s: &mut State) {
     local(s);
     s.settings.local.draft = Some(Options { sandbox: super::local::Sandbox::Sandboxed, beta: true, model_proxy: true });
+}
+
+pub fn servers(s: &mut State) {
+    server(s);
+    s.settings.beta = true;
+    crate::machines::sample(s, Vec::new(), Vec::new());
+}
+
+pub fn servers_github(s: &mut State) {
+    servers(s);
+    s.machines.github = Some(crate::screens::github_access::Form::new("gpu"));
+}
+
+pub fn servers_none(s: &mut State) {
+    server(s);
+    s.settings.beta = true;
+    s.settings.beta = true;
+}
+
+pub fn server_add(s: &mut State) {
+    servers_none(s);
+    let mut f = crate::machines::AddForm::new();
+    f.target = TextEdit::new("me@devbox.tail1234.ts.net");
+    f.token = TextEdit::new("bnt_q4XyZb0exampleexampleexample00");
+    s.machines.form = Some(f);
+}
+
+pub fn server_add_direct(s: &mut State) {
+    servers_none(s);
+    let f = crate::machines::AddForm { via: crate::machines::Via::Direct, ..crate::machines::AddForm::new() };
+    s.machines.form = Some(f);
 }
 
 pub fn appearance(s: &mut State) {
@@ -275,8 +320,18 @@ fn customs(s: &mut State) {
     for (i, v) in [(0, 0x120d14), (1, 0x1a1320), (2, 0x221a2a), (3, 0x33283d), (6, 0xff5f8f), (7, 0x6fb7ff)] {
         set(&mut ember.dark, i, v);
     }
-    let sea = Custom::new("custom-2".into(), "Deep sea".into(), crate::theme::catalog::variants("nord"));
+    let mut sea = Custom::new("custom-2".into(), "Deep sea".into(), crate::theme::catalog::variants("nord"));
+    sea.scene = rune_fx::fill_style("waves").map(|style| crate::theme::scene::in_colors(style, &sea.dark, &sea.light));
     s.settings.custom = vec![ember, sea];
+    s.settings.rotation = vec!["tide".into(), "custom-1".into()];
+}
+
+/// A theme whose file has a mistake in it, beside the ones that read.
+pub fn appearance_yours(s: &mut State) {
+    appearance_custom(s);
+    let mut dusk = crate::theme::custom::Custom::based_on("dusk".into(), "Dusk".into(), "tokyonight");
+    dusk.problem = Some("colors.dark.accent is not a color.".into());
+    s.settings.custom.push(dusk);
 }
 
 pub fn appearance_custom(s: &mut State) {
@@ -294,6 +349,85 @@ pub fn appearance_editor(s: &mut State) {
         e.hsv = rune_kit::Hsv::from_hex("#ff5f8f").unwrap_or(e.hsv);
     }
     s.settings.theme_code = rune::TextEdit::new("#ff5f8f");
+}
+
+/// The editor on a theme's moving background, in style `style`.
+fn editing_scene(s: &mut State, style: &str, dark: bool) {
+    appearance_custom(s);
+    if !dark {
+        s.settings.mode = Mode::Light;
+    }
+    let ember = &mut s.settings.custom[0];
+    ember.scene = rune_fx::fill_style(style).map(|style| crate::theme::scene::in_colors(style, &ember.dark, &ember.light));
+    theme_editor::edit(s, "custom-1", dark);
+    if let Some(e) = s.settings.editor.as_mut() {
+        e.tab = theme_editor::Tab::Background;
+        e.place.1 = 1;
+    }
+    theme_editor::aim(s);
+}
+
+/// A theme of the person's own with a moving background, read from a theme file as written.
+pub fn own_animated(s: &mut State) {
+    let file = r##"{"version":2,"name":"Aurora","base":"nord","scene":{"style":"swirl","dark":{"colors":["#041018","#0f6e5c","#7be0a8","#3a2a7a"],"speed":0.1,"scale":400}}}"##;
+    s.settings.custom = crate::theme::file::read("aurora", file).into_iter().collect();
+    animated(s, "aurora", Mode::Dark);
+}
+
+/// A theme of the person's own whose background is starter shader `i`, read from a theme
+/// file as written.
+pub fn own_shader(s: &mut State, i: usize, mode: Mode) {
+    let (.., source) = crate::theme::shader::STARTERS[i];
+    let file = serde_json::json!({ "version": 2, "name": "Northern lights", "base": "nord", "scene": { "kind": "shader", "source": source, "dark": { "colors": ["#3ddc97", "#5b8cff", "#b06cff", "#ffd166"] }, "light": { "colors": ["#0f9d6b", "#2f5fd0", "#7a3fd0", "#c98a00"] }, "params": [0.5, 0.5] } });
+    s.settings.custom = crate::theme::file::read("northern-lights", &file.to_string()).into_iter().collect();
+    animated(s, "northern-lights", mode);
+}
+
+/// The editor on a theme whose background is a shader. `source` stands in for its file.
+fn editing_shader(s: &mut State, source: Option<&str>) {
+    use crate::theme::shader::Shader;
+    appearance_custom(s);
+    let ember = &mut s.settings.custom[0];
+    let starter = Shader::starter(0, &ember.dark, &ember.light);
+    let mut shader = match source {
+        Some(source) => Shader::new(source, starter.file.clone(), starter.dark.clone(), starter.light.clone(), starter.params.clone()),
+        None => starter,
+    };
+    shader.unsaved = false;
+    ember.shader = Some(shader);
+    theme_editor::edit(s, "custom-1", true);
+    if let Some(e) = s.settings.editor.as_mut() {
+        e.tab = theme_editor::Tab::Background;
+    }
+    theme_editor::aim(s);
+}
+
+pub fn appearance_shader(s: &mut State) {
+    editing_shader(s, None);
+}
+
+pub fn appearance_shader_own(s: &mut State) {
+    editing_shader(s, Some("fn scene(uv: vec2<f32>, t: f32) -> vec3<f32> {\n    let ring = fract(length(uv - 0.5) * 6.0 - t * 0.2);\n    return mix(bento_bg(), bento_color(0u), smoothstep(0.4, 0.5, ring) * 0.6);\n}\n"));
+}
+
+pub fn appearance_shader_broken(s: &mut State) {
+    editing_shader(s, Some("fn scene(uv: vec2<f32>, t: f32) -> vec3<f32> {\n    let glow = bento_colour(0u);\n    return glow * uv.x;\n}\n"));
+}
+
+pub fn appearance_scene(s: &mut State) {
+    editing_scene(s, "swirl", true);
+}
+
+pub fn appearance_scene_light(s: &mut State) {
+    editing_scene(s, "mesh_gradient", false);
+}
+
+pub fn appearance_scene_dither(s: &mut State) {
+    editing_scene(s, "dither", true);
+}
+
+pub fn appearance_scene_grain(s: &mut State) {
+    editing_scene(s, "grain_gradient", true);
 }
 
 pub fn appearance_editor_new(s: &mut State) {

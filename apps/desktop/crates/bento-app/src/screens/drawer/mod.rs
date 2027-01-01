@@ -212,13 +212,13 @@ pub(crate) fn refresh(s: &mut State) {
         return;
     }
     if s.review.profiles.is_empty() {
-        s.conn.spawn(|c: Client| Msg::Profiles(c.profiles().unwrap_or_default()));
+        s.conn.spawn_on(crate::data::selected_client(s), |c: Client| Msg::Profiles(c.profiles().unwrap_or_default()));
     }
     let f = feature.clone();
-    s.conn.spawn(move |c: Client| Msg::History { result: c.feature_history(&f), feature: f });
+    s.conn.spawn_on(crate::data::selected_client(s), move |c: Client| Msg::History { result: c.feature_history(&f), feature: f });
     let f = feature.clone();
-    s.conn.spawn(move |c: Client| Msg::Changes { result: c.feature_changes(&f), feature: f });
-    s.conn.spawn(move |c: Client| Msg::Artifacts { result: c.feature_artifacts(&feature), feature });
+    s.conn.spawn_on(crate::data::selected_client(s), move |c: Client| Msg::Changes { result: c.feature_changes(&f), feature: f });
+    s.conn.spawn_on(crate::data::selected_client(s), move |c: Client| Msg::Artifacts { result: c.feature_artifacts(&feature), feature });
 }
 
 /// A refresh that fails keeps what is on screen.
@@ -279,11 +279,12 @@ pub fn toggle(s: &mut State, key: &str) {
 
 pub fn load_earlier(s: &mut State, index: usize) {
     let feature = s.review.feature.clone();
+    let client = crate::data::selected_client(s);
     let (desk, conn) = s.desk_and_conn();
     let Some(page) = desk.review.pages.get_mut(index) else { return };
     let Some(seq) = page.first_seq.filter(|_| page.earlier > 0 && !page.loading) else { return };
     let run = page.run.clone();
-    page.loading = conn.spawn(move |c: Client| Msg::Earlier { result: c.run_events_before(&run, seq, PAGE).map_err(err), feature, run });
+    page.loading = conn.spawn_on(client, move |c: Client| Msg::Earlier { result: c.run_events_before(&run, seq, PAGE).map_err(err), feature, run });
 }
 
 /// Reads an artifact in place, fetching only what the reader renders.
@@ -296,7 +297,7 @@ pub fn read(s: &mut State, id: &str) {
     s.review.body = None;
     if let Some(image) = fetches(&a) {
         let artifact = a.id.clone();
-        if s.conn.spawn(move |c: Client| Msg::Body { result: c.artifact_content(&artifact), id: artifact, image }) {
+        if s.conn.spawn_on(crate::data::selected_client(s), move |c: Client| Msg::Body { result: c.artifact_content(&artifact), id: artifact, image }) {
             s.review.body = Some((a.id, Load::Loading));
         }
     }
@@ -325,7 +326,7 @@ fn settle_jump(s: &mut State, tx: &mut Tx) {
 pub fn tabs(s: &State, card: &str, t: &Tokens) -> El {
     let running = s.card(card).and_then(|c| c.run_status).is_some_and(bento_client::RunStatus::is_active);
     let current = s.review.of(card).map_or(Tab::Conversation, |r| r.tab);
-    let mut bar = row().key("drawer-tabs").w_full().gap(16.0).border_sides([0.0, 0.0, 1.0, 0.0], t.line).role("tablist").label("Card details");
+    let mut bar = row().key("drawer-tabs").w_full().gap(16.0).border_sides([0.0, 0.0, 1.0, 0.0], t.line).role("tablist").label("Session details");
     for (tab, name) in TABS {
         let on = tab == current;
         let mut word = row().gap(5.0).center_y().child(label(name, 12.5, if on { 600.0 } else { 450.0 }, if on { t.text } else { t.dim }));

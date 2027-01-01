@@ -1,7 +1,10 @@
 import { shouldHoldLiveSession, type TurnState } from "@bento/core";
 import type { LiveAsk, LiveWire } from "@bento/agents";
+import { featureMessages } from "@bento/db";
+import { and, eq } from "drizzle-orm";
 import type { LineChannel } from "@bento/sandbox";
 import type { AppContext } from "../context.js";
+import { withAttachedFiles, type RunInputFile } from "../message-attachments.js";
 import {
   claimQueuedMessages,
   markMessagesSent,
@@ -354,23 +357,53 @@ export function cardConversation(
     featureId: string;
     runId: string;
     role: string;
-    gateType: string;
     idleSec: number;
-    /** A session card: held whatever its stage's gate says. */
-    session?: boolean;
+    /** Puts stashed files into this run's workspace and returns where they went. */
+    placeInputs?: (files: RunInputFile[]) => Promise<string[]>;
   },
 ): LiveConversation {
   return {
-    claim: () => claimQueuedMessages(ctx.db, input.featureId, { runId: input.runId }),
+    claim: async () => {
+      const claimed = await claimQueuedMessages(ctx.db, input.featureId, { runId: input.runId });
+      if (!claimed.some((m) => m.inputFiles?.length)) return claimed.map(({ id, text }) => ({ id, text }));
+      const files = claimed.flatMap((m) => m.inputFiles ?? []);
+      if (!input.placeInputs) {
+        await requeueMessages(ctx.db, claimed.map((m) => m.id));
+        return [];
+      }
+      let placed: string[];
+      try {
+        placed = await input.placeInputs(files);
+      } catch (err) {
+        console.warn(`could not place parked message files for feature ${input.featureId}:`, err);
+        await requeueMessages(ctx.db, claimed.map((m) => m.id));
+        return [];
+      }
+      let at = 0;
+      const out: { id: string; text: string }[] = [];
+      for (const message of claimed) {
+        const mine = message.inputFiles ?? [];
+        if (mine.length === 0) {
+          out.push({ id: message.id, text: message.text });
+          continue;
+        }
+        const text = withAttachedFiles(message.text, placed.slice(at, at + mine.length));
+        at += mine.length;
+        await ctx.db
+          .update(featureMessages)
+          .set({ text, inputFiles: null })
+          .where(and(eq(featureMessages.id, message.id), eq(featureMessages.status, "sent")));
+        out.push({ id: message.id, text });
+      }
+      return out;
+    },
     markSent: (ids) => markMessagesSent(ctx.db, ids, input.runId),
     requeue: (ids) => requeueMessages(ctx.db, ids),
     holdFor: async (ok) =>
       shouldHoldLiveSession({
         ok,
         role: input.role,
-        gateType: input.gateType,
         idleSec: input.idleSec,
-        session: input.session === true,
       })
         ? input.idleSec
         : 0,

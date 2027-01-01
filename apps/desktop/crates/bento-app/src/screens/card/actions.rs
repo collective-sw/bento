@@ -31,7 +31,7 @@ fn act(s: &mut State, work: impl FnOnce(&Client) -> bento_client::Result<()> + S
     let Some(feature) = s.card.feature.clone() else { return };
     s.busy = true;
     s.card.dialog = None;
-    if !s.conn.spawn(move |c| data::Msg::Acted { result: work(&c).map_err(err), feature }) {
+    if !s.conn.spawn_on(crate::data::selected_client(s), move |c| data::Msg::Acted { result: work(&c).map_err(err), feature }) {
         s.busy = false;
     }
 }
@@ -39,26 +39,22 @@ fn act(s: &mut State, work: impl FnOnce(&Client) -> bento_client::Result<()> + S
 
 const LANE_SELECT: &str = "card-lane";
 
-/// Files the card under the lane with this name. A label only: nothing starts.
 fn file_under(s: &mut State, name: &str) {
     s.card.lane_open = false;
-    let Some(dest) = s.lanes.iter().find(|l| l.name == name).map(|l| l.kind.clone()) else { return };
+    let Some(dest) = data::home_lanes(s, s.selected_machine.as_deref()).iter().find(|l| l.name == name).map(|l| l.kind.clone()) else { return };
     let Some(id) = s.card.feature.clone() else { return };
-    act(s, move |c| match dest {
-        LaneKind::Backlog => c.set_lane(&id, None).map(drop),
-        LaneKind::Stage(stage) => c.set_lane(&id, Some(&stage)).map(drop),
-        LaneKind::Completed => c.finish_feature(&id).map(drop),
-    });
+    data::move_to_lane(s, &id, &dest);
 }
 
 pub fn actions(s: &State, c: &Card, k: &Kit, layer: &mut Vec<El>) -> El {
     let busy = s.busy;
-    let Some(lane) = s.lane_of(&c.id) else { return row().key("actions").w_full() };
+    let lanes = data::home_lanes(s, c.machine.as_deref());
+    let Some(lane) = lanes.iter().find(|l| l.cards.iter().any(|x| x.id == c.id)) else { return row().key("actions").w_full() };
     let mut group = row().key("action-buttons").gap(8.0).flex_wrap().center_y().grow(1.0).shrink().min_w(0.0);
     if lane.kind == LaneKind::Completed {
         group = group.child(button("Reopen", k, busy, action(&c.id, Action::Reopen)).key("reopen"));
     } else {
-        let names: Vec<&str> = s.lanes.iter().map(|l| l.name.as_str()).collect();
+        let names: Vec<&str> = lanes.iter().map(|l| l.name.as_str()).collect();
         let picker = Select::new(LANE_SELECT, &names)
             .label("Lane")
             .current(Some(lane.name.as_str()))
@@ -102,18 +98,18 @@ fn more_actions(s: &State, c: &Card, lane: &Lane) -> Vec<menu::Action> {
     let finished = lane.kind == LaneKind::Completed;
     let mut more = Vec::new();
     if !finished && s.card.latest_run().is_some_and(|r| r.checkpoint_id.is_some()) {
-        more.push(menu::Action::new("rollback", "Undo this run", open(|| Dialog::Rollback)).disabled(busy));
+        more.push(menu::Action::new("rollback", "Undo last changes", open(|| Dialog::Rollback)).disabled(busy));
     }
     // An agent on the card does not block a delete: Delete ends the run
     // first. A stopped live agent keeps its run active while it waits for a
     // message.
     let blocked = if s.card.load_failed {
-        Some("Reopen the card first. This cannot be done while its details are missing.")
+        Some("Reopen the session first. This cannot be done while its details are missing.")
     } else {
         None
     };
     let loaded = s.card.detail.as_ref().is_some_and(|d| d.feature.id == c.id);
-    more.push(menu::Action::new("delete", "Delete card…", open(|| Dialog::Delete)).danger().disabled(busy || !loaded || blocked.is_some()).note(blocked));
+    more.push(menu::Action::new("delete", "Delete session…", open(|| Dialog::Delete)).danger().disabled(busy || !loaded || blocked.is_some()).note(blocked));
     more
 }
 
@@ -134,12 +130,10 @@ fn delete_card(c: &Client, feature: &str, active: Option<&str>) -> bento_client:
 pub fn delete_consequences(branch: Option<&str>, runs: &[CardRunRow], prs: &[u64]) -> String {
     let finished: Vec<&CardRunRow> = runs.iter().filter(|r| r.status.is_terminal() && r.role.as_deref() != Some("judge")).collect();
     let measured: Vec<f64> = finished.iter().filter_map(|r| r.cost_usd).collect();
-    let mut out = vec![match (runs.len(), measured.is_empty()) {
-        (0, _) => "Deletes the card.".to_owned(),
-        (1, true) => "Deletes the card and its run.".to_owned(),
-        (n, true) => format!("Deletes the card and its {n} runs."),
-        (1, false) => format!("Deletes the card and its run (${:.2}).", measured.iter().sum::<f64>()),
-        (n, false) => format!("Deletes the card and its {n} runs (${:.2}).", measured.iter().sum::<f64>()),
+    let mut out = vec![match (runs.is_empty(), measured.is_empty()) {
+        (true, _) => "Deletes the session.".to_owned(),
+        (false, true) => "Deletes the session and its conversation.".to_owned(),
+        (false, false) => format!("Deletes the session and its conversation (${:.2} spent).", measured.iter().sum::<f64>()),
     }];
     // A branch Bento never pushed lives only in the sandbox, so the dialog never says it stays.
     let (pronoun, verb) = if prs.len() > 1 { ("them", "stay") } else { ("it", "stays") };
@@ -187,7 +181,7 @@ pub fn dialogs(s: &State, k: &Kit, layer: &mut Vec<El>) {
             let on_board = s.card(&feature.feature.id).filter(|c| c.run_status.is_some_and(RunStatus::is_active)).and_then(|c| c.run_id.clone());
             let active = feature.runs.iter().find(|r| r.status.is_active()).map(|r| r.id.clone()).or(on_board);
             if active.is_some() {
-                text = format!("Stops the agent working this card. {text}");
+                text = format!("Stops the agent working this session. {text}");
             }
             let (id, title) = (feature.feature.id.clone(), feature.feature.title.clone());
             let confirm = Button::new("Delete")
@@ -197,7 +191,7 @@ pub fn dialogs(s: &State, k: &Kit, layer: &mut Vec<El>) {
                     s.busy = true;
                     s.card.dialog = None;
                     let (feature, title, active) = (id.clone(), title.clone(), active.clone());
-                    s.conn.spawn(move |c| Msg::Deleted { result: delete_card(&c, &feature, active.as_deref()), feature, title });
+                    s.conn.spawn_on(crate::data::selected_client(s), move |c| Msg::Deleted { result: delete_card(&c, &feature, active.as_deref()), feature, title });
                 })
                 .build(k)
                 .key("delete-confirm");
@@ -217,7 +211,7 @@ pub fn dialogs(s: &State, k: &Kit, layer: &mut Vec<El>) {
                 })
                 .build(k)
                 .key("rollback-confirm");
-            dialog("rollback-dialog", "Undo this run?".into())
+            dialog("rollback-dialog", "Undo the agent's last changes?".into())
                 .description("The sandbox goes back to how it was before the agent started. Anything it wrote since is lost.")
                 .child(buttons(k, busy, confirm))
                 .build(k, layer);
@@ -231,7 +225,7 @@ mod tests {
 
     #[test]
     fn deleting_never_says_an_unpushed_branch_survives() {
-        assert_eq!(delete_consequences(None, &[], &[]), "Deletes the card. This cannot be undone.");
+        assert_eq!(delete_consequences(None, &[], &[]), "Deletes the session. This cannot be undone.");
         let run: CardRunRow = serde_json::from_value(serde_json::json!({"id": "r1", "status": "succeeded", "agentProfileId": "p1", "costUsd": 0.5})).unwrap();
         let text = delete_consequences(Some("feat/x"), std::slice::from_ref(&run), &[]);
         assert!(text.contains("Its sandbox goes too, with any commits on feat/x that were never pushed."), "{text}");

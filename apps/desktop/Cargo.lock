@@ -92,9 +92,11 @@ dependencies = [
  "pbkdf2",
  "png",
  "rune",
+ "rune-fs-watch",
  "rune-fx",
  "rune-kit",
  "rune-notify",
+ "rune-wgsl",
  "rusqlite",
  "scraper",
  "security-framework 3.7.0",
@@ -1636,6 +1638,15 @@ source = "git+https://github.com/anomalyco/rune?rev=60692252b953373ac66b13225505
 dependencies = [
  "rune-alloc",
  "rune-unicode",
+]
+
+[[package]]
+name = "rune-fs-watch"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=60692252b953373ac66b1322550544fcb3999d4f#60692252b953373ac66b1322550544fcb3999d4f"
+dependencies = [
+ "libc",
+ "rune-win32",
 ]
 
 [[package]]

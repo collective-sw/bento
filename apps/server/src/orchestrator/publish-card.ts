@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, ne } from "drizzle-orm";
 import { features, repositories, sandboxes, type Db } from "@bento/db";
-import type { SandboxDriver, SandboxHandle } from "@bento/sandbox";
+import { uncommittedChanges, type SandboxDriver, type SandboxHandle } from "@bento/sandbox";
 import type { AppContext } from "../context.js";
 import { githubConnectionFor } from "../github.js";
 import { pullRequestTemplateFor } from "../settings.js";
@@ -8,7 +8,7 @@ import { driverForSandbox } from "./sandbox-driver.js";
 import { takeFollowUpBranch } from "./follow-up-branch.js";
 import { publishFeatureBranches, type PublishableRepository } from "./publish.js";
 import { applyPendingPullRequestUpdates } from "./pull-request-updates.js";
-import { recoverAncestryPublishFailures, type RebaseTarget } from "./rebase-run.js";
+import { recoverAncestryPublishFailures, type RebaseTarget, type RecoverAncestryPublishResult } from "./rebase-run.js";
 import { linkGitHubRemotes } from "./repo-remote.js";
 
 /** What every door without a GitHub connection says, kept in one place. */
@@ -25,12 +25,9 @@ type Feature = typeof features.$inferSelect;
 export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: string, defer: (task: () => void) => void) {
   let feature = card;
   if (!feature.branchName) {
-    return { refused: "this card has no branch yet; run an agent on it first" };
+    return { refused: "this session has no branch yet; send it a message to start an agent first" };
   }
-  const publisher = await githubConnectionFor(ctx);
-  if (!publisher) {
-    return { refused: GITHUB_NOT_CONNECTED };
-  }
+  const publisher = (await githubConnectionFor(ctx)) ?? null;
   const selected = await tx
     .select()
     .from(repositories)
@@ -70,7 +67,7 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
     const [fresh] = await ctx.db.select().from(features).where(eq(features.id, feature.id)).limit(1);
     if (fresh) feature = fresh;
     if (!taken && feature.followUpBranch) {
-      return { refused: "this card's pull request was already merged and nothing has been committed since, so there is nothing to publish" };
+      return { refused: "this session's pull request was already merged and nothing has been committed since, so there is nothing to publish" };
     }
   }
   const branch = feature.branchName!;
@@ -80,7 +77,7 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
     // The sandbox outlives the run that made it, so the latest row not
     // destroyed is the one to read. A card with none has never run.
     if (!sandbox) {
-      return { refused: "this card has no sandbox yet; run an agent on it first, then publish" };
+      return { refused: "this session has no sandbox yet; send it a message to start an agent first, then publish" };
     }
     const handle: SandboxHandle = {
       externalId: sandbox.externalId,
@@ -119,7 +116,7 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
       };
     });
   }
-  const { published, failures } = await publishFeatureBranches(ctx.db, publisher, {
+  const { published, pushed, failures } = await publishFeatureBranches(ctx.db, publisher, {
     featureId: feature.id,
     featureTitle: feature.title,
     branch,
@@ -130,7 +127,7 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
     name: f.name,
     defaultBranch: publishable.find((r) => r.name === f.name)?.defaultBranch ?? "main",
   }));
-  const recovery = await recoverAncestryPublishFailures(
+  const recovery: RecoverAncestryPublishResult = publisher ? await recoverAncestryPublishFailures(
     ctx,
     tx,
     feature,
@@ -144,14 +141,14 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
     },
     by,
     defer,
-  );
+  ) : { draftPublished: [], draftFailures: [] };
   const ancestryNames = new Set(
     failures.filter((f) => recovery.draftPublished.some((p) => p.name === f.name)).map((f) => f.name),
   );
   const allPublished = [...published, ...recovery.draftPublished];
   // As in a run's publish: what an agent asked the pull request to say,
   // and no publish applied yet, lands now.
-  if (allPublished.length > 0) {
+  if (publisher && allPublished.length > 0) {
     await applyPendingPullRequestUpdates(ctx.db, publisher, {
       featureId: feature.id,
       branch,
@@ -181,5 +178,21 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
       status: "queued",
     });
   }
-  return { published: allPublished, failures: remainingFailures, rebaseRun: rebaseRun ?? null };
+  const nothing = allPublished.length === 0 && pushed.length === 0 && remainingFailures.length === 0 && !rebaseRun;
+  return {
+    published: allPublished,
+    pushed,
+    failures: remainingFailures,
+    rebaseRun: rebaseRun ?? null,
+    uncommitted: nothing ? await uncommittedRepositories(publishable) : [],
+  };
+}
+
+/** The repositories whose checkout holds edits nobody committed, which a publish cannot push. */
+async function uncommittedRepositories(repositories: PublishableRepository[]): Promise<string[]> {
+  const names: string[] = [];
+  for (const repo of repositories) {
+    if (repo.worktreePath && (await uncommittedChanges(repo.worktreePath).catch(() => ""))) names.push(repo.name);
+  }
+  return names;
 }

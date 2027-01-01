@@ -1,6 +1,6 @@
 //! Headless fixture scenes. Nothing here reaches a server.
 
-use bento_client::{AgentEvent, AgentProfile, FeatureDetail, MessageRole, ProjectChat, RunStatus, ToolPhase};
+use bento_client::{AgentEvent, AgentProfile, ChatSession, FeatureDetail, MessageRole, ProjectChat, RunStatus, ToolPhase};
 use serde_json::json;
 
 use super::Form;
@@ -77,7 +77,7 @@ fn conversation(s: &mut State) {
     let msg = |role, text: &str| AgentEvent::Message { role, text: text.into() };
     let tool = |name: &str| AgentEvent::Tool { name: name.into(), phase: ToolPhase::Start, detail: None, raw: None };
     let detail: FeatureDetail = serde_json::from_value(json!({
-        "id": "coordinator", "projectId": "bento", "title": "Public API launch", "status": "backlog", "standalone": true,
+        "id": "coordinator", "projectId": "bento", "title": "Public API launch", "status": "backlog",
         "runs": [{"id": "run-c", "featureId": "coordinator", "agentProfileId": "lead", "status": "running", "liveSession": true, "role": "stage"}]
     }))
     .unwrap();
@@ -152,7 +152,8 @@ fn open_thread(s: &mut State) {
         run_id: Some("run-t2".into()),
         run_status: Some(RunStatus::Running),
         pr: None,
-        session: true,
+        machine: None,
+        moved_to: None,
         held: false,
     };
     if let Some(lane) = s.lanes.first_mut() {
@@ -222,6 +223,25 @@ fn detailed_thread(s: &mut State) {
     }
 }
 
+/// The Workstreams list with this Mac's chats and one on devbox.
+pub fn workstreams_on_machines(s: &mut State) {
+    workstreams(s);
+    crate::machines::sample(s, Vec::new(), Vec::new());
+    crate::placement::sample(s, None);
+    let mut theirs = chat(true);
+    theirs.sessions.truncate(1);
+    if let Some(x) = theirs.sessions.first_mut() {
+        x.id = "d1".into();
+        x.feature_id = "devbox-coordinator".into();
+        x.title = "Nightly import performance".into();
+    }
+    for th in &mut theirs.threads {
+        th.session_id = Some("d1".into());
+    }
+    theirs.threads.truncate(2);
+    s.chat.remote = vec![("devbox".into(), theirs)];
+}
+
 pub const SCENES: &[Scene] = &[
     ("project/thread-details", detailed_thread),
     ("project/thread-details-open", |s| {
@@ -286,6 +306,47 @@ pub const SCENES: &[Scene] = &[
         }
     }),
     ("project/workstreams", workstreams),
+    ("machines/workstreams", workstreams_on_machines),
+    ("machines/workstream-moved", |s| {
+        workstreams_on_machines(s);
+        // The source's list right after a move: the copy on devbox, and nothing left here for it.
+        let page = &mut s.chat;
+        let Some(mine) = page.chat.as_mut() else { return };
+        let moved = mine.sessions.remove(0);
+        if let Some((_, theirs)) = page.remote.first_mut() {
+            theirs.sessions.insert(0, ChatSession { last_activity_at: Some(at(5)), ..moved });
+            theirs.threads.extend(mine.threads.iter().filter(|th| th.session_id.as_deref() == Some("s1")).cloned());
+        }
+        mine.threads.retain(|th| th.session_id.as_deref() != Some("s1"));
+        page.current = Some("chat-billing".into());
+    }),
+    ("machines/workstream-pointer", |s| {
+        workstreams_on_machines(s);
+        // devbox is out of reach, so the pointer left here is the only row for the workstream.
+        s.chat.remote.clear();
+        if let Some(x) = s.chat.chat.as_mut().and_then(|c| c.sessions.first_mut()) {
+            x.moved_to = Some("devbox".into());
+            x.run = None;
+        }
+        if let Some(c) = s.chat.chat.as_mut() {
+            c.threads.retain(|th| th.session_id.as_deref() != Some("s1"));
+        }
+        s.chat.current = Some("chat-billing".into());
+    }),
+    ("machines/workstream-open", |s| {
+        workstreams_on_machines(s);
+        s.chat.listing = false;
+    }),
+    ("machines/workstream-open-moved", |s| {
+        workstreams_on_machines(s);
+        s.chat.listing = false;
+        if let Some(x) = s.chat.chat.as_mut().and_then(|c| c.sessions.first_mut()) {
+            x.moved_to = Some("devbox".into());
+        }
+        if let Some(d) = s.chat.page.open.as_mut().and_then(|o| o.detail.as_mut()) {
+            d.feature.moved_to = Some("devbox".into());
+        }
+    }),
     ("project/chats", |s| {
         base(s, true);
         s.chat.chats_open = true;
@@ -379,7 +440,7 @@ pub const SCENES: &[Scene] = &[
             format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z", secs / 3600, secs / 60 % 60, secs % 60)
         };
         let pr = |n: u64, thread: &str, title: &str, repo: &str, state: &str, checks: Option<&str>, merge: Option<&str>, working: bool, ago: i64| {
-            json!({"id": format!("p{n}"), "featureId": thread, "title": title, "thread": true, "number": n, "url": format!("https://github.com/acme/{repo}/pull/{n}"),
+            json!({"id": format!("p{n}"), "featureId": thread, "title": title, "number": n, "url": format!("https://github.com/acme/{repo}/pull/{n}"),
                 "repository": repo, "state": state, "checks": checks, "mergeable": merge, "working": working, "updatedAt": at(ago)})
         };
         s.chat.pulls_open = true;
@@ -399,7 +460,7 @@ pub const SCENES: &[Scene] = &[
     ("project/pulls-confirm", |s| {
         base(s, true);
         s.chat.pulls_open = true;
-        s.chat.pulls = serde_json::from_value(json!([{"id": "p418", "featureId": "t4", "title": "Fix the double redirect after login", "thread": true, "number": 418,
+        s.chat.pulls = serde_json::from_value(json!([{"id": "p418", "featureId": "t4", "title": "Fix the double redirect after login", "number": 418,
             "url": "https://github.com/acme/api/pull/418", "repository": "api", "state": "open", "checks": "passed", "mergeable": "clean"}]))
         .ok();
         s.chat.pull_confirm = Some("p418".into());

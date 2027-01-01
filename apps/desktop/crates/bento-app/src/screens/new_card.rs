@@ -26,7 +26,7 @@ fn message_mut(s: &mut State) -> &mut TextEdit {
 fn ready(s: &State) -> bool {
     let Some(form) = &s.new_card else { return false };
     let now = &s.card.start_now;
-    !form.busy && !form.parts().0.is_empty() && !now.model.text.trim().is_empty() && !agent_form::tool_missing(s, now.cli)
+    !form.busy && !form.parts().0.is_empty() && !now.model.text.trim().is_empty() && (crate::placement::chosen(s).is_some() || !agent_form::tool_missing(s, now.cli))
 }
 
 /// Opens the new card chat, and asks which agent CLIs are installed so a
@@ -42,11 +42,29 @@ pub fn close(s: &mut State) {
     }
 }
 
-fn submit(s: &mut State) {
+pub(crate) fn submit(s: &mut State) {
     if !ready(s) {
         return;
     }
-    let Some(project) = s.project.clone() else { return };
+    let Some(target) = crate::placement::target(s, Some(s.card.start_now.cli)) else { return };
+    let (machine, project) = match target {
+        crate::placement::Target::On { machine, project } => (machine, project),
+        crate::placement::Target::Refused(why) => {
+            if let Some(form) = s.new_card.as_mut() {
+                form.error = Some(why);
+            }
+            return;
+        }
+        crate::placement::Target::Provision(machine) => {
+            let started = crate::placement::provision(s, &machine);
+            if let Some(form) = s.new_card.as_mut() {
+                form.busy = started;
+                form.waiting = started.then_some(machine);
+                form.error = (!started).then(|| "Could not start setting up the project there.".to_owned());
+            }
+            return;
+        }
+    };
     let Some(form) = s.new_card.as_mut() else { return };
     let (title, _) = form.parts();
     // The agent works from everything that was written, the title line included.
@@ -56,12 +74,13 @@ fn submit(s: &mut State) {
     let now = &s.card.start_now;
     let input = NewSession { cli: now.cli.to_owned(), model: now.model.text.trim().to_owned(), prompt, title: Some(title), attachments: Vec::new(), agent_profile_id: None, browser: None };
     let props = crate::telemetry::agent(&input.cli, &input.model);
-    if !s.conn.spawn(move |c| {
+    let client = crate::placement::client_for(s, machine.as_deref());
+    if !s.conn.spawn_on(client, move |c| {
         let result = c.start_session(&project, &input).map_err(err);
         if result.is_ok() {
             crate::telemetry::capture("card_created", serde_json::json!({ "started": true, "harness": props["harness"], "model": props["model"] }));
         }
-        Msg::SessionStarted(result)
+        Msg::SessionStarted(machine, result)
     })
         && let Some(form) = s.new_card.as_mut()
     {
@@ -69,12 +88,22 @@ fn submit(s: &mut State) {
     }
 }
 
-pub fn session_started(s: &mut State, result: Result<StartedSession, String>) {
+/// The project is on `machine`, or could not be put there: a form that waited for it can be used again.
+/// True when it was waiting. A failure shows under its message (`placement::provision_shown`).
+pub fn provisioned(s: &mut State, machine: &str) -> bool {
+    let Some(form) = s.new_card.as_mut().filter(|f| f.waiting.as_deref() == Some(machine)) else { return false };
+    form.waiting = None;
+    form.busy = false;
+    true
+}
+
+pub fn session_started(s: &mut State, machine: Option<String>, result: Result<StartedSession, String>) {
     match result {
         Ok(started) => {
             s.new_card = None;
             data::refetch_board(s);
-            data::select_card(s, &started.feature_id);
+            crate::placement::refresh_boards(s);
+            data::select_card_on(s, machine.as_deref(), &started.feature_id);
         }
         Err(e) => {
             if let Some(form) = s.new_card.as_mut() {
@@ -126,7 +155,7 @@ pub fn view(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
     let go = |s: &mut State, _: &mut Tx| submit(s);
     let now = &s.card.start_now;
     let message = TextArea::new(&form.message)
-        .label("What should this card do?")
+        .label("What should this session do?")
         .placeholder(crate::suggestions::pick(crate::suggestions::CARD, s))
         .plain()
         .width(None)
@@ -164,14 +193,21 @@ pub fn view(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
         );
         row().w_full().gap(8.0).center_y().flex_wrap().child(harness).child(model)
     };
-    let missing = agent_form::missing_tool_note(s, now.cli, "new-card", crate::pages::sessions::not_installed, t, k);
+    let machine = crate::screens::machine_picker::picker(s, "new-card-machine", Some(now.cli), form.busy, t, k, layer);
+    let missing = if crate::placement::chosen(s).is_none() { agent_form::missing_tool_note(s, now.cli, "new-card", crate::pages::sessions::not_installed, t, k) } else { None };
     let controls = controls.child(spacer()).child(icons::send("Start agent", t, ready(s).then_some(go)).key("new-card-add"));
     let mut composer = composer("new-card-composer", t).child(message);
     if let Some(note) = missing {
         composer = composer.child(note);
     }
+    if let Some(machine) = machine {
+        composer = composer.child(row().key("new-card-where").w_full().gap(8.0).center_y().child(label("Runs on", 12.5, 450.0, t.faint)).child(machine));
+    }
+    if let Some(line) = crate::screens::machine_picker::progress(s, "new-card-machine-progress", Some(now.cli), submit, t, k) {
+        composer = composer.child(line);
+    }
     let composer = composer.child(controls);
-    let mut column = col().w_full().max_w(680.0).gap(18.0).child(question("What should this card do?", "new-card-question", t)).child(composer);
+    let mut column = col().w_full().max_w(680.0).gap(18.0).child(question("What should this session do?", "new-card-question", t)).child(composer);
     if let Some(e) = &form.error {
         column = column.child(label(e.clone(), 12.5, 450.0, t.failed).wrap().selectable(true).key("new-card-error"));
     }

@@ -159,7 +159,7 @@ fn compose(f: &Form, t: &Tokens, k: &Kit, layer: &mut Vec<El>) {
         .control(
             TextInput::new(&f.title)
                 .label("Title")
-                .placeholder(if bug { "The board stops updating after a run ends" } else { "Pin a card to the top of its lane" })
+                .placeholder(if bug { "The board stops updating after an agent finishes" } else { "Pin a session to the top of its lane" })
                 .width(None)
                 .disabled(f.busy)
                 .on_edit(|s: &mut State| &mut form(s).title)
@@ -294,7 +294,7 @@ fn scene_typed(s: &mut State) {
 fn scene_idea(s: &mut State) {
     let f = scene_form(s);
     f.kind = Kind::Idea;
-    f.title = TextEdit::new("Pin a card to the top of its lane");
+    f.title = TextEdit::new("Pin a session to the top of its lane");
 }
 
 fn scene_sent(s: &mut State) {

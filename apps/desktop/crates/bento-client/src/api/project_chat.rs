@@ -99,6 +99,12 @@ pub struct ChatSession {
     pub run: Option<ChatRun>,
     #[serde(default)]
     pub last_activity_at: Option<String>,
+    /// The machine it moved to: this row is a pointer, and the work goes on there.
+    #[serde(default)]
+    pub moved_to: Option<String>,
+    /// On its way to another machine.
+    #[serde(default)]
+    pub moving: bool,
 }
 
 /// A link a person gave the project as reference.
@@ -208,9 +214,6 @@ pub struct ProjectPull {
     pub id: String,
     pub feature_id: String,
     pub title: String,
-    /// False for a card on the board, which the Project page has no row for.
-    #[serde(default)]
-    pub thread: bool,
     pub number: u64,
     pub url: String,
     #[serde(default)]
@@ -267,6 +270,16 @@ impl Client {
         self.call("PATCH", &format!("/api/projects/{}/chat", encode(project_id)), Some(Self::json(settings)?))
     }
 
+    /// Changes only the editable text and links in the brief; files are saved separately.
+    pub fn save_project_brief(&self, project_id: &str, goal: Option<&str>, links: &[ChatLink]) -> Result<ProjectChat> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            goal: Option<&'a str>,
+            links: &'a [ChatLink],
+        }
+        self.call("PATCH", &format!("/api/projects/{}/chat", encode(project_id)), Some(Self::json(&Body { goal, links })?))
+    }
+
     /// Changes only the links, leaving every other setting as saved.
     pub fn save_project_links(&self, project_id: &str, links: &[ChatLink]) -> Result<ProjectChat> {
         #[derive(Serialize)]
@@ -276,7 +289,7 @@ impl Client {
         self.call("PATCH", &format!("/api/projects/{}/chat", encode(project_id)), Some(Self::json(&Body { links })?))
     }
 
-    /// Every pull request the project's cards opened, newest first.
+    /// Every pull request the project's sessions opened, newest first.
     pub fn project_pulls(&self, project_id: &str) -> Result<Vec<ProjectPull>> {
         self.get(&format!("/api/projects/{}/chat/pull-requests", encode(project_id)))
     }

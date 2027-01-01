@@ -5,7 +5,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { agentRuns, createDb, createPool, featurePullRequests, features, repositories, runEvents, runMigrations } from "@bento/db";
 import { LocalProcessDriver, WorktreeManager } from "@bento/sandbox";
 import PgBoss from "pg-boss";
@@ -229,4 +229,25 @@ test("a publish inside a request's transaction leaves the card free for the push
     await publishCard(ctx, tx as never, card!, ctx.userId, () => {});
     assert.equal((await cardOf(card!.id)).branchName, card!.followUpBranch);
   });
+});
+
+test("publishing with nothing committed says whether there are edits", { timeout: 120_000 }, async () => {
+  const [repo] = await ctx.db.select().from(repositories);
+  await ctx.db.update(repositories).set({ repoUrl: "https://github.com/acme/app" }).where(eq(repositories.id, repo!.id));
+  const session = await post(`/api/projects/${repo!.projectId}/sessions`, { prompt: "Look around", cli: "fake", model: "fake-1" });
+  assert.equal(session.status, 201, await session.clone().text());
+  const [started] = await ctx.db.select().from(agentRuns).orderBy(desc(agentRuns.queuedAt)).limit(1);
+  assert.equal(await runEnded(started!.id), "succeeded");
+  const worktree = ctx.worktrees.worktreePath(started!.featureId!, repo!.name);
+  await git("-C", worktree, "reset", "-q", "--hard", "main");
+  await git("-C", worktree, "clean", "-qfd");
+  const publish = async () => {
+    const answer = await post(`/api/features/${started!.featureId}/publish`, {});
+    assert.equal(answer.status, 200, await answer.clone().text());
+    return answer.json();
+  };
+
+  assert.deepEqual(await publish(), { published: [], pushed: [], failures: [], rebaseRun: null, uncommitted: [] });
+  await writeFile(path.join(worktree, "new.txt"), "never committed\n");
+  assert.deepEqual(await publish(), { published: [], pushed: [], failures: [], rebaseRun: null, uncommitted: [repo!.name] });
 });

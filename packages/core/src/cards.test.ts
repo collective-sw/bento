@@ -58,10 +58,10 @@ test("a card that spawned parts is the root of its own group, even if it has a p
   assert.equal(relatedRootId(cards[0]!, cards), "a");
 });
 
-test("the delete refusal names how many cards are in the way", () => {
+test("the delete refusal names how many sessions are in the way", () => {
   assert.equal(
     parentDeleteRefusal(1),
-    "This card was split into 1 other card. Delete or finish that card first.",
+    "This session was split into 1 other session. Delete or finish that session first.",
   );
-  assert.match(parentDeleteRefusal(3), /3 other cards/);
+  assert.match(parentDeleteRefusal(3), /3 other sessions/);
 });

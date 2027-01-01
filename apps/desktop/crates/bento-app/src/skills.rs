@@ -171,7 +171,7 @@ fn submit(s: &mut State) {
         }
         Target::Suggested { feature, proposal } => {
             let (feature, id) = (feature.clone(), proposal.id.clone());
-            s.conn.spawn(move |c| saved(c.save_skill_proposal(&feature, &id, &written)))
+            s.conn.spawn_on(data::card_client(s, &feature), move |c| saved(c.save_skill_proposal(&feature, &id, &written)))
         }
     };
     if !sent {
@@ -232,7 +232,7 @@ fn forget(s: &mut State, feature: &str, id: &str) {
 
 pub fn load_suggested(s: &mut State, feature: &str) {
     let feature = feature.to_owned();
-    s.conn.spawn(move |c| data::Msg::Skill(Msg::Suggested { result: c.skill_proposals(&feature).map_err(data::err), feature }));
+    s.conn.spawn_on(data::card_client(s, &feature), move |c| data::Msg::Skill(Msg::Suggested { result: c.skill_proposals(&feature).map_err(data::err), feature }));
 }
 
 /// The server marks a suggestion with a system line in the transcript.
@@ -249,7 +249,7 @@ fn review(s: &mut State, feature: &str, id: &str) {
 
 fn dismiss(s: &mut State, feature: &str, id: &str) {
     let (feature, id) = (feature.to_owned(), id.to_owned());
-    s.conn.spawn(move |c| data::Msg::Skill(Msg::Dismissed { result: c.dismiss_skill_proposal(&feature, &id).map_err(data::err), feature, id }));
+    s.conn.spawn_on(data::card_client(s, &feature), move |c| data::Msg::Skill(Msg::Dismissed { result: c.dismiss_skill_proposal(&feature, &id).map_err(data::err), feature, id }));
 }
 
 /// Over the composer: the skills this conversation's agent suggested, each waiting for a review.

@@ -5,6 +5,7 @@ import { personalEndpointRedirected, personalProvider } from "../agent-accounts/
 import { pinPersonalCredentials } from "../agent-accounts/credentials.js";
 import { budgetRefusal } from "./swarm/ledger.js";
 import { plannerSessionToCarry } from "./swarm/planner-session.js";
+import { moveRefusal } from "../handoff/lock.js";
 
 type AgentRun = typeof agentRuns.$inferSelect;
 type PipelineNewRun = typeof agentRuns.$inferInsert & {
@@ -42,7 +43,7 @@ export const SWARM_FULL = "swarm-full";
 
 export const ACTIVE_RUN_STATUSES = ["queued", "starting", "running"] as const;
 
-export const CARD_BUSY = "an agent is already working this card; wait for it to finish or cancel it first";
+export const CARD_BUSY = "an agent is already working this session; wait for it to finish or cancel it first";
 
 /**
  * Said by every start route when the project has no repository. No run is
@@ -61,7 +62,7 @@ export async function projectHasRepositories(db: Db, projectId: string): Promise
 }
 
 /** CARD_BUSY for a delete, where "wait for it to finish" is the wrong advice. */
-export const CARD_BUSY_DELETE = "An agent is working this card. Stop it first, then delete.";
+export const CARD_BUSY_DELETE = "An agent is working this session. Stop it first, then delete.";
 export const CARD_BUSY_ARCHIVE = "An agent is working this session. Stop it first, then archive.";
 
 /**
@@ -134,11 +135,13 @@ async function insertPipelineRun(
    * locked row is the only place to read it before the insert.
    */
   const locked = await tx.execute(
-    sql`select organization_id from features where id = ${values.featureId} for update`,
+    sql`select organization_id, moving_since, moved_to from features where id = ${values.featureId} for update`,
   );
   if (locked.rows.length === 0) return "gone" as const;
-  const organizationId =
-    (locked.rows[0] as { organization_id: string | null } | undefined)?.organization_id ?? null;
+  const card = locked.rows[0] as { organization_id: string | null; moving_since: Date | string | null; moved_to: string | null };
+  // A card that moved, or is moving, to another machine starts nothing here.
+  if (moveRefusal({ movingSince: card.moving_since, movedTo: card.moved_to })) return "gone" as const;
+  const organizationId = card.organization_id ?? null;
 
   const [active] = await tx
     .select({ id: agentRuns.id })

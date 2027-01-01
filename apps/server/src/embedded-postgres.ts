@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
@@ -46,11 +46,14 @@ export async function ensureEmbeddedPostgres(
 ): Promise<EmbeddedPostgres> {
   const log = options.onLog ?? (() => {});
   const bin = path.join(await resolveInstallDir(options.installDir), "bin");
-  const pgdata = path.join(dataDir, "postgres");
   await fs.mkdir(dataDir, { recursive: true, mode: 0o700 });
+  const account = process.getuid?.() === 0 ? await unprivilegedAccount() : undefined;
+  if (account) await checkReadable(bin, account);
+  const home = account ? await homeOutsideRoot(dataDir, account) : dataDir;
+  const pgdata = path.join(home, "postgres");
 
   const password = await ensurePassword(path.join(dataDir, "postgres-password"));
-  const initialised = await initialiseIfMissing(bin, dataDir, pgdata, password, log);
+  const initialised = await initialiseIfMissing(bin, home, pgdata, password, log, account);
   await clearStaleServer(pgdata, log);
 
   let child: ChildProcess | undefined;
@@ -59,7 +62,7 @@ export async function ensureEmbeddedPostgres(
   for (let attempt = 0; attempt < 3 && !child; attempt++) {
     port = await freePort();
     try {
-      child = await startPostgres(bin, pgdata, port, log);
+      child = await startPostgres(bin, pgdata, port, log, account);
     } catch (err) {
       if (attempt === 2 || !/could not bind|Address already in use/i.test(String(err))) throw err;
     }
@@ -76,6 +79,56 @@ export async function ensureEmbeddedPostgres(
     throw err;
   }
   return { databaseUrl: urlFor(password, port, DATABASE), port, pid: proc.pid!, initialised, stop };
+}
+
+interface Account {
+  uid: number;
+  gid: number;
+}
+
+const ACCOUNT = "bento-postgres";
+
+/** Postgres refuses to run as root, so a server run by root gives it an account of its own. */
+async function unprivilegedAccount(): Promise<Account> {
+  const lookup = async (): Promise<Account | null> => {
+    try {
+      const [uid, gid] = await Promise.all(["-u", "-g"].map((flag) => execFileAsync("id", [flag, ACCOUNT])));
+      return { uid: Number(uid!.stdout), gid: Number(gid!.stdout) };
+    } catch {
+      return null;
+    }
+  };
+  const existing = await lookup();
+  if (existing) return existing;
+  await execFileAsync("useradd", ["--system", "--user-group", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", ACCOUNT]).catch(() => {});
+  const made = await lookup();
+  if (made) return made;
+  throw new Error("Postgres does not run as root, and an account for it could not be made. Start Bento from an ordinary account.");
+}
+
+async function checkReadable(bin: string, account: Account): Promise<void> {
+  await run(path.join(bin, "initdb"), ["--version"], () => {}, account).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== "EACCES") throw err;
+    throw new Error(`Postgres does not run as root, and its own account cannot read ${bin}. Move Bento out of root's home, for example to /opt/bento, or start it from an ordinary account.`);
+  });
+}
+
+/**
+ * Root's home is closed to every other account, so the cluster lives in
+ * /var/lib and the data folder holds a link to it.
+ */
+async function homeOutsideRoot(dataDir: string, account: Account): Promise<string> {
+  const link = path.join(dataDir, "postgres");
+  const linked = await fs.readlink(link).catch(() => null);
+  if (linked) return path.dirname(linked);
+  if (await exists(link)) throw new Error(`${link} belongs to an ordinary account. Start Bento from that account.`);
+  const name = createHash("sha256").update(path.resolve(dataDir)).digest("hex").slice(0, 12);
+  const home = path.join("/var/lib/bento", name);
+  await fs.mkdir(home, { recursive: true, mode: 0o755 });
+  await fs.chown(home, account.uid, account.gid);
+  await fs.chmod(home, 0o700);
+  await fs.symlink(path.join(home, "postgres"), link);
+  return home;
 }
 
 function urlFor(password: string, port: number, database: string): string {
@@ -118,6 +171,7 @@ async function initialiseIfMissing(
   pgdata: string,
   password: string,
   log: (line: string) => void,
+  account?: Account,
 ): Promise<boolean> {
   if (await exists(path.join(pgdata, "PG_VERSION"))) return false;
   if (await exists(pgdata)) {
@@ -129,6 +183,7 @@ async function initialiseIfMissing(
   const staging = path.join(dataDir, `postgres.init-${randomBytes(4).toString("hex")}`);
   const pwfile = path.join(dataDir, `postgres.pwfile-${randomBytes(4).toString("hex")}`);
   await fs.writeFile(pwfile, `${password}\n`, { mode: 0o600 });
+  if (account) await fs.chown(pwfile, account.uid, account.gid);
   try {
     await run(path.join(bin, "initdb"), [
       `--pgdata=${staging}`,
@@ -140,7 +195,7 @@ async function initialiseIfMissing(
       "--locale-provider=builtin",
       "--builtin-locale=C.UTF-8",
       "--no-instructions",
-    ], log);
+    ], log, account);
   } catch (err) {
     await fs.rm(staging, { recursive: true, force: true });
     throw err;
@@ -176,7 +231,7 @@ async function clearStaleServer(pgdata: string, log: (line: string) => void): Pr
   await fs.rm(pidFile, { force: true });
 }
 
-async function startPostgres(bin: string, pgdata: string, port: number, log: (line: string) => void): Promise<ChildProcess> {
+async function startPostgres(bin: string, pgdata: string, port: number, log: (line: string) => void, account?: Account): Promise<ChildProcess> {
   const child = spawn(path.join(bin, "postgres"), [
     "-D", pgdata,
     "-p", String(port),
@@ -185,7 +240,7 @@ async function startPostgres(bin: string, pgdata: string, port: number, log: (li
     // Postgres.
     "-c", "unix_socket_directories=",
     "-c", "lc_messages=C",
-  ], { stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...process.env, LC_ALL: "C" } });
+  ], { stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...process.env, LC_ALL: "C" }, ...as(account) });
   let output = "";
   const onData = (chunk: Buffer) => {
     const text = chunk.toString("utf8");
@@ -258,9 +313,9 @@ function freePort(): Promise<number> {
   });
 }
 
-function run(file: string, args: string[], log: (line: string) => void): Promise<void> {
+function run(file: string, args: string[], log: (line: string) => void, account?: Account): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(file, args, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, LC_ALL: "C" } });
+    const child = spawn(file, args, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, LC_ALL: "C" }, ...as(account) });
     let output = "";
     const onData = (chunk: Buffer) => {
       const text = chunk.toString("utf8");
@@ -274,6 +329,11 @@ function run(file: string, args: string[], log: (line: string) => void): Promise
       code === 0 ? resolve() : reject(new Error(`${path.basename(file)} failed (code ${code}): ${output.trim().slice(-2_000)}`)),
     );
   });
+}
+
+/** The working folder has to be one the account can enter. */
+function as(account: Account | undefined) {
+  return account ? { uid: account.uid, gid: account.gid, cwd: "/" } : {};
 }
 
 function isAlive(pid: number): boolean {

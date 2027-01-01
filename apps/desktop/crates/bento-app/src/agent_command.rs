@@ -119,16 +119,35 @@ pub fn refusal(text: &str, profiles: &[AgentProfile], has_files: bool) -> Option
     }
 }
 
-/// The saved agents, read once a composer that offers them opens.
-pub fn profiles(s: &State) -> &[AgentProfile] {
-    match &s.settings.agents.profiles {
-        Load::Ready(all) => all,
-        _ => &[],
+/// The agents of the machine an open conversation lives on, or a new one is aimed at, and whether
+/// they were read. None on this Mac.
+fn elsewhere(s: &State) -> Option<(&[AgentProfile], bool)> {
+    let page = crate::pages::sessions::showing(s);
+    if page.compose.is_none() {
+        return page.open.as_ref().filter(|o| o.machine.is_some()).map(|o| (o.profiles.as_slice(), o.detail.is_some()));
+    }
+    let machine = crate::placement::chosen(s)?;
+    match s.machine_boards.get(&machine) {
+        Some(b) => Some((&b.profiles, true)),
+        // The project goes there with this Mac's agents.
+        None => Some((mine(s).unwrap_or_default(), mine(s).is_some())),
     }
 }
 
+fn mine(s: &State) -> Option<&[AgentProfile]> {
+    match &s.settings.agents.profiles {
+        Load::Ready(all) => Some(all),
+        _ => None,
+    }
+}
+
+/// The saved agents, read once a composer that offers them opens.
+pub fn profiles(s: &State) -> &[AgentProfile] {
+    elsewhere(s).map(|(all, _)| all).or_else(|| mine(s)).unwrap_or_default()
+}
+
 fn read(s: &State) -> bool {
-    matches!(s.settings.agents.profiles, Load::Ready(_))
+    elsewhere(s).is_some_and(|(_, read)| read) || mine(s).is_some()
 }
 
 pub fn load(s: &mut State) {
@@ -216,7 +235,11 @@ fn open_on(s: &State, text: &str, menu: &Menu) -> Option<Vec<Choice>> {
     if menu.closed_on.as_deref() == Some(text) {
         return None;
     }
-    let found = choices(profiles(s), skills::listed(s), text);
+    let found = match elsewhere(s) {
+        // This machine's skills are not on that one.
+        Some((all, _)) => choices(all, &[], text).into_iter().filter(|c| *c != Choice::NewSkill).collect(),
+        None => choices(profiles(s), skills::listed(s), text),
+    };
     (!found.is_empty() || typing(text).is_some()).then_some(found)
 }
 

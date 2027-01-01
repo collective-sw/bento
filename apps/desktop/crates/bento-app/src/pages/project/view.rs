@@ -7,6 +7,7 @@ use crate::icons;
 use crate::metal::{self, orb};
 use crate::pages::sessions::view::{composer, harness_name, session_with};
 use crate::pages::sessions::{HARNESSES, ago, now_unix};
+use crate::screens::parts::live_label;
 use crate::state::State;
 use crate::theme::{Tokens, Touch, label};
 
@@ -59,7 +60,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, layer: &mut Vec
     let main = match (&p.page.open, &p.page.compose) {
         (Some(o), _) => {
             let title = o.detail.as_ref().map_or_else(|| super::shown(p).map_or(String::new(), |x| x.title.clone()), |d| d.feature.title.clone());
-            let switcher = chat_switcher(s, chat, title, t, k, layer);
+            let switcher = chat_switcher(s, title, t, k, layer);
             let model = coordinator_model(s, t, k, layer);
             session_with(s, o, model, Some(switcher), t, k, layer)
         }
@@ -74,18 +75,22 @@ pub fn view(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, layer: &mut Vec
                 .center_y()
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
                 .child(all_workstreams(k))
-                .child(chat_switcher(s, chat, "New workstream".to_owned(), t, k, layer));
+                .child(chat_switcher(s, "New workstream".to_owned(), t, k, layer));
             col().w_full().h_full().child(head).child(composer(s, c, true, "What are we working on?", t, k, layer).grow(1.0).shrink().min_h(0.0))
         }
         _ => super::workstreams::loading(t),
     };
-    col()
+    let mut page = col()
         .key("project")
         .w_full()
         .h_full()
         .on_drop_files(drop_files)
-        .on_drop_hover(|s: &mut State, over, _: &mut Tx| s.chat.drop_over = over)
-        .child(main)
+        .on_drop_hover(|s: &mut State, over, _: &mut Tx| s.chat.drop_over = over);
+    if p.page.open.is_none() && p.form.is_none() && let Some(banner) = context_banner(s, t, k) {
+        page = page.child(banner);
+        return page.child(main.grow(1.0).shrink().min_h(0.0));
+    }
+    page.child(main)
 }
 
 fn drop_files(s: &mut State, paths: &[std::path::PathBuf], _: &mut Tx) {
@@ -99,6 +104,7 @@ pub fn side(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let chat = p.chat.as_ref().filter(|_| !p.hidden && !super::workstreams::showing(p))?;
     let side_body = match &p.form {
         Some(f) => settings(s, f, chat, t, k, layer),
+        None if p.page.open.is_none() => return None,
         None if super::side_thread(s).is_some() => crate::screens::inspector::thread(s, t, k, layer),
         None if p.pulls_open => pulls(p, t, k),
         None => threads(p, chat, t, k),
@@ -109,13 +115,21 @@ pub fn side(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
         .h_full()
         .on_drop_files(drop_files)
         .on_drop_hover(|s: &mut State, over, _: &mut Tx| s.chat.drop_over = over);
+    if let Some(banner) = context_banner(s, t, k) {
+        side = side.child(banner);
+    }
+    Some(side.child(side_body.grow(1.0).shrink().min_h(0.0).w_full()))
+}
+
+fn context_banner(s: &State, t: &Tokens, k: &Kit) -> Option<El> {
+    let p = &s.chat;
     if p.drop_over || p.files_busy {
         let text = match (&p.upload, p.drop_over) {
             (_, true) => "Drop to add to the project's files. Every agent gets a copy.".to_owned(),
             (Some((name, sent, total)), false) => format!("Adding {name}: {} of {}", size(*sent), size(*total)),
             (None, false) => "Adding to the project's files…".to_owned(),
         };
-        side = side.child(banner("project-drop", note(&text, t), t));
+        Some(banner("project-drop", note(&text, t), t))
     } else if let Some(link) = super::offered_link(s) {
         let add = Button::new(if p.link_busy { "Adding…" } else { "Add to links" })
             .variant(ButtonVariant::Neutral)
@@ -129,9 +143,10 @@ pub fn side(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
             .child(note("Your message is a link. Keep it with the project?", t))
             .child(label(short(&link.url), 12.0, 450.0, t.text).truncate())
             .child(row().w_full().child(add.build(k).key("project-keep-link")));
-        side = side.child(banner("project-link", body, t));
+        Some(banner("project-link", body, t))
+    } else {
+        None
     }
-    Some(side.child(side_body.grow(1.0).shrink().min_h(0.0).w_full()))
 }
 
 /// The panel's narrowest and widest. Past the widest the chat beside it gets too narrow to read.
@@ -147,7 +162,7 @@ pub fn all_workstreams(k: &Kit) -> El {
 
 /// The workstream's title, which lists the project's workstreams to switch between, and a new one beside it.
 
-fn chat_switcher(s: &State, chat: &ProjectChat, title: String, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
+fn chat_switcher(s: &State, title: String, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
     let p = &s.chat;
     let open = p.chats_open;
     let trigger = row()
@@ -181,23 +196,34 @@ fn chat_switcher(s: &State, chat: &ProjectChat, title: String, t: &Tokens, k: &K
         .open(open)
         .on_close(|s: &mut State| s.chat.chats_open = false)
         .item(MenuItem::new("New workstream").key("chat-menu-new").icon(&icons::NEW_CHAT).on_select(super::new_chat));
-    if !chat.sessions.is_empty() {
+    let all = super::listed(s);
+    if !all.is_empty() {
         menu = menu.separator_keyed("chat-menu-divider");
     }
-    for x in &chat.sessions {
+    let marked = all.iter().any(|(m, _, _)| m.is_some());
+    for (machine, x, _) in all {
         let feature = x.feature_id.clone();
+        let on = machine.map(str::to_owned);
         let working = x.run.as_ref().is_some_and(|r| !r.status.is_terminal());
         let when = x.last_activity_at.as_deref().map(|at| ago(at, now)).unwrap_or_default();
-        let detail = match &x.agent {
+        let mut detail = match &x.agent {
             Some(a) if !when.is_empty() => format!("{} · {when}", crate::screens::model_picker::model_name(s, &a.cli, &a.model)),
             Some(a) => crate::screens::model_picker::model_name(s, &a.cli, &a.model),
             None => when,
         };
+        if marked {
+            let place = machine.map_or("This Mac", |m| s.machines.name(m));
+            detail = if detail.is_empty() { place.to_owned() } else { format!("{place} · {detail}") };
+        }
+        let key = match machine {
+            Some(m) => format!("chat-menu-{m}-{}", x.id),
+            None => format!("chat-menu-{}", x.id),
+        };
         let mut item = MenuItem::new(x.title.clone())
-            .key(format!("chat-menu-{}", x.id))
-            .checked(shown == Some(x.id.as_str()))
+            .key(key)
+            .checked(p.machine.as_deref() == machine && shown == Some(x.id.as_str()))
             .lead(orb(if working { metal::CHROME } else { metal::GUNMETAL }, if working { 1.0 } else { 0.0 }, 14.0))
-            .on_select(move |s: &mut State| super::open_chat(s, &feature));
+            .on_select(move |s: &mut State| super::open_chat_on(s, on.as_deref(), &feature));
         if !detail.is_empty() {
             item = item.description(detail);
         }
@@ -338,9 +364,9 @@ fn threads(p: &super::PageState, chat: &ProjectChat, t: &Tokens, k: &Kit) -> El 
         if rows.is_empty() {
             continue;
         }
-        list = list.child(
-            el().key(format!("project-group-{name}")).pt(14.0).pb(4.0).px(10.0).child(label(format!("{name} · {}", rows.len()), 11.0, 500.0, t.faint)),
-        );
+        let words = format!("{name} · {}", rows.len());
+        let heading = if state == ThreadState::Working { live_label(words, 11.0, 500.0, t) } else { label(words, 11.0, 500.0, t.faint) };
+        list = list.child(el().key(format!("project-group-{name}")).pt(14.0).pb(4.0).px(10.0).child(heading));
         for thread in rows {
             list = list.child(thread_row(thread, open == Some(thread.id.as_str()), now, t));
         }
@@ -492,7 +518,7 @@ fn pull_row(pr: &ProjectPull, p: &super::PageState, now: i64, t: &Tokens, k: &Ki
     let mut facts = row().gap(6.0).center_y().grow(1.0).shrink().min_w(0.0).pl(20.0);
     facts = facts.child(label(format!("#{} · {}", pr.number, pr.repository), 11.5, 400.0, t.dim).truncate().shrink());
     if pr.working {
-        facts = facts.child(label("· its thread is working", 11.5, 400.0, t.dim).truncate().shrink());
+        facts = facts.child(live_label("· its thread is working", 11.5, 400.0, t));
     } else if let Some((words, color)) = status {
         facts = facts.child(label("·", 11.5, 400.0, t.dim)).child(label(words, 11.5, 450.0, color).truncate().shrink());
     }
@@ -526,16 +552,14 @@ fn pull_row(pr: &ProjectPull, p: &super::PageState, now: i64, t: &Tokens, k: &Ki
             .build(k)
             .key(format!("pull-open-{}", pr.id)),
     );
-    if pr.thread {
-        let thread = pr.feature_id.clone();
-        tools = tools.child(
-            icons::button(&icons::CHAT, "Show its thread")
-                .control_size(ControlSize::Small)
-                .on_press(move |s: &mut State| super::show_thread(s, &thread))
-                .build(k)
-                .key(format!("pull-thread-{}", pr.id)),
-        );
-    }
+    let thread = pr.feature_id.clone();
+    tools = tools.child(
+        icons::button(&icons::CHAT, "Show its thread")
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut State| super::show_thread(s, &thread))
+            .build(k)
+            .key(format!("pull-thread-{}", pr.id)),
+    );
     let mut body = col()
         .key(format!("project-pull-{}", pr.id))
         .w_full()
@@ -664,7 +688,8 @@ fn started_group<'a>(titles: &[&str], find: &dyn Fn(&str) -> Option<&'a ChatThre
             .child(el().w(12.0).center().child(x.map_or_else(|| rune::icon(&icons::CHAT, 11.0).color(t.dim), |x| mark(x.state, t))))
             .child(label((*title).to_owned(), 12.5, 500.0, t.text).truncate().grow(1.0).shrink());
         if let Some(x) = x {
-            r = r.child(label(state_word(x.state), 11.5, 400.0, t.dim));
+            let word = state_word(x.state);
+            r = r.child(if x.state == ThreadState::Working { live_label(word, 11.5, 400.0, t) } else { label(word, 11.5, 400.0, t.dim) });
         }
         r = r.child(icons::chevron(false, 10.0, t.faint));
         if open {
@@ -1080,6 +1105,26 @@ pub fn toolbar(s: &State, _cx: &mut Cx<State>, _t: &Tokens, k: &Kit) -> Option<E
         return None;
     }
     s.chat.chat.as_ref()?;
-    let name = if s.chat.form.is_some() && s.chat.side.list.is_open() { "Show threads" } else { "Project settings" };
-    Some(icons::button(&icons::SETTINGS, name).on_press(super::toggle_form).build(k).key("project-settings-toggle"))
+    let name = match (&s.chat.form, &s.chat.page.open) {
+        _ if !s.chat.side.list.is_open() => "Project settings",
+        (Some(f), _) if f.brief => "Project settings",
+        (Some(_), Some(_)) => "Show threads",
+        (Some(_), None) => "Close project settings",
+        (None, _) => "Project settings",
+    };
+    let busy = s.chat.form.as_ref().is_some_and(|f| f.busy);
+    let settings = icons::button(&icons::SETTINGS, name).disabled(busy).on_press(super::toggle_settings).build(k).key("project-settings-toggle");
+    let shown = super::shown(&s.chat).filter(|x| x.moved_to.is_none() && !x.moving && !s.chat.new_chat);
+    match shown {
+        Some(x) if crate::placement::active(s) => {
+            let (machine, session) = (s.chat.machine.clone(), x.clone());
+            let name = if machine.is_some() { "Move workstream to this Mac or another machine" } else { "Move workstream to another machine" };
+            let mv = icons::button(&icons::MOVE, name)
+                .on_press(move |s: &mut State| super::move_workstream(s, machine.as_deref(), &session))
+                .build(k)
+                .key("workstream-move");
+            Some(rune::row().gap(4.0).center_y().child(mv).child(settings))
+        }
+        _ => Some(settings),
+    }
 }

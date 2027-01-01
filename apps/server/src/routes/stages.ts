@@ -103,7 +103,7 @@ export function stageRoutes(ctx: AppContext) {
         .from(features)
         .where(or(eq(features.currentStageId, found.stage.id), eq(features.boardStageId, found.stage.id)));
       if (Number(occupied?.n ?? 0) > 0) {
-        return c.json({ error: "Cards are in this lane. Move them first, then remove it." }, 409);
+        return c.json({ error: "Sessions are in this lane. Move them first, then remove it." }, 409);
       }
       // Runs, history and checks keep naming their stage, and a session's runs name the first one.
       const used = await db(c, ctx).execute(sql`

@@ -23,7 +23,10 @@ const MAX_UNTRACKED_PER_REPO = 10;
 const INLINE_CAP_BYTES = 1024 * 1024;
 const EXEC_TIMEOUT_MS = 60_000;
 
-export type ArtifactKind = "markdown" | "mermaid" | "image" | "html" | "file";
+export type ArtifactKind = "markdown" | "mermaid" | "image" | "html" | "theme" | "file";
+
+/** A theme for the desktop app, which reads it as data and is the only judge of it. */
+export const THEME_ARTIFACT_SUFFIX = ".bentotheme.json";
 
 interface Classified {
   kind: ArtifactKind;
@@ -37,6 +40,9 @@ interface Classified {
  * it can carry script, so it is downloaded, not rendered.
  */
 export function classifyArtifact(path: string): Classified {
+  if (path.toLowerCase().endsWith(THEME_ARTIFACT_SUFFIX)) {
+    return { kind: "theme", mime: "application/json", text: true };
+  }
   const ext = (/\.[A-Za-z0-9]+$/.exec(path)?.[0] ?? "").toLowerCase();
   switch (ext) {
     case ".md":
@@ -115,7 +121,7 @@ export async function captureRunArtifacts(ctx: AppContext, args: CaptureArgs): P
         : { swarm_id: args.owner.swarmId }),
       source: "artifact_capture",
     });
-    await args.say(`Could not save this run's artifacts: ${err instanceof Error ? err.message : String(err)}`).catch(() => {});
+    await args.say(`Could not save the agent's artifacts: ${err instanceof Error ? err.message : String(err)}`).catch(() => {});
   }
 }
 
@@ -220,7 +226,7 @@ async function capture(ctx: AppContext, args: CaptureArgs): Promise<void> {
       latest.size === data.byteLength &&
       latest.content === data.toString("utf8")
     ) {
-      // Already on the card, but the file still leaves the artifacts
+      // Already on the session, but the file still leaves the artifacts
       // directory, or every later run would read it again.
       if (candidate.fromArtifactDir) captured.push({ abs: candidate.abs });
       continue;
@@ -277,7 +283,7 @@ async function capture(ctx: AppContext, args: CaptureArgs): Promise<void> {
   if (kept.length > 0) {
     const named = kept.slice(0, 5).map((a) => a.path).join(", ");
     await (args.sayKept ?? args.say)(
-      `Kept ${kept.length} artifact${kept.length === 1 ? "" : "s"} from this run: ${named}${kept.length > 5 ? ", ..." : ""}. They are on the card under Artifacts.`,
+      `Kept ${kept.length} artifact${kept.length === 1 ? "" : "s"}: ${named}${kept.length > 5 ? ", ..." : ""}. They are on the card under Artifacts.`,
       kept,
     );
   }

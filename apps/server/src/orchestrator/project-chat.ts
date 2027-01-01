@@ -16,6 +16,7 @@ import {
   type Db,
 } from "@bento/db";
 import type { AppContext } from "../context.js";
+import { moveRefusal } from "../handoff/lock.js";
 import { missingAgentTool, missingToolMessage } from "../tool-availability.js";
 import { stashRunInputs, type MessageAttachment } from "../message-attachments.js";
 import { keepsSession } from "./agent-switch.js";
@@ -187,7 +188,7 @@ export async function listThreads(db: Db, projectId: string): Promise<ThreadSumm
         order by a.queued_at desc limit 1
       ) r on true
       left join agent_profiles p on p.id = r.agent_profile_id
-     where f.project_id = ${projectId} and f.kind = 'card' and f.standalone and f.current_stage_id is null
+     where f.project_id = ${projectId} and f.moved_to is null and f.kind = 'card' and r.id is not null
      order by coalesce(r.ended_at, r.started_at, r.queued_at, f.updated_at) desc
   `);
   const rows = (result as unknown as { rows: Record<string, unknown>[] }).rows ?? [];
@@ -200,7 +201,7 @@ export async function listThreads(db: Db, projectId: string): Promise<ThreadSumm
       turnEnded: row.last_event === "result",
       question: row.question !== null && row.question !== undefined,
     });
-    const failure = row.run_status === "failed" ? firstLine(String(row.run_error ?? "The run failed.")) : null;
+    const failure = row.run_status === "failed" ? firstLine(String(row.run_error ?? "The agent failed.")) : null;
     return {
       id: String(row.id),
       title: String(row.title),
@@ -244,7 +245,7 @@ export async function projectUsage(db: Db, projectId: string): Promise<ProjectUs
            count(*)::int as runs,
            (count(*) filter (where r.cost_usd is null and r.ended_at is not null))::int as runs_without_cost
       from agent_runs r join features f on f.id = r.feature_id
-     where f.project_id = ${projectId} and (f.kind = 'coordinator' or (f.standalone and f.current_stage_id is null))
+     where f.project_id = ${projectId} and f.moved_to is null
   `);
   const row = ((result as unknown as { rows: Record<string, unknown>[] }).rows ?? [])[0] ?? {};
   return {
@@ -275,7 +276,7 @@ export type StartThreadResult =
 export type ThreadAsker = { callerRun: Run } | { person: string; profileId: string; attachments?: MessageAttachment[] | undefined };
 
 /**
- * Starts a thread: a session card with the coordinator's id, on the project's
+ * Starts a thread: a session with the coordinator's id, on the project's
  * thread agent unless a person named one. Runs outside a request, so the
  * caller's run, or the person, is its authority.
  */
@@ -325,7 +326,14 @@ export async function startThread(
     : [];
   if (!pipeline || !firstStage) return { ok: false, reason: "this project's pipeline has no stage, so no session can start" };
 
-  const [chat] = await db.select({ browser: features.browser }).from(features).where(eq(features.id, session.featureId)).limit(1);
+  const [chat] = await db
+    .select({ browser: features.browser, movingSince: features.movingSince, movedTo: features.movedTo })
+    .from(features)
+    .where(eq(features.id, session.featureId))
+    .limit(1);
+  if (chat && moveRefusal(chat)) {
+    return { ok: false, reason: chat.movedTo ? `this workstream moved to ${chat.movedTo}; open it there to continue` : "this workstream is moving to another machine; try again once the move ends" };
+  }
   const shownPrompt = "person" in input ? input.brief.trim() : ((await personsLatestWords(db, session.featureId)) ?? input.brief.trim());
   const featureId = crypto.randomUUID();
   const afterCommit: (() => void)[] = [];
@@ -340,7 +348,6 @@ export async function startThread(
           pipelineId: pipeline.id,
           title: input.title,
           description: input.brief,
-          standalone: true,
           coordinatorId: coordinator.id,
           projectSessionId: session.id,
           browser: chat?.browser ?? null,
@@ -532,7 +539,7 @@ async function untoldReport(db: Db, feature: Feature): Promise<Untold | null> {
   }
   if (run.status === "failed" && told.runId !== run.id) {
     next.runId = run.id;
-    lines.push(`${name} failed: ${firstLine(run.error ?? "the run failed with no message")}`);
+    lines.push(`${name} failed: ${firstLine(run.error ?? "the agent failed with no message")}`);
     wakes = true;
   }
   if (question && told.questionId !== question.id) {
@@ -584,8 +591,11 @@ const HAS_NEWS = sql`(
  */
 export async function tellCoordinator(ctx: AppContext, sessionId: string): Promise<void> {
   const [session] = await ctx.db.select().from(projectSessions).where(eq(projectSessions.id, sessionId)).limit(1);
-  if (!session) return;
+  if (!session || session.movedTo) return;
   if (session.unattendedTurns >= MAX_UNATTENDED_TURNS) return;
+  // A chat on its way to another machine hears its threads there, from the latches that travel with it.
+  const [chat] = await ctx.db.select({ movingSince: features.movingSince, movedTo: features.movedTo }).from(features).where(eq(features.id, session.featureId)).limit(1);
+  if (!chat || moveRefusal(chat)) return;
   const threads = await ctx.db.select().from(features).where(and(eq(features.projectSessionId, session.id), HAS_NEWS));
   const reports: Untold[] = [];
   for (const thread of threads) {
@@ -674,7 +684,7 @@ export async function tellAllCoordinators(ctx: AppContext): Promise<void> {
   const rows = await ctx.db
     .select({ id: projectSessions.id })
     .from(projectSessions)
-    .where(sql`exists (select 1 from features t where t.project_session_id = ${projectSessions.id})`);
+    .where(and(isNull(projectSessions.movedTo), sql`exists (select 1 from features t where t.project_session_id = ${projectSessions.id})`));
   for (const row of rows) {
     try {
       await tellCoordinator(ctx, row.id);

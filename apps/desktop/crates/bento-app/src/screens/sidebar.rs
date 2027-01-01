@@ -80,14 +80,14 @@ pub fn sidebar(s: &State, t: &Tokens, k: &Kit) -> El {
         sb = sb.child(section("Running now", t));
     }
     for (lane, card) in running {
-        sb = sb.child(live(card, &lane.name, metal::CHROME, 1.0, s, t));
+        sb = sb.child(live(card, &on_machine(s, card, &lane.name), metal::CHROME, 1.0, s, t));
     }
     if !waiting.is_empty() {
         sb = sb.child(section("Needs you", t));
     }
     for (_, card) in waiting {
         let detail = if s.card.asks(card) { "Waiting for your answer" } else { "Waiting for input" };
-        sb = sb.child(live(card, detail, metal::GOLD, 0.0, s, t));
+        sb = sb.child(live(card, &on_machine(s, card, detail), metal::GOLD, 0.0, s, t));
     }
     let settings = SidebarRow::new("Settings")
         .icon(&icons::SETTINGS)
@@ -104,21 +104,20 @@ pub fn sidebar(s: &State, t: &Tokens, k: &Kit) -> El {
     sb.footer(footer.child(crate::screens::feedback::button(k))).build(k)
 }
 
-fn open_live(s: &mut State, id: &str, session: bool) {
-    if session {
-        pages::show(s, Screen::Sessions);
-        pages::sessions::open_session(s, id);
-    } else {
-        pages::show(s, Screen::Board);
-        data::select_card(s, id);
-    }
+fn open_live(s: &mut State, machine: Option<&str>, id: &str) {
+    pages::show(s, Screen::Sessions);
+    pages::sessions::open_on(s, machine, id);
 }
 
 fn live_selected(s: &State, card: &Card) -> bool {
-    if card.session {
-        s.screen == Screen::Sessions && s.sessions.open.as_ref().is_some_and(|o| o.feature == card.id)
-    } else {
-        s.screen == Screen::Board && s.selected.as_deref() == Some(&card.id)
+    s.screen == Screen::Sessions && s.sessions.open.as_ref().is_some_and(|o| o.feature == card.id && o.machine == card.machine)
+}
+
+/// A live card from another machine names it first.
+fn on_machine(s: &State, card: &Card, detail: &str) -> String {
+    match &card.machine {
+        Some(m) => format!("{} · {detail}", s.machines.name(m)),
+        None => detail.to_owned(),
     }
 }
 
@@ -153,8 +152,7 @@ pub fn rail(s: &State, t: &Tokens, k: &Kit) -> El {
     }
     let orbs = running.iter().map(|(_, c)| (*c, metal::CHROME, 1.0)).chain(waiting.iter().map(|(_, c)| (*c, metal::GOLD, 0.0)));
     for (card, material, flow) in orbs {
-        let id = card.id.clone();
-        let session = card.session;
+        let (id, machine) = (card.id.clone(), card.machine.clone());
         let selected = live_selected(s, card);
         let mut o = row()
             .key(format!("rail-live-{}", card.id))
@@ -165,7 +163,7 @@ pub fn rail(s: &State, t: &Tokens, k: &Kit) -> El {
             .label(card.title.clone())
             .help(card.title.clone())
             .focusable(true).touch(t)
-            .on_press(move |s: &mut State| open_live(s, &id, session))
+            .on_press(move |s: &mut State| open_live(s, machine.as_deref(), &id))
             .child(orb(material, flow, 18.0));
         if selected {
             o = o.fill(t.panel);
@@ -199,8 +197,7 @@ fn rail_item(glyph: &'static Icon, name: &str, selected: bool, t: &Tokens, go: i
 }
 
 fn live(card: &Card, detail: &str, material: u32, flow: f32, s: &State, t: &Tokens) -> El {
-    let id = card.id.clone();
-    let session = card.session;
+    let (id, machine) = (card.id.clone(), card.machine.clone());
     let mut r = row()
         .key(format!("live-{}", card.id))
         .w_full()
@@ -211,7 +208,7 @@ fn live(card: &Card, detail: &str, material: u32, flow: f32, s: &State, t: &Toke
         .role("button")
         .label(card.title.clone())
         .focusable(true).touch(t)
-        .on_press(move |s: &mut State| open_live(s, &id, session))
+        .on_press(move |s: &mut State| open_live(s, machine.as_deref(), &id))
         .child(orb(material, flow, 18.0))
         .child(
             col()
@@ -235,16 +232,15 @@ mod tests {
         let mut s = State::new();
         pages::show(&mut s, Screen::Sessions);
         pages::sessions::compose(&mut s);
-        open_live(&mut s, "selected-session", true);
+        open_live(&mut s, None, "selected-session");
         assert_eq!(s.sessions.open.as_ref().unwrap().feature, "selected-session");
         assert!(s.sessions.compose.is_none());
 
-        open_live(&mut s, "board-card", false);
-        assert_eq!(s.screen, Screen::Board);
-        assert_eq!(s.selected.as_deref(), Some("board-card"));
+        pages::show(&mut s, Screen::Board);
 
-        open_live(&mut s, "another-session", true);
+        open_live(&mut s, Some("devbox"), "another-session");
         assert_eq!(s.screen, Screen::Sessions);
         assert_eq!(s.sessions.open.as_ref().unwrap().feature, "another-session");
+        assert_eq!(s.sessions.open.as_ref().unwrap().machine.as_deref(), Some("devbox"));
     }
 }

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bento_client::{AgentRun, BoardEvent, BoardUpdate, Client, ProjectArtifactCard, RunArtifact, RunStatus};
+use bento_client::{AgentRun, BoardEvent, BoardUpdate, Client, ProjectArtifactCard, RunArtifact};
 use rune::{Align, Cx, El, Image, ImageCache, Key, KeyEvent, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, row};
 use rune_kit::{Button, ButtonVariant, IconButtonVariant, Kit, TextInput};
 
@@ -53,7 +53,6 @@ pub enum Body {
 }
 
 pub struct RunInfo {
-    pub status: RunStatus,
     pub agent: Option<String>,
 }
 
@@ -71,6 +70,8 @@ pub struct PageState {
     width: f32,
     /// In the stacked layout, whether the reader is showing instead of the list.
     reading: bool,
+    /// The theme artifacts whose problems went to their agent.
+    asked: HashSet<String>,
 }
 
 impl Default for PageState {
@@ -88,6 +89,7 @@ impl Default for PageState {
             images: None,
             width: 0.0,
             reading: false,
+            asked: HashSet::new(),
         }
     }
 }
@@ -96,6 +98,7 @@ pub enum Msg {
     Cards { project: String, result: Result<Vec<ProjectArtifactCard>, bento_client::Error> },
     Files { feature: String, result: Result<Vec<RunArtifact>, bento_client::Error> },
     Body { id: String, image: bool, result: Result<Vec<u8>, bento_client::Error> },
+    Asked { artifact: String, result: Result<(), bento_client::Error> },
     Run { id: String, result: Result<AgentRun, bento_client::Error> },
     Profiles(Vec<(String, String)>),
     Board { project: String, update: BoardUpdate },
@@ -127,9 +130,16 @@ pub fn apply(s: &mut State, m: Msg) {
             }
             let first = result.as_ref().ok().and_then(|f| f.first()).map(|a| a.id.clone());
             s.artifacts.files.insert(feature.clone(), Load::from(result));
-            if let (None, Some(id)) = (&s.artifacts.selected, first) {
-                select(s, &feature, &id, false);
+            match (s.artifacts.selected.clone(), first) {
+                (None, Some(id)) => select(s, &feature, &id, false),
+                (Some((of, id)), _) if of == feature && s.artifacts.body.is_none() => select(s, &feature, &id, s.artifacts.reading),
+                _ => {}
             }
+        }
+        Msg::Asked { result: Ok(()), .. } => s.toast("Sent the problems to the agent."),
+        Msg::Asked { artifact, result: Err(e) } => {
+            s.artifacts.asked.remove(&artifact);
+            s.toast(format!("Could not reach the agent: {e}"));
         }
         Msg::Body { id, image, result } => {
             if s.artifacts.body.as_ref().is_none_or(|(b, _)| *b != id) {
@@ -140,7 +150,7 @@ pub fn apply(s: &mut State, m: Msg) {
             s.artifacts.body = Some((id, decode(cache, image, result)));
         }
         Msg::Run { id, result } => {
-            let info = result.map(|r| RunInfo { status: r.status, agent: s.artifacts.profiles.get(&r.agent_profile_id).cloned() });
+            let info = result.map(|r| RunInfo { agent: s.artifacts.profiles.get(&r.agent_profile_id).cloned() });
             s.artifacts.runs.insert(id, Load::from(info));
         }
         Msg::Profiles(list) => {
@@ -244,7 +254,7 @@ fn load_run(s: &mut State, run: &str) {
 pub(crate) fn fetches(a: &RunArtifact) -> Option<bool> {
     match a.kind.as_str() {
         "image" => Some(true),
-        "markdown" | "mermaid" => Some(false),
+        "markdown" | "mermaid" | "theme" => Some(false),
         "file" if a.mime.starts_with("text/") => Some(false),
         _ => None,
     }
@@ -254,9 +264,42 @@ fn select(s: &mut State, feature: &str, id: &str, read: bool) {
     s.artifacts.selected = Some((feature.to_owned(), id.to_owned()));
     s.artifacts.reading = read;
     let Some(a) = selected_artifact(s).cloned() else { return };
+    fetch_body(s, &a);
+}
+
+/// Opens the page on one of `feature`'s artifacts, from somewhere else in the window. The
+/// card's files are read again when the page does not hold this one yet.
+pub fn reveal(s: &mut State, feature: &str, id: &str) {
+    super::show(s, crate::state::Screen::Artifacts);
+    s.artifacts.expanded.insert(feature.to_owned());
+    s.artifacts.selected = Some((feature.to_owned(), id.to_owned()));
+    s.artifacts.reading = true;
+    if selected_artifact(s).is_some() {
+        select(s, feature, id, true);
+    } else {
+        s.artifacts.body = None;
+        s.artifacts.files.remove(feature);
+        load_files(s, feature);
+    }
+}
+
+/// Whether the person already sent this theme's problems to its agent.
+pub fn asked_fix(s: &State, artifact: &str) -> bool {
+    s.artifacts.asked.contains(artifact)
+}
+
+/// Sends `words` to `feature`'s conversation as the person's message about `artifact`.
+pub fn ask_fix(s: &mut State, feature: &str, artifact: &str, words: String) {
+    let (feature, id) = (feature.to_owned(), artifact.to_owned());
+    if s.conn.spawn(move |c: Client| Msg::Asked { result: c.message_feature(&feature, &words, &[], None).map(|_| ()), artifact: id }) {
+        s.artifacts.asked.insert(artifact.to_owned());
+    }
+}
+
+fn fetch_body(s: &mut State, a: &RunArtifact) {
     if s.artifacts.body.as_ref().is_none_or(|(b, _)| *b != a.id) {
         s.artifacts.body = None;
-        if let Some(image) = fetches(&a) {
+        if let Some(image) = fetches(a) {
             let artifact = a.id.clone();
             if s.conn.spawn(move |c: Client| Msg::Body { result: c.artifact_content(&artifact), id: artifact, image }) {
                 s.artifacts.body = Some((a.id.clone(), Load::Loading));
@@ -293,6 +336,7 @@ fn kind_label(kind: &str) -> &'static str {
         "mermaid" => "Mermaid",
         "image" => "Image",
         "html" => "HTML",
+        "theme" => "Theme",
         _ => "File",
     }
 }
@@ -311,6 +355,7 @@ pub(crate) fn kind_ext(kind: &str, path: Option<&str>) -> String {
         "mermaid" => "MMD",
         "image" => "IMG",
         "html" => "HTML",
+        "theme" => "THEME",
         _ => "FILE",
     }
     .into()
@@ -371,10 +416,6 @@ fn size_label(bytes: u64) -> String {
         1024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.0),
         _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
     }
-}
-
-pub(crate) fn short_id(id: &str) -> &str {
-    id.get(..8).unwrap_or(id)
 }
 
 fn needle(s: &State) -> String {
@@ -488,7 +529,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, _layer: &mut Ve
 fn search(s: &State, count: usize, t: &Tokens, k: &Kit) -> El {
     let mut field = TextInput::new(&s.artifacts.query)
         .label("Search artifacts")
-        .placeholder("Search cards and file names")
+        .placeholder("Search sessions and file names")
         .leading_icon(&rune_kit::glyphs::SEARCH)
         .width(None);
     // Clearing an empty field does nothing, so the button comes with the first letter.
@@ -508,7 +549,7 @@ fn search(s: &State, count: usize, t: &Tokens, k: &Kit) -> El {
         .key("artifacts-search");
     let mut c = col().w_full().gap(6.0).child(field);
     if !needle(s).is_empty() && count > 0 {
-        let status = if count == 1 { "1 card".to_owned() } else { format!("{count} cards") };
+        let status = if count == 1 { "1 session".to_owned() } else { format!("{count} sessions") };
         c = c.child(label(status, 11.5, 400.0, t.faint).key("artifacts-search-count"));
     }
     c
@@ -576,7 +617,7 @@ fn card_row(s: &State, card: &ProjectArtifactCard, matched: &[&str], q: &str, no
             let names = matched.iter().fold(col().gap(4.0), |c, n| c.child(mono((*n).to_owned(), 11.5, t.dim).truncate()));
             col().gap(6.0).child(names).child(note("Loading artifacts.", t))
         }
-        Some(Load::Failed { missing: true, .. }) => col().child(note("This card no longer exists.", t)),
+        Some(Load::Failed { missing: true, .. }) => col().child(note("This session no longer exists.", t)),
         Some(Load::Failed { message, .. }) => {
             let id = card.feature_id.clone();
             col()
@@ -591,7 +632,7 @@ fn card_row(s: &State, card: &ProjectArtifactCard, matched: &[&str], q: &str, no
                     .key(format!("files-retry-{}", card.feature_id)),
                 )
         }
-        Some(Load::Ready(files)) if files.is_empty() => col().child(note("No artifacts on this card", t)),
+        Some(Load::Ready(files)) if files.is_empty() => col().child(note("No artifacts on this session", t)),
         Some(Load::Ready(files)) => {
             let shown = shown_files(card, files, q);
             let mut list = col().w_full().gap(1.0);
@@ -611,10 +652,15 @@ fn card_row(s: &State, card: &ProjectArtifactCard, matched: &[&str], q: &str, no
     c
 }
 
+/// The stage a file was saved in, which only work from before sessions replaced cards has.
+fn stage_of(a: &RunArtifact) -> Option<&str> {
+    Some(a.stage_name.as_str()).filter(|name| !name.is_empty() && a.stage_slug != "session")
+}
+
 fn file_row(s: &State, card: &ProjectArtifactCard, a: &RunArtifact, t: &Tokens) -> El {
     let current = s.artifacts.selected.as_ref().is_some_and(|(_, id)| *id == a.id);
     let (feature, id) = (card.feature_id.clone(), a.id.clone());
-    let stage = if a.stage_name.is_empty() { kind_label(&a.kind).to_owned() } else { format!("{} · {}", a.stage_name, kind_label(&a.kind)) };
+    let stage = stage_of(a).map_or_else(|| kind_label(&a.kind).to_owned(), |stage| format!("{stage} · {}", kind_label(&a.kind)));
     let mut r = row()
         .key(format!("artifact-{}", a.id))
         .w_full()
@@ -734,6 +780,7 @@ pub(crate) fn preview(a: &RunArtifact, body: Option<&Load<Body>>, made_by: &str,
             let text = if a.kind == "mermaid" { mermaid_block(text) } else { text.clone() };
             scroll(col().w_full().max_w(760.0).px(24.0).py(20.0).child(crate::view::document(crate::theme::markdown(text.as_str()), &text, feature, s, t, k).w_full()))
         }
+        Load::Ready(Body::Text(text)) if a.kind == "theme" => scroll(super::theme_offer::panel(a, text, feature, s, t, k)),
         Load::Ready(Body::Text(text)) => {
             let cut = text.len() > TEXT_SHOWN;
             let shown = if cut { &text[..text.floor_char_boundary(TEXT_SHOWN)] } else { text.as_str() };
@@ -774,23 +821,12 @@ fn html_panel(a: &RunArtifact, made_by: &str, s: &State, t: &Tokens) -> El {
 pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, _k: &Kit, _layer: &mut Vec<El>) -> Option<El> {
     let a = selected_artifact(s)?;
     let card = selected_card(s).map_or_else(String::new, |c| c.title.clone());
-    let (run, agent) = match s.artifacts.runs.get(&a.run_id) {
-        Some(Load::Ready(info)) => {
-            let word = match info.status {
-                RunStatus::Queued | RunStatus::Starting | RunStatus::Running => "running",
-                RunStatus::Succeeded => "succeeded",
-                RunStatus::Failed => "failed",
-                RunStatus::Cancelled => "cancelled",
-                RunStatus::Unknown => "",
-            };
-            // The inspector has room for the whole id, and a whole id is one a person can copy.
-            let run = if word.is_empty() { a.run_id.clone() } else { format!("{} · {word}", a.run_id) };
-            (run, info.agent.clone().unwrap_or_default())
-        }
-        _ => (a.run_id.clone(), String::new()),
+    let agent = match s.artifacts.runs.get(&a.run_id) {
+        Some(Load::Ready(info)) => info.agent.clone().unwrap_or_default(),
+        _ => String::new(),
     };
-    let fact = |name: &str, value: String, mono_: bool| {
-        let v = if mono_ { mono(value, 12.0, t.text) } else { label(value, 12.5, 400.0, t.text) };
+    let fact = |name: &str, value: String| {
+        let v = label(value, 12.5, 400.0, t.text);
         col().key(format!("fact-{}", name.to_lowercase())).w_full().gap(3.0).child(label(name.to_owned(), 11.0, 500.0, t.faint)).child(v.wrap().selectable(true))
     };
     let mut c = col()
@@ -800,16 +836,17 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, _k: &Kit, _layer: &
         .pb(16.0)
         .gap(14.0)
         .child(crate::theme::pane_head(row().child(label("Details", 13.0, 600.0, t.text))))
-        .child(fact("Card", card, false))
-        .child(fact("Stage", a.stage_name.clone(), false))
-        .child(fact("Run", run, true));
+        .child(fact("Session", card));
+    if let Some(stage) = stage_of(a) {
+        c = c.child(fact("Stage", stage.to_owned()));
+    }
     if !agent.is_empty() {
-        c = c.child(fact("Agent", agent, false));
+        c = c.child(fact("Agent", agent));
     }
     c = c
-        .child(fact("Created", created_label(&a.created_at), false))
-        .child(fact("Size", size_label(a.size), false))
-        .child(fact("Type", format!("{} · {}", kind_label(&a.kind), a.mime), false));
+        .child(fact("Created", created_label(&a.created_at)))
+        .child(fact("Size", size_label(a.size)))
+        .child(fact("Type", format!("{} · {}", kind_label(&a.kind), a.mime)));
     Some(col().key("artifact-inspector-scroll").w_full().h_full().min_h(0.0).scroll(ScrollSpec::default()).child(c))
 }
 
@@ -908,8 +945,8 @@ fn fixture(s: &mut State) {
     a.expanded.insert("webhooks".into());
     a.selected = Some(("webhooks".into(), "a-plan".into()));
     a.body = Some(("a-plan".into(), Load::Ready(Body::Text(PLAN.into()))));
-    a.runs.insert("run-webhooks-1".into(), Load::Ready(RunInfo { status: RunStatus::Succeeded, agent: Some("Product Manager".into()) }));
-    a.runs.insert("run-webhooks-2".into(), Load::Ready(RunInfo { status: RunStatus::Succeeded, agent: Some("Software Engineer".into()) }));
+    a.runs.insert("run-webhooks-1".into(), Load::Ready(RunInfo { agent: Some("Product Manager".into()) }));
+    a.runs.insert("run-webhooks-2".into(), Load::Ready(RunInfo { agent: Some("Software Engineer".into()) }));
 }
 
 fn pick(s: &mut State, id: &str) {
@@ -992,6 +1029,17 @@ pub const SCENES: &[Scene] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_theme_is_revealed_on_the_page_under_its_card() {
+        let mut s = State::new();
+        let theme = fixture_artifact("a-theme", "r", "S", "artifacts/sky.bentotheme.json", "theme", "application/json", 1);
+        assert_eq!(fetches(&theme), Some(false));
+        reveal(&mut s, "f1", &theme.id);
+        assert_eq!(s.screen, crate::state::Screen::Artifacts);
+        assert_eq!(s.artifacts.selected, Some(("f1".into(), "a-theme".into())));
+        assert!(s.artifacts.expanded.contains("f1") && s.artifacts.reading);
+    }
 
     #[test]
     fn times_read_as_the_console_writes_them() {

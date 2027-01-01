@@ -91,7 +91,7 @@ import { enqueueRun } from "../orchestrator/queue.js";
  * runner protocol cannot do. A decision, not a gap.
  */
 export const RUNNER_PROJECT_REFUSAL =
-  "Swarms need Bento to hold the sandboxes, because the merge queue lands one branch onto another inside them. This project runs its agents on your own machines, so it cannot run a swarm. Use a card, or move the project to server-run agents.";
+  "Swarms need Bento to hold the sandboxes, because the merge queue lands one branch onto another inside them. This project runs its agents on your own machines, so it cannot run a swarm. Use a session, or move the project to server-run agents.";
 
 /** Landings the detail carries, per half (queue, history). The rest is paged. */
 const LANDINGS_SHOWN = 50;
@@ -1112,7 +1112,7 @@ export function swarmRoutes(ctx: AppContext) {
         if (latestPlanner?.status === "failed") {
           const error = await plannerFailureText(ctx, c, latestPlanner);
           return c.json({
-            error: `The planner failed before it could make a plan. ${error ?? "Check the planner run for details."} Retry the planner.`,
+            error: `The planner failed before it could make a plan. ${error ?? "Check the planner for details."} Retry the planner.`,
             code: "PLANNER_FAILED",
           }, 409);
         }

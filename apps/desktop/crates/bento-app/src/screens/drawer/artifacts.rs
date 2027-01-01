@@ -7,7 +7,7 @@ use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::{Review, read};
 use crate::icons;
-use crate::pages::artifacts::{Load, base_name, note, open_button, preview, short_id};
+use crate::pages::artifacts::{Load, base_name, note, open_button, preview};
 use crate::state::State;
 use crate::theme::{Tokens, label, mono, Touch};
 
@@ -23,6 +23,7 @@ fn kind_words(kind: &str) -> &'static str {
         "mermaid" => "Diagram",
         "image" => "Image",
         "html" => "Page",
+        "theme" => "Theme",
         _ => "File",
     }
 }
@@ -55,7 +56,8 @@ pub(crate) fn artifact_row(a: &RunArtifact, t: &Tokens, on_press: impl Fn(&mut S
 }
 
 fn reader(s: &State, r: &Review, a: &RunArtifact, t: &Tokens, k: &Kit) -> El {
-    let client = s.conn.client.as_ref();
+    let client = crate::data::selected_client(s);
+    let client = client.as_ref();
     let back = icons::button(&icons::BACK, "All artifacts").on_press(|s: &mut State| s.review.reading = None).build(k).key("drawer-artifact-back");
     let mut head = row().key("drawer-artifact-head").w_full().gap(8.0).center_y().child(back).child(
         col()
@@ -71,10 +73,7 @@ fn reader(s: &State, r: &Review, a: &RunArtifact, t: &Tokens, k: &Kit) -> El {
     }
     let body = r.body.as_ref().filter(|(id, _)| *id == a.id).map(|(_, b)| b);
     let run = r.detail.as_ref().and_then(|d| d.runs.iter().find(|x| x.id == a.run_id));
-    let made_by = match run.and_then(|x| r.agent_name(&x.agent_profile_id)) {
-        Some(agent) => format!("{agent}, run {}", short_id(&a.run_id)),
-        None => format!("Run {}", short_id(&a.run_id)),
-    };
+    let made_by = run.and_then(|x| r.agent_name(&x.agent_profile_id)).unwrap_or_default();
     col()
         .key("drawer-artifact")
         .w_full()
@@ -83,7 +82,7 @@ fn reader(s: &State, r: &Review, a: &RunArtifact, t: &Tokens, k: &Kit) -> El {
         .min_h(0.0)
         .gap(8.0)
         .child(head)
-        .child(col().w_full().grow(1.0).shrink().min_h(0.0).border(1.0, t.line).radius(8.0).clip_rounded(8.0).child(preview(a, body, &made_by, s.selected.as_deref(), s, t, k)))
+        .child(col().w_full().grow(1.0).shrink().min_h(0.0).border(1.0, t.line).radius(8.0).clip_rounded(8.0).child(preview(a, body, made_by, s.selected.as_deref(), s, t, k)))
 }
 
 pub fn tab(s: &State, card: &str, t: &Tokens, k: &Kit) -> El {
@@ -99,7 +98,7 @@ pub fn tab(s: &State, card: &str, t: &Tokens, k: &Kit) -> El {
     }
     let shown = newest(list);
     if shown.is_empty() {
-        return frame.child(note("No artifacts on this card", t));
+        return frame.child(note("No artifacts on this session", t));
     }
     let total = shown.len();
     let mut rows = col().key("drawer-artifact-list").w_full().gap(1.0);

@@ -13,7 +13,7 @@ use crate::screens::card;
 use crate::screens::drawer::{self, Tab};
 use crate::screens::message::{self, Days};
 use crate::screens::thread_report;
-use crate::screens::parts::{metal_of, pill, status_color, tool_summary};
+use crate::screens::parts::{live_label, metal_of, pill, status_color, tool_summary};
 use crate::state::{Block, State};
 use crate::theme::{Tokens, Touch, label, linked_label, mix, pane_head};
 
@@ -35,7 +35,7 @@ enum Surface {
 
 fn pane(s: &State, t: &Tokens, k: &Kit, mut layer: Option<&mut Vec<El>>, surface: Surface) -> El {
     let Some(c) = s.selected.as_deref().and_then(|id| s.card(id)) else {
-        return col().key("inspector").w_full().h_full().center().child(label("Select a card", 13.0, 400.0, t.faint));
+        return col().key("inspector").w_full().h_full().center().child(label("Select a session", 13.0, 400.0, t.faint));
     };
     // The open drawer hears each turn; the board's word stands in until its detail loads.
     let open = s.card.detail.as_ref().is_some_and(|d| d.feature.id == c.id);
@@ -45,18 +45,28 @@ fn pane(s: &State, t: &Tokens, k: &Kit, mut layer: Option<&mut Vec<El>>, surface
     let lane = if surface == Surface::WorkstreamThread { s.lane_of(&c.id).map(|l| l.name.clone()).unwrap_or_default() } else { String::new() };
     let asks = s.card.asks(c);
     let word = if held && !asks { HELD } else { crate::screens::board::pill_word(c.status, c.run_status.is_some(), asks) };
-    let place = row().gap(8.0).center_y().child(pill(
+    let mut place = row().gap(8.0).center_y().child(pill(
         word,
         status_color(if asks { crate::model::Status::Gated } else { c.status }, t),
         t,
     ));
+    if let Some(m) = &c.machine {
+        let name = s.machines.name(m);
+        place = place.child(crate::screens::board::machine_mark(name, &format!("On {name}. Everything done here goes to {name}."), t).key("inspector-machine"));
+    }
     let mut title = row().gap(10.0).center_y();
     if surface == Surface::WorkstreamThread {
         title = title.child(icons::button(&icons::BACK, "Back to threads").on_press(crate::pages::project::close_thread).build(k).key("thread-back"));
     }
     title = title.child(orb(material, flow, 18.0)).child(label(c.title.clone(), 14.0, 600.0, t.text).wrap().selectable(true).shrink());
     if surface == Surface::Board {
-        title = title.child(spacer()).child(icons::button(&icons::CLOSE, "Close").on_press(|s: &mut State| s.selected = None).build(k).key("drawer-close"));
+        title = title.child(spacer());
+        if c.moved_to.is_none()
+            && let Some(b) = crate::screens::move_card::button(s, c.machine.as_deref(), &c.id, &c.title, "drawer-move", k)
+        {
+            title = title.child(b);
+        }
+        title = title.child(icons::button(&icons::CLOSE, "Close").on_press(|s: &mut State| s.selected = None).build(k).key("drawer-close"));
     }
     let mut head = col().key("inspector-head").w_full().gap(10.0).child(place.child(label(lane, 11.5, 400.0, t.faint)));
     if !c.description.trim().is_empty() {
@@ -138,7 +148,7 @@ pub(crate) fn entry(e: &Entry, n: &str, home: Home, s: &State, t: &Tokens, k: &K
             let drawn = report.map_or_else(|| user(text, &key, t, k), |report| report_card(&report, &key, s, t, k));
             message::with_actions(drawn, true, &words, *said, &key, None, s, t, k)
         }
-        Entry::Media(files) => crate::media::strip(s, files, &format!("media-{n}"), t),
+        Entry::Media(files) => crate::media::strip(s, files, home.feature(s), &format!("media-{n}"), t),
         Entry::Agent(text, said) => {
             let key = format!("agent-{n}");
             let more = crate::view::offers_view(text, home, s).then(|| message::show_as_view(home, &key, k));
@@ -147,7 +157,7 @@ pub(crate) fn entry(e: &Entry, n: &str, home: Home, s: &State, t: &Tokens, k: &K
         Entry::System(text) => linked_label(text.clone(), 11.5, 400.0, t.faint, t).wrap_anywhere().selectable(true).selection_color(k.selection()).key(format!("system-{n}")),
         Entry::Tools(calls) => tool_summary(calls.len(), tools_line(calls), t, k).key(format!("tools-{n}")),
         Entry::Failed(text) => linked_label(text.clone(), 12.0, 450.0, t.failed, t).wrap_anywhere().selectable(true).selection_color(k.selection()).key(format!("failed-{n}")),
-        Entry::Step(words) => crate::screens::parts::live_label(words.clone(), 12.0, 400.0, t).key(format!("step-{n}")),
+        Entry::Step(words) => live_label(words.clone(), 12.0, 400.0, t).key(format!("step-{n}")),
         Entry::ThreadTodos(_) => rune::el(),
     }
 }
@@ -205,7 +215,11 @@ pub(crate) fn block_head(b: &Block, t: &Tokens) -> El {
         RunStatus::Cancelled => "cancelled",
         RunStatus::Unknown => "",
     };
-    row().gap(8.0).child(label(b.agent.clone(), 11.5, 600.0, t.dim)).child(label(word, 11.5, 400.0, t.faint))
+    let active = matches!(b.status, RunStatus::Queued | RunStatus::Starting | RunStatus::Running);
+    row()
+        .gap(8.0)
+        .child(label(b.agent.clone(), 11.5, 600.0, t.dim))
+        .child(if active { live_label(word, 11.5, 400.0, t) } else { label(word, 11.5, 400.0, t.faint) })
 }
 
 /// A block's column under its header. A run that carries on the one before it
@@ -233,7 +247,8 @@ pub(crate) fn block(b: &Block, i: usize, scope: &str, home: Home, days: &mut Day
             }
             continue;
         }
-        if matches!(e, Entry::ThreadTodos(_)) || (matches!(e, Entry::Step(_)) && !running) {
+        // The live block's working line says it instead.
+        if matches!(e, Entry::ThreadTodos(_) | Entry::Step(_)) {
             continue;
         }
         c = c.child(match e {

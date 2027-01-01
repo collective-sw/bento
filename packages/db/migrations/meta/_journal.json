@@ -701,6 +701,34 @@
       "when": 1795600000000,
       "tag": "0099_skill_proposals",
       "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1795700000000,
+      "tag": "0100_message_input_files",
+      "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1795800000000,
+      "tag": "0101_cards_are_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1795900000000,
+      "tag": "0102_feature_handoff",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1796000000000,
+      "tag": "0103_workstream_handoff",
+      "breakpoints": true
     }
   ]
 }

@@ -10,7 +10,7 @@ macro_rules! page {
 }
 pub(crate) use page;
 
-mod scenes;
+pub(crate) mod scenes;
 pub(crate) mod view;
 
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -64,6 +64,8 @@ pub use crate::screens::card::stop::StopDoes;
 
 pub struct Open {
     pub feature: String,
+    /// The machine the conversation lives on; None for this Mac's own server.
+    pub machine: Option<String>,
     pub detail: Option<FeatureDetail>,
     pub profiles: Vec<AgentProfile>,
     pub error: Option<String>,
@@ -90,6 +92,8 @@ pub struct Open {
     pulls_read_at: Option<Instant>,
     /// What the last publish said, when it did not simply work; true for a failure.
     pub notes: Vec<(String, bool)>,
+    /// What the last publish could push and not open.
+    pub pushed: Vec<bento_client::PushedBranch>,
     /// The `/agent-<name>` suggestions over the composer.
     pub agents: crate::agent_command::Menu,
 }
@@ -98,6 +102,7 @@ impl Open {
     pub(crate) fn new(feature: &str) -> Open {
         Open {
             feature: feature.to_owned(),
+            machine: None,
             detail: None,
             profiles: Vec::new(),
             error: None,
@@ -120,6 +125,7 @@ impl Open {
             pull_states: Vec::new(),
             pulls_read_at: None,
             notes: Vec::new(),
+            pushed: Vec::new(),
             agents: Default::default(),
         }
     }
@@ -189,7 +195,7 @@ impl Open {
     pub fn publish_refusal(&self) -> Option<&'static str> {
         let d = self.detail.as_ref()?;
         if d.feature.branch_name.is_none() {
-            Some("Run an agent on this card first.")
+            Some("Send a message to start an agent first.")
         } else if self.can_publish == Some(false) {
             Some("Needs a GitHub connection. Save a GitHub token under Settings, GitHub.")
         } else if self.agent_working() {
@@ -225,6 +231,8 @@ pub struct Compose {
     /// The browser its agents may use, if any.
     pub browser: Option<bento_client::BrowserChoice>,
     pub busy: bool,
+    /// The machine its project is being put on, before the session can start there.
+    pub waiting: Option<String>,
     pub error: Option<String>,
     /// The `/agent-<name>` suggestions over the message.
     pub agents: crate::agent_command::Menu,
@@ -236,7 +244,7 @@ impl Compose {
         let cli = recent.and_then(|(cli, _)| HARNESSES.iter().find(|h| h.0 == cli)).map_or(HARNESSES[0].0, |h| h.0);
         let mut prompt = TextEdit::new("");
         prompt.focused = true;
-        Compose { prompt, cli, model: TextEdit::new(starting_model(cli, recent)), picked: false, harness_open: false, models: Default::default(), browser: None, busy: false, error: None, agents: Default::default() }
+        Compose { prompt, cli, model: TextEdit::new(starting_model(cli, recent)), picked: false, harness_open: false, models: Default::default(), browser: None, busy: false, waiting: None, error: None, agents: Default::default() }
     }
 
     fn start_on(&mut self, cli: &'static str, model: &str) {
@@ -316,6 +324,8 @@ pub struct PageState {
     pub open: Option<Open>,
     pub compose: Option<Compose>,
     pub diff: DiffState,
+    /// Another machine has sessions to list, so this page is never only a composer.
+    pub remote: bool,
 }
 
 impl Default for PageState {
@@ -331,6 +341,7 @@ impl Default for PageState {
             open: None,
             compose: None,
             diff: drawer::changes::wrapped(DiffState::default()),
+            remote: false,
         }
     }
 }
@@ -338,7 +349,7 @@ impl Default for PageState {
 impl PageState {
     /// No conversations yet: the composer is the whole screen.
     pub fn alone(&self) -> bool {
-        matches!(&self.list, List::Ready(rows) if rows.is_empty()) && self.open.is_none()
+        matches!(&self.list, List::Ready(rows) if rows.is_empty()) && self.open.is_none() && !self.remote
     }
 
     pub fn sessions(&self) -> &[ProjectSession] {
@@ -362,8 +373,8 @@ pub enum Msg {
     /// `/agent-<name>` in a workstream started a thread on that agent.
     ThreadStarted { feature: String, typed: String, agent: String, result: Result<StartedSession, String> },
     Stopped { feature: String, result: Result<Option<InterruptResult>, String> },
-    /// The second field names the agent a new workstream's first message started a thread on.
-    Started(Result<StartedSession, String>, Option<String>),
+    /// The machine it started on, and the agent a new workstream's first message started a thread on.
+    Started(Option<String>, Result<StartedSession, String>, Option<String>),
     CanPublish(Option<bool>),
     PullStates { screen: Screen, feature: String, read_at: Instant, states: Option<Vec<bento_client::PullRequestState>> },
     Published { feature: String, result: Result<Published, String> },
@@ -429,6 +440,18 @@ pub fn open_of<'a>(s: &'a mut State, feature: &str) -> Option<&'a mut Open> {
     page!(s).open.as_mut().filter(|o| o.feature == feature)
 }
 
+/// The server the open conversation lives on: its machine's, or this Mac's.
+pub fn client(s: &State) -> Option<bento_client::Client> {
+    match showing(s).open.as_ref().and_then(|o| o.machine.as_deref()) {
+        Some(m) => s.machines.client(m),
+        None => s.conn.client.clone(),
+    }
+}
+
+fn spawn<M: Into<data::Msg> + Send + 'static>(s: &State, work: impl FnOnce(bento_client::Client) -> M + Send + 'static) -> bool {
+    s.conn.spawn_on(client(s), work)
+}
+
 fn home(s: &State) -> Screen {
     if s.screen == Screen::Project { Screen::Project } else { Screen::Sessions }
 }
@@ -438,6 +461,10 @@ pub fn enter(s: &mut State) {
     let p = &mut page!(s);
     if p.project != project {
         *p = PageState { project, ..PageState::default() };
+    }
+    page!(s).remote = s.machines.has_sessions();
+    if s.screen == Screen::Sessions {
+        crate::machines::refresh_sessions(s);
     }
     page!(s).board_seen = board_signature(s);
     refresh_list(s);
@@ -519,7 +546,7 @@ pub fn set_archived(s: &mut State, feature: &str, archived: bool) {
 pub(crate) fn load_detail(s: &mut State, feature: &str) {
     let Some(read) = page!(s).open.as_mut().filter(|o| o.feature == feature).map(|o| o.transcript.ask()) else { return };
     let feature = feature.to_owned();
-    s.conn.spawn(move |c| {
+    spawn(s, move |c| {
         let result = c.get_feature(&feature).and_then(|d| Ok((d, c.conversation(&feature)?, c.profiles()?)));
         Msg::Detail { feature, read, result }
     });
@@ -527,18 +554,27 @@ pub(crate) fn load_detail(s: &mut State, feature: &str) {
 
 fn load_changes(s: &mut State, feature: &str) {
     let f = feature.to_owned();
-    s.conn.spawn(move |c| Msg::Changes { result: c.feature_changes(&f).map_err(err), feature: f });
+    spawn(s, move |c| Msg::Changes { result: c.feature_changes(&f).map_err(err), feature: f });
     load_artifacts(s, feature);
 }
 
 fn load_artifacts(s: &mut State, feature: &str) {
     let feature = feature.to_owned();
-    s.conn.spawn(move |c| Msg::Artifacts { result: c.feature_artifacts(&feature).map_err(err), feature });
+    spawn(s, move |c| Msg::Artifacts { result: c.feature_artifacts(&feature).map_err(err), feature });
 }
 
 pub fn open_session(s: &mut State, feature: &str) {
+    open_on(s, None, feature);
+}
+
+/// A conversation on another machine: every read and action goes to that machine's server.
+pub fn open_remote(s: &mut State, machine: &str, feature: &str) {
+    open_on(s, Some(machine), feature);
+}
+
+pub(crate) fn open_on(s: &mut State, machine: Option<&str>, feature: &str) {
     page!(s).compose = None;
-    if page!(s).open.as_ref().is_some_and(|o| o.feature == feature) {
+    if page!(s).open.as_ref().is_some_and(|o| o.feature == feature && o.machine.as_deref() == machine) {
         return;
     }
     s.conn.release(home(s), Some("run"));
@@ -550,12 +586,14 @@ pub fn open_session(s: &mut State, feature: &str) {
     } else {
         s.session_inspector.set_open(true);
     }
-    page!(s).open = Some(Open::new(feature));
+    let mut open = Open::new(feature);
+    open.machine = machine.map(str::to_owned);
+    page!(s).open = Some(open);
     crate::agent_command::load(s);
     page!(s).diff = drawer::changes::wrapped(DiffState::default());
     load_detail(s, feature);
     load_changes(s, feature);
-    s.conn.spawn(|c| Msg::CanPublish(c.github_status().ok().map(|g| g.can_publish)));
+    spawn(s, |c| Msg::CanPublish(c.github_status().ok().map(|g| g.can_publish || g.can_push)));
 }
 
 pub fn publish(s: &mut State) {
@@ -565,9 +603,10 @@ pub fn publish(s: &mut State) {
     }
     o.publishing = true;
     o.notes.clear();
+    o.pushed.clear();
     let feature = o.feature.clone();
-    if s.conn.spawn(move |c| Msg::Published { result: c.publish_feature(&feature).map_err(err), feature }) {
-        s.toast("Creating the pull request. It will show up here shortly.");
+    if spawn(s, move |c| Msg::Published { result: c.publish_feature(&feature).map_err(err), feature }) {
+        s.toast("Creating the pull request.");
     } else if let Some(o) = page!(s).open.as_mut() {
         o.publishing = false;
     }
@@ -608,34 +647,55 @@ pub fn pick_harness(s: &mut State, label: &str) {
 }
 
 pub fn start(s: &mut State) {
-    let Some(project) = s.project.clone() else { return };
-    let missing = showing(s).compose.as_ref().is_some_and(|c| {
-        let named = (s.screen != Screen::Project).then(|| crate::agent_command::agent_in(&c.prompt.text, crate::agent_command::profiles(s))).flatten();
-        let cli = named.map_or(c.cli, |p| p.cli.as_str());
-        crate::pages::settings::agent_form::tool_missing(s, cli)
-    });
-    if !page!(s).compose.as_ref().is_some_and(|c| c.ready()) || missing {
-        return;
-    }
     let typed = showing(s).compose.as_ref().map(|c| c.prompt.text.trim().to_owned()).unwrap_or_default();
     let has_files = crate::attach::has_files(s, crate::attach::Target::Compose);
     let profiles = crate::agent_command::profiles(s);
-    if let Some(problem) = crate::agent_command::refusal(&typed, profiles, has_files) {
+    let named = match crate::agent_command::named(&typed, profiles) {
+        crate::agent_command::Named::Agent(p, rest) => Some((p.clone(), rest.to_owned())),
+        _ => None,
+    };
+    let problem = crate::agent_command::refusal(&typed, profiles, has_files);
+    let chat = s.screen == Screen::Project;
+    // In a workstream the pickers choose the coordinator, and the named agent takes the message as a thread.
+    let Some(c) = showing(s).compose.as_ref().filter(|c| c.ready()) else { return };
+    let cli = named.as_ref().filter(|_| !chat).map_or(c.cli, |(p, _)| p.cli.as_str());
+    // A missing tool is this Mac's; another machine says what it has in the picker.
+    if crate::placement::chosen(s).is_none() && crate::pages::settings::agent_form::tool_missing(s, cli) {
+        return;
+    }
+    let Some(target) = crate::placement::target(s, Some(cli)) else { return };
+    if let Some(problem) = problem {
         page!(s).compose.as_mut().expect("the composer is open").error = Some(problem);
         return;
     }
-    let named = match crate::agent_command::named(&typed, profiles) {
-        crate::agent_command::Named::Agent(p, rest) => Some((p.id.clone(), p.cli.clone(), p.model.clone(), rest.to_owned(), p.name.clone())),
-        _ => None,
-    };
-    let chat = s.screen == Screen::Project;
-    let agent = named.as_ref().map(|n| n.4.clone()).filter(|_| chat);
+    let agent = named.as_ref().map(|(p, _)| p.name.clone());
     let attachments = crate::attach::outgoing(s, crate::attach::Target::Compose);
     let Some(c) = page!(s).compose.as_mut() else { return };
-    let mut input = NewSession { cli: c.cli.to_owned(), model: c.model.text.trim().to_owned(), prompt: typed.clone(), title: None, attachments, agent_profile_id: None, browser: c.browser };
-    // In a workstream the pickers choose the coordinator, and the named agent takes the message as a thread.
-    if let Some((id, cli, model, rest, _)) = named {
-        input = if chat { NewSession { agent_profile_id: Some(id), ..input } } else { NewSession { cli, model, prompt: rest, agent_profile_id: Some(id), ..input } };
+    let (machine, project) = match target {
+        crate::placement::Target::On { machine, project } => (machine, project),
+        crate::placement::Target::Refused(why) => {
+            c.error = Some(why);
+            return;
+        }
+        crate::placement::Target::Provision(machine) => {
+            c.error = None;
+            let started = crate::placement::provision(s, &machine);
+            if let Some(c) = page!(s).compose.as_mut() {
+                c.busy = started;
+                c.waiting = started.then_some(machine);
+                c.error = (!started).then(|| "Could not start setting up the project there.".to_owned());
+            }
+            return;
+        }
+    };
+    // Bento's browser and the person's own are on this Mac.
+    let browser = c.browser.filter(|_| machine.is_none());
+    let mut input = NewSession { cli: c.cli.to_owned(), model: c.model.text.trim().to_owned(), prompt: typed.clone(), title: None, attachments, agent_profile_id: None, browser };
+    if let Some((p, rest)) = named {
+        input.agent_profile_id = Some(p.id);
+        if !chat {
+            (input.cli, input.model, input.prompt) = (p.cli, p.model, rest);
+        }
     }
     c.busy = true;
     c.error = None;
@@ -643,7 +703,14 @@ pub fn start(s: &mut State) {
     let mut props = crate::telemetry::agent(&input.cli, &input.model);
     props["agent_command"] = input.agent_profile_id.is_some().into();
     props["files"] = input.attachments.len().into();
-    let started = s.conn.spawn(move |client| {
+    let client = crate::placement::client_for(s, machine.as_deref());
+    let there = machine.as_deref().map(|m| s.machines.name(m).to_owned());
+    let started = s.conn.spawn_on(client, move |client| {
+        if let (Some(there), Some(name)) = (&there, &agent)
+            && let Err(e) = use_agent_there(&client, name, there, chat, &mut input)
+        {
+            return Msg::Started(machine, Err(e), None);
+        }
         let result = if chat {
             let NewSession { prompt, cli, model, attachments, agent_profile_id, browser, .. } = input;
             client.start_project_chat(&project, &bento_client::NewChat { prompt, cli, model, attachments, agent_profile_id, browser })
@@ -653,13 +720,43 @@ pub fn start(s: &mut State) {
         if result.is_ok() {
             crate::telemetry::capture(event, props);
         }
-        Msg::Started(result.map_err(err), agent)
+        Msg::Started(machine, result.map_err(err), agent.filter(|_| chat))
     });
     if !started
         && let Some(c) = page!(s).compose.as_mut()
     {
         c.busy = false;
     }
+}
+
+/// Another machine's agents have ids of their own, so one named here is found there by its name.
+fn use_agent_there(c: &bento_client::Client, name: &str, machine: &str, chat: bool, input: &mut NewSession) -> Result<(), String> {
+    let agents = c.profiles().map_err(err)?;
+    let Some(p) = agents.into_iter().find(|p| p.name == name) else {
+        return Err(format!("{machine} has no agent called {name}."));
+    };
+    input.agent_profile_id = Some(p.id);
+    if !chat {
+        (input.cli, input.model) = (p.cli, p.model);
+    }
+    Ok(())
+}
+
+/// The project is on `machine`, or could not be put there: composers that waited for it can be used
+/// again. True when the one showing was waiting; a failure shows under its message
+/// (`placement::provision_shown`).
+pub fn provisioned(s: &mut State, machine: &str) -> bool {
+    let chat = s.screen == Screen::Project;
+    let session = stop_waiting(&mut s.sessions, machine);
+    let workstream = stop_waiting(&mut s.chat.page, machine);
+    if chat { workstream } else { session }
+}
+
+fn stop_waiting(p: &mut PageState, machine: &str) -> bool {
+    let Some(c) = p.compose.as_mut().filter(|c| c.waiting.as_deref() == Some(machine)) else { return false };
+    c.waiting = None;
+    c.busy = false;
+    true
 }
 
 pub fn send(s: &mut State) {
@@ -686,9 +783,10 @@ pub fn send(s: &mut State) {
     let Some(o) = page!(s).open.as_mut() else { return };
     o.busy = true;
     o.problem = None;
+    o.pushed.clear();
     let feature = o.feature.clone();
     let spawned = match (agent, thread, session, project) {
-        (Some((id, name)), true, Some(session), Some(project)) => s.conn.spawn(move |c| {
+        (Some((id, name)), true, Some(session), Some(project)) => spawn(s, move |c| {
             let input = bento_client::NewChatThread { session, agent_profile_id: id, prompt: text, attachments: files };
             let result = c.start_chat_thread(&project, &input).map_err(err);
             if result.is_ok() {
@@ -700,7 +798,7 @@ pub fn send(s: &mut State) {
             page!(s).open.as_mut().expect("a session is open").problem = Some("This workstream is still starting. Send it again in a moment.".into());
             false
         }
-        (agent, ..) => s.conn.spawn(move |c| Msg::Sent {
+        (agent, ..) => spawn(s, move |c| Msg::Sent {
             result: c.message_feature(&feature, &text, &files, agent.as_ref().map(|a| a.0.as_str())).map_err(err),
             feature,
             typed,
@@ -718,8 +816,9 @@ pub fn answer(s: &mut State, words: String) -> bool {
     let Some(o) = page!(s).open.as_mut().filter(|o| !o.busy) else { return false };
     o.busy = true;
     o.problem = None;
+    o.pushed.clear();
     let feature = o.feature.clone();
-    let sent = s.conn.spawn(move |c| Msg::Answered { result: c.message_feature(&feature, &words, &[], None).map_err(err), feature, text: words });
+    let sent = spawn(s, move |c| Msg::Answered { result: c.message_feature(&feature, &words, &[], None).map_err(err), feature, text: words });
     if !sent && let Some(o) = page!(s).open.as_mut() {
         o.busy = false;
     }
@@ -739,7 +838,7 @@ pub fn stop(s: &mut State, now: f64) {
         o.turn.interrupt_sent = Some(now);
     }
     let feature = o.feature.clone();
-    s.conn.spawn(move |c| {
+    spawn(s, move |c| {
         let result = match does {
             StopDoes::Interrupt => c.interrupt_run(&run).map(Some),
             _ => c.cancel_run(&run).map(|_| None),
@@ -751,7 +850,7 @@ pub fn stop(s: &mut State, now: f64) {
 fn follow(s: &mut State, run: &str, agent: String, continues: bool) {
     let home = home(s);
     let held = s.conn.holds(home, "run");
-    let Some(client) = s.conn.client.clone() else { return };
+    let Some(client) = client(s) else { return };
     let Some(o) = page!(s).open.as_mut() else { return };
     if o.streaming.as_deref() == Some(run) && held {
         return;
@@ -976,12 +1075,20 @@ pub fn apply(s: &mut State, m: Msg) {
                     return;
                 }
             };
+            if !p.uncommitted.is_empty() && open.is_some_and(|o| !o.busy) {
+                page!(s).open.as_mut().expect("a session is open").publishing = false;
+                if answer(s, crate::screens::card::pulls::COMMIT_AND_OPEN.into()) {
+                    s.toast(crate::screens::card::pulls::ASKED_TO_COMMIT);
+                    return;
+                }
+            }
             if let Some(note) = crate::screens::card::pulls::publish_toast(&p) {
                 s.toast(note);
             }
             if let Some(o) = page!(s).open.as_mut().filter(|o| o.feature == feature) {
                 o.publishing = false;
                 o.notes = crate::screens::card::pulls::publish_notes(&p);
+                o.pushed = p.pushed.clone();
                 // Merge rather than replace: a repository with no new commits is not in this answer.
                 if let Some(d) = o.detail.as_mut() {
                     for pr in &p.published {
@@ -1033,7 +1140,7 @@ pub fn apply(s: &mut State, m: Msg) {
             refresh_list(s);
             load_archive(s);
         }
-        Msg::Started(result, agent) => {
+        Msg::Started(machine, result, agent) => {
             if result.is_ok() {
                 crate::attach::clear(s, crate::attach::Target::Compose);
             }
@@ -1041,19 +1148,22 @@ pub fn apply(s: &mut State, m: Msg) {
             match result {
                 Ok(started) => {
                     page!(s).compose = None;
-                    refresh_list(s);
-                    open_session(s, &started.feature_id);
                     if s.screen == Screen::Project {
-                        crate::pages::project::started(s, &started.feature_id);
+                        crate::pages::project::started(s, machine.as_deref(), &started.feature_id);
                         match (started.thread, agent) {
                             (Some(bento_client::StartedThread { feature_id: Some(thread), .. }), Some(agent)) => {
                                 s.toast(format!("Started a thread on {agent}."));
                                 crate::data::refetch_board(s);
+                                crate::placement::refresh_boards(s);
                                 crate::pages::project::open_thread(s, &thread);
                             }
                             (Some(bento_client::StartedThread { error: Some(e), .. }), _) => s.toast(e),
                             _ => {}
                         }
+                    } else {
+                        refresh_list(s);
+                        crate::machines::refresh_sessions(s);
+                        open_on(s, machine.as_deref(), &started.feature_id);
                     }
                 }
                 Err(e) => {
@@ -1123,7 +1233,7 @@ fn poll_pull_states(s: &mut State, tx: &mut Tx) {
     }
     let screen = s.screen;
     let feature = o.feature.clone();
-    if s.conn.spawn(move |c| Msg::PullStates { screen, states: c.pull_request_status(&feature).ok(), feature, read_at }) {
+    if spawn(s, move |c| Msg::PullStates { screen, states: c.pull_request_status(&feature).ok(), feature, read_at }) {
         if let Some(o) = page!(s).open.as_mut() {
             o.pulls_read_at = Some(read_at);
         }

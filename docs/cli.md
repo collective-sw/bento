@@ -4,7 +4,7 @@ The `bento` command runs a Bento server, or a server's agents, on a machine you 
 
 ## Install
 
-Requirements: **Node.js 22.19+**, `curl`, `tar`, and **macOS or glibc Linux** (x64/ARM64). Windows users can use [WSL 2](#windows-wsl-2); Alpine/musl is unsupported. A server on this machine, and agents on this machine, also need **Docker running**.
+Requirements: `curl`, `tar`, and **macOS or glibc Linux** (x64/ARM64). The release brings its own Node.js. Windows users can use [WSL 2](#windows-wsl-2); Alpine/musl is unsupported. A server on this machine, and agents on this machine, also need **Docker running**.
 
 ### Release installation
 
@@ -49,22 +49,10 @@ Bento runs inside Ubuntu on WSL 2. Native PowerShell and Command Prompt installa
    After restart, open Ubuntu (run `wsl`), finish the first-run username and password prompts, then confirm WSL 2 in PowerShell:
    The `VERSION` column for Ubuntu should be `2`.
 
-2. Inside **Ubuntu**, install Git, `curl`, and Node.js. See full instructions at **[Linux Node.js 22.19+](https://learn.microsoft.com/en-us/windows/dev-environment/javascript/nodejs-on-wsl)**:
+2. Inside **Ubuntu**, install Git and `curl`:
   ```sh
-  wsl
-  sudo apt-get install curl
-  curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/master/install.sh | bash # restart powershell or open a new window
-  command -v nvm # should return 'nvm'. if you get no response or see 'command not found', re-open terminal
-  nvm install --lts
-  nvm install node
-
-  # confirm install
-  which node
-  which npm
-
-  node -p 'process.platform' # should print 'linux'
+  sudo apt-get install git curl
   ```
-   `process.platform` should print `linux`. `node --version` should be v22.19.0 or newer.
 
 3. For local agents, install [Docker Desktop on Windows](https://docs.docker.com/desktop/setup/install/windows-install/), enable **Use the WSL 2 based engine**, then enable **Settings → Resources → WSL Integration → Ubuntu**. See [Docker's WSL guide](https://docs.docker.com/desktop/features/wsl/). Or install Docker via PowerShell:
   ```powershell
@@ -97,10 +85,12 @@ git clone https://github.com/collective-sw/bento.git
 cd bento
 pnpm install
 docker build -t bento-sandbox:dev infra/sandbox-image
-./scripts/dev-cli.sh serve
+pnpm build:cli
+alias bento="node $PWD/apps/cli/dist/cli.js"
+bento serve
 ```
 
-Use `./scripts/dev-cli.sh` wherever this guide says `bento`. It builds dependencies before launching. Restart after pulling updates.
+The alias lasts for that terminal. After pulling updates, run `pnpm install` and `pnpm build:cli` again, then restart.
 
 ## Run a server
 
@@ -120,6 +110,24 @@ Agents in Docker sandboxes reach their model through Bento's model proxy, so the
 Without Docker, `--sandbox sandbox-runtime` (on `bento serve` and `bento runner`) runs each agent on the machine itself inside the operating system's sandbox: Seatbelt on macOS, bubblewrap on Linux, which needs the `bubblewrap` and `socat` packages. An agent can write only its worktree and its own tool folders, and cannot read your SSH keys or cloud credentials. It runs as your own CLI with your own logins, so there is no model proxy, as with `--sandbox local-process`.
 
 To let agents use the Claude, Codex, Cursor, opencode, pi or Muse Code login already on this machine instead of an API key, add `--share-agent-auth`. Share credentials only with trusted repositories; agents can read them.
+
+## Serve this machine to another one
+
+A VM or a second computer can run Bento for you: its own database, sandboxes and agent logins, reached from this machine. On that machine:
+
+```sh
+bento remote setup
+```
+
+It makes an access token, turns beta features on for that server, keeps `bento serve --remote` running as a systemd user service on `127.0.0.1:4400`, and prints the token once. Without systemd it prints the command to keep running yourself. Add the machine in the Bento app's Settings, Server, or use it from scripts by forwarding the port over SSH and saving the token:
+
+```sh
+ssh -N -L 4400:127.0.0.1:4400 you@vm &
+bento login --server http://127.0.0.1:4400 --token bnt_...
+bento sessions --server http://127.0.0.1:4400
+```
+
+`bento remote token --rotate` replaces the token, and `bento remote status` shows what the server reports. See [remote-machines.md](./remote-machines.md).
 
 ## Run agents for another server
 

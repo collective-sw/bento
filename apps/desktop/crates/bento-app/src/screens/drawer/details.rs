@@ -1,13 +1,12 @@
-//! The drawer's Details tab: the branch, cost, runs and
+//! The drawer's Details tab: the branch, cost and
 //! history, in the console's words.
 
-use bento_client::{AgentRun, FeatureEvent, RunStatus};
-use rune::{El, ScrollSpec, col, el, row, spacer};
+use bento_client::{AgentRun, FeatureEvent};
+use rune::{El, ScrollSpec, col, row};
 
-use super::Review;
 use crate::model::LaneKind;
 use crate::pages::artifacts::{Load, created_label};
-use crate::pages::sessions::{ago, now_unix, run_words, token_count};
+use crate::pages::sessions::token_count;
 use crate::state::State;
 use crate::theme::{Tokens, label, mono};
 
@@ -31,7 +30,7 @@ fn trigger_label(e: &FeatureEvent) -> String {
 }
 
 fn stages(s: &State) -> Vec<(&str, &str)> {
-    s.lanes
+    crate::data::home_lanes(s, s.selected_machine.as_deref())
         .iter()
         .filter_map(|l| match &l.kind {
             LaneKind::Stage(id) => Some((id.as_str(), l.name.as_str())),
@@ -96,38 +95,6 @@ fn faint(text: impl Into<String>, t: &Tokens) -> El {
     label(text, 12.5, 400.0, t.faint).wrap()
 }
 
-fn dot(color: rune::color::Color) -> El {
-    el().size(7.0, 7.0).radius(3.5).fill(color)
-}
-
-fn run_row(r: &Review, run: &AgentRun, now: i64, t: &Tokens) -> El {
-    let color = match run.status {
-        RunStatus::Succeeded => t.succeeded,
-        RunStatus::Failed => t.failed,
-        RunStatus::Cancelled | RunStatus::Unknown => t.idle,
-        _ => t.running,
-    };
-    let agent = r.agent_name(&run.agent_profile_id).unwrap_or("agent");
-    let mut tail = run.queued_at.as_deref().map(|q| ago(q, now)).unwrap_or_default();
-    if let Some(cost) = run.cost_usd {
-        tail = format!("{tail} · ${cost:.2}");
-    }
-    let mut c = col().key(format!("run-{}", run.id)).w_full().gap(3.0).child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(dot(color))
-            .child(label(format!("{agent} {}", run_words(run.status)), 12.5, 400.0, t.text).truncate().shrink())
-            .child(spacer())
-            .child(label(tail, 11.5, 400.0, t.faint)),
-    );
-    if let Some(e) = run.error.as_deref().filter(|e| run.status == RunStatus::Failed && !e.trim().is_empty()) {
-        c = c.child(label(e.to_owned(), 11.5, 400.0, t.failed).wrap().selectable(true).pl(15.0).max_h(80.0));
-    }
-    c
-}
-
 pub fn tab(s: &State, card: &str, t: &Tokens) -> El {
     let frame = |c: El| col().key("drawer-details").w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec::default()).child(c);
     let Some(r) = s.review.of(card) else { return frame(faint("Loading the conversation.", t)) };
@@ -141,14 +108,6 @@ pub fn tab(s: &State, card: &str, t: &Tokens) -> El {
     let tokens = if r.tokens == 0 { "Not reported".to_owned() } else { token_count(r.tokens) };
     let fact = |name: &str, value: String| row().w_full().gap(12.0).child(label(name.to_owned(), 12.0, 400.0, t.faint).w(56.0)).child(crate::screens::parts::rolling(format!("spend-{name}"), value, rune::TextStyle::new(12.5, 400.0), t.text, t));
     c = c.child(col().key("spend").w_full().gap(6.0).child(fact("Cost", cost)).child(fact("Tokens", tokens)));
-    if !runs.is_empty() {
-        let now = now_unix();
-        let mut list = section("runs", "Runs", t);
-        for run in runs {
-            list = list.child(run_row(r, run, now, t));
-        }
-        c = c.child(list);
-    }
     let stages = stages(s);
     let mut history = section("history", "History", t);
     history = match &r.history {

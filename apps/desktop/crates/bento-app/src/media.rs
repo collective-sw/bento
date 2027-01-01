@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 
 use bento_client::{Client, MediaFile};
 use rune::{El, Image, ImageCache, Pixels, SurfaceFit, Tx, col, el, row};
-use rune_kit::{IconButtonVariant, Kit};
+use rune_kit::{ImageZoom, Kit, Preview};
 
 use crate::icons;
 use crate::pages::artifacts::Load;
@@ -27,6 +27,8 @@ const FULL_PX: f32 = 6016.0;
 pub struct Loaded {
     bytes: Arc<[u8]>,
     image: Option<Picture>,
+    /// The longest side of the image in its file, in pixels. What is drawn may be decoded smaller.
+    longest: Option<u32>,
     /// The image at its own size, decoded once it is shown over the window.
     full: OnceLock<Picture>,
 }
@@ -90,14 +92,33 @@ impl Picture {
 pub struct Media {
     cache: Option<Arc<ImageCache>>,
     files: HashMap<String, Load<Loaded>>,
-    /// The image shown full size, over the window.
-    pub zoomed: Option<MediaFile>,
     /// Files to hand to their app once their bytes arrive.
     opening: Vec<MediaFile>,
     /// Card pictures on screen that are being fetched again.
     refreshing: std::collections::HashSet<String>,
+    /// The machine a file is on, when it is not this one.
+    machines: HashMap<String, String>,
     /// When each file last failed to arrive.
     failed: HashMap<String, std::time::Instant>,
+}
+
+/// The image a window shows over everything else, and how far it is zoomed.
+#[derive(Default)]
+pub struct Viewer {
+    file: Option<MediaFile>,
+    zoom: ImageZoom,
+}
+
+impl Viewer {
+    pub fn show(&mut self, file: MediaFile) {
+        self.zoom.reset();
+        self.file = Some(file);
+    }
+
+    /// Moves a zoom that is still gliding. True while the window has to draw it again.
+    pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        self.file.is_some() && self.zoom.poll(now, tx)
+    }
 }
 
 /// A file that failed is not asked for again sooner, however often its element mounts.
@@ -123,7 +144,8 @@ pub fn apply(s: &mut State, m: Msg) {
     let loaded = Load::from(result.map(|bytes| {
         let bytes: Arc<[u8]> = bytes.into();
         let image = file.is_image().then(|| Picture::decode(cache, bytes.clone(), &file.mime, PREVIEW_PX, move || done.send(Msg::Decoded)));
-        Loaded { bytes, image, full: OnceLock::new() }
+        let longest = rune::image::probe_raster(&bytes, Default::default()).ok().map(|i| i.encoded_size[0].max(i.encoded_size[1]));
+        Loaded { bytes, image, longest, full: OnceLock::new() }
     }));
     match &loaded {
         Load::Failed { .. } => s.media.failed.insert(file.id.clone(), std::time::Instant::now()),
@@ -202,7 +224,7 @@ pub fn asking(el: El, file: &MediaFile) -> El {
     let wanted = file.clone();
     el.on_mount(move |s: &mut State, tx: &mut Tx| {
         s.enter_window(tx);
-        request(s, &wanted)
+        request(s, &wanted, None)
     })
 }
 
@@ -220,13 +242,13 @@ pub fn picture(file: &MediaFile, seen: &Seen, key: &str, alt: Option<&str>, t: &
         .help(alt.unwrap_or(file.name()).to_owned())
         .focusable(true)
         .pressable(t)
-        .on_press(move |s: &mut State| s.media.zoomed = Some(zoomed.clone()))
+        .on_press(move |s: &mut State| s.viewer.show(zoomed.clone()))
 }
 
 /// Fetches a file. A saved artifact never changes, so it is fetched once. A card's picture is
 /// a file an agent can write again, so it is fetched again each time it comes on screen, and
 /// so is anything that failed.
-fn request(s: &mut State, file: &MediaFile) {
+fn request(s: &mut State, file: &MediaFile, feature: Option<&str>) {
     let shown = match s.media.files.get(&file.id) {
         Some(Load::Loading) => return,
         Some(Load::Ready(_)) if CardPicture::of(&file.id).is_none() || s.media.refreshing.contains(&file.id) => return,
@@ -240,7 +262,15 @@ fn request(s: &mut State, file: &MediaFile) {
         Some(picture) => c.feature_image(picture.feature, picture.src),
         None => c.artifact_content(&id),
     };
-    if !s.conn.spawn(move |c: Client| Msg::Bytes { result: fetch(c), file: f }) {
+    let feature = feature.or_else(|| CardPicture::of(&file.id).map(|p| p.feature));
+    if let Some(machine) = feature.and_then(|f| crate::data::machine_of(s, f)) {
+        s.media.machines.insert(file.id.clone(), machine);
+    }
+    let client = match s.media.machines.get(&file.id) {
+        Some(m) => s.machines.client(m),
+        None => s.conn.client.clone(),
+    };
+    if !s.conn.spawn_on(client, move |c: Client| Msg::Bytes { result: fetch(c), file: f }) {
         return;
     }
     if shown {
@@ -251,7 +281,7 @@ fn request(s: &mut State, file: &MediaFile) {
 }
 
 /// Opens a file in the app the Mac uses for it, fetching it first if need be.
-fn open(s: &mut State, file: &MediaFile) {
+fn open(s: &mut State, file: &MediaFile, feature: Option<&str>) {
     if let Some(Load::Ready(l)) = s.media.files.get(&file.id) {
         let bytes = l.bytes.clone();
         hand_off(s, file, &bytes);
@@ -261,7 +291,7 @@ fn open(s: &mut State, file: &MediaFile) {
         s.media.opening.push(file.clone());
     }
     s.media.files.remove(&file.id);
-    request(s, file);
+    request(s, file, feature);
 }
 
 /// Writes the bytes to a private temporary folder and asks the system to open them.
@@ -277,18 +307,23 @@ fn hand_off(s: &mut State, file: &MediaFile, bytes: &[u8]) {
     }
 }
 
-/// Shows an artifact from a list: an image over the window, a page or document in the browser's
-/// reader, anything else in its Mac app.
-pub fn show_artifact(s: &mut State, a: &bento_client::RunArtifact, tx: &mut Tx) {
+/// Shows one of `feature`'s artifacts from a list: an image over the window, a page or document
+/// in the browser's reader, a theme on its card, anything else in its Mac app.
+pub fn show_artifact(s: &mut State, feature: &str, a: &bento_client::RunArtifact, tx: &mut Tx) {
     let file = MediaFile { id: a.id.clone(), path: a.path.clone(), kind: a.kind.clone(), mime: a.mime.clone() };
     if file.is_image() {
-        request(s, &file);
-        s.media.zoomed = Some(file);
+        request(s, &file, Some(feature));
+        s.viewer.show(file);
+    } else if crate::data::machine_of(s, feature).is_some() {
+        // Its preview page needs that machine's token, and its themes are not this one's.
+        open(s, &file, Some(feature));
     } else if matches!(a.kind.as_str(), "markdown" | "mermaid" | "html") {
         let Some(url) = s.conn.client.as_ref().map(|c| c.artifact_preview_url(&a.id)) else { return };
         crate::browser::open_link(s, tx, &url);
+    } else if a.kind == "theme" {
+        crate::pages::artifacts::reveal(s, feature, &a.id);
     } else {
-        open(s, &file);
+        open(s, &file, Some(feature));
     }
 }
 
@@ -323,8 +358,9 @@ pub fn chip(key: impl rune::IntoMemoKey, mime: &str, name: &str, t: &Tokens) -> 
 }
 
 /// The files a run saved, in its transcript: images as thumbnails that open full size, the rest
-/// as chips that open in their app.
-pub fn strip(s: &State, files: &[MediaFile], key: &str, t: &Tokens) -> El {
+/// as chips that open in their app. A theme opens on its card, under `feature`.
+pub fn strip(s: &State, files: &[MediaFile], feature: Option<&str>, key: &str, t: &Tokens) -> El {
+    let away = feature.is_some_and(|f| crate::data::machine_of(s, f).is_some());
     let mut images = col().w_full().gap(8.0).items_start();
     let mut chips = row().w_full().gap(8.0).flex_wrap().items_start();
     for (i, f) in files.iter().enumerate() {
@@ -338,26 +374,37 @@ pub fn strip(s: &State, files: &[MediaFile], key: &str, t: &Tokens) -> El {
         };
         let file = f.clone();
         let is_preview = shown.is_some();
+        let offered = feature.filter(|_| f.kind == "theme" && !away).map(str::to_owned);
         let el = match shown {
+            None if offered.is_some() => chip(k, &f.mime, f.name(), t)
+                .role("button")
+                .label(format!("Show {}", f.name()))
+                .help("Show the theme")
+                .focusable(true)
+                .touch(t)
+                .on_press(move |s: &mut State| crate::pages::artifacts::reveal(s, offered.as_deref().unwrap_or_default(), &file.id)),
             Some(thumb) => thumb
                 .role("button")
                 .label(format!("Show {}", f.name()))
                 .help(f.name().to_owned())
                 .focusable(true)
                 .pressable(t)
-                .on_press(move |s: &mut State| s.media.zoomed = Some(file.clone())),
+                .on_press(move |s: &mut State| s.viewer.show(file.clone())),
             None => chip(k, &f.mime, f.name(), t)
                 .role("button")
                 .label(format!("Open {}", f.name()))
                 .help("Open in its app")
                 .focusable(true)
                 .touch(t)
-                .on_press(move |s: &mut State| open(s, &file)),
+                .on_press({
+                    let feature = feature.map(str::to_owned);
+                    move |s: &mut State| open(s, &file, feature.as_deref())
+                }),
         };
-        let wanted = f.clone();
+        let (wanted, home) = (f.clone(), feature.map(str::to_owned));
         let el = if wanted.is_image() { el.on_mount(move |s: &mut State, tx: &mut Tx| {
             s.enter_window(tx);
-            request(s, &wanted)
+            request(s, &wanted, home.as_deref())
         }) } else { el };
         if is_preview {
             images = images.child(el);
@@ -400,10 +447,18 @@ fn placeholder(key: &str, t: &Tokens) -> El {
         .child(rune::icon(&icons::IMAGE, 18.0).color(t.faint))
 }
 
-/// The zoomed image over the window, with a key to open it in Preview.
-pub fn lightbox(s: &State, k: &Kit, layer: &mut Vec<El>) {
-    let Some(file) = &s.media.zoomed else { return };
-    let Some(Load::Ready(Loaded { image: Some(preview), bytes, full })) = s.media.files.get(&file.id) else { return };
+/// An image's size in its file, from the size it was decoded to.
+fn natural(w: u32, h: u32, longest: Option<u32>) -> [f32; 2] {
+    let (w, h) = (w as f32, h as f32);
+    let scale = longest.map_or(1.0, |l| l as f32 / w.max(h));
+    [w * scale, h * scale]
+}
+
+/// The image a person opened, over the whole window: a pinch, the wheel with ⌘ and the bar zoom
+/// it, a drag or a scroll moves it, and Escape fits it again before it closes.
+pub fn viewer(s: &State, window: [f32; 2], t: &Tokens, k: &Kit, layer: &mut Vec<El>) {
+    let Some(file) = &s.viewer.file else { return };
+    let Some(Load::Ready(Loaded { image: Some(preview), bytes, longest, full })) = s.media.files.get(&file.id) else { return };
     let full = s.media.cache.as_ref().filter(|_| !bytes.is_empty()).map(|c| {
         full.get_or_init(|| {
             let bus = s.conn.bus.clone();
@@ -411,33 +466,30 @@ pub fn lightbox(s: &State, k: &Kit, layer: &mut Vec<El>) {
         })
     });
     let Some((pixels, w, h)) = full.and_then(Picture::shown).or_else(|| preview.shown()) else { return };
-    let max_w = (s.window_w - 160.0).clamp(320.0, 1400.0);
-    let (iw, ih) = fit(w, h, max_w - 48.0, 640.0);
+    let beside = |el: El| k.elevate(el.radius(k.radius.lg).fill(k.c.layer_01), &k.elevation.floating);
+    let name = beside(row().key("image-viewer-name").h(28.0).px(12.0).gap(8.0).min_w(0.0).center_y())
+        .child(rune::icon(&icons::IMAGE, 14.0).color(t.dim))
+        .child(label(file.name().to_owned(), 12.5, 500.0, t.text).truncate().shrink().min_w(0.0));
     let opened = file.clone();
-    let open_key = icons::button(&icons::OPEN, "Open in Preview")
-        .variant(IconButtonVariant::Neutral)
-        .on_press(move |s: &mut State| open(s, &opened))
-        .build(k)
-        .key("media-zoom-open");
-    let body = col()
-        .w_full()
-        .gap(10.0)
-        .items_center()
-        .child(el().key("media-zoom-image").w(iw).h(ih).radius(6.0).pixels_fit(pixels, SurfaceFit::Fill))
-        .child(row().w_full().justify_end().child(open_key));
-    rune_kit::Dialog::new("media-zoom", file.name().to_owned())
-        .width(iw + 48.0)
-        .fit()
-        .open(true)
-        .click_outside(true)
-        .on_close(|s: &mut State| {
-            // The full size copy is large, and only this shows it.
-            if let Some(file) = s.media.zoomed.take() && let Some(Load::Ready(l)) = s.media.files.get_mut(&file.id) {
-                l.full = OnceLock::new();
-            }
-        })
-        .child(body)
-        .build(k, layer);
+    let open_key = icons::button(&icons::OPEN, "Open in Preview").on_press(move |s: &mut State| open(s, &opened, None)).build(k).key("image-viewer-open");
+    layer.push(el().key("image-viewer-scrim").absolute(0.0, 0.0).w_full().h_full().fill(rune::color::Color::BLACK.alpha(0.72)).a11y_hidden());
+    layer.push(
+        Preview::new(|s: &mut State| &mut s.viewer.zoom, natural(w, h, *longest), el().key("image-viewer-image").pixels_fit(pixels, SurfaceFit::Fill))
+            .label(file.name())
+            .leading(name)
+            .trailing(beside(row().padding(2.0)).child(open_key))
+            .on_close(|s: &mut State, _| close(s))
+            .build(&s.viewer.zoom, k, window, t.still),
+    );
+}
+
+fn close(s: &mut State) {
+    // The full size copy is large, and only the viewer shows it.
+    if let Some(file) = s.viewer.file.take()
+        && let Some(Load::Ready(l)) = s.media.files.get_mut(&file.id)
+    {
+        l.full = OnceLock::new();
+    }
 }
 
 /// What a person's message says, and the names of the files it carried. The server writes the
@@ -529,6 +581,12 @@ mod tests {
         assert_eq!(fit(1000, 2000, 320.0, 220.0), (110.0, 220.0));
         assert_eq!(fit(1000, 2000, 1000.0, PREVIEW_H), (240.0, 480.0));
     }
+
+    #[test]
+    fn an_image_decoded_smaller_is_still_measured_by_its_file() {
+        assert_eq!(natural(900, 1800, Some(3600)), [1800.0, 3600.0]);
+        assert_eq!(natural(640, 440, None), [640.0, 440.0]);
+    }
 }
 
 /// Scene fixtures: files already fetched, so a headless frame draws them.
@@ -564,9 +622,38 @@ pub mod scenes {
                 fill(&mut px, col_x + 26, row_y + 38, col_x + 120, row_y + 46, [110, 110, 118]);
             }
         }
+        loaded(s, id, w, h, px);
+        MediaFile { id: id.to_owned(), path: format!("artifacts/{name}"), kind: "image".into(), mime: "image/png".into() }
+    }
+
+    fn loaded(s: &mut State, id: &str, w: u32, h: u32, px: Vec<u8>) {
         let image = Picture::default();
         let _ = image.0.set(Some(Decoded::Still(Pixels::from_rgba(w, h, px))));
-        s.media.files.insert(id.to_owned(), Load::Ready(Loaded { bytes: Arc::from(Vec::new()), image: Some(image), full: OnceLock::new() }));
+        s.media.files.insert(id.to_owned(), Load::Ready(Loaded { bytes: Arc::from(Vec::new()), image: Some(image), longest: None, full: OnceLock::new() }));
+    }
+
+    /// A screenshot of a whole web page: far taller than any window.
+    pub fn page(s: &mut State, id: &str, name: &str) -> MediaFile {
+        let (w, h) = (1440u32, 4200u32);
+        let px = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .flat_map(|(x, y)| {
+                let (band, down) = (y / 600, y % 600);
+                let line = (90..430).contains(&down) && (down - 90) % 34 < 12 && (120..860 - (down * 7) % 260).contains(&x);
+                let picture = (980..1320).contains(&x) && (100..440).contains(&down);
+                let [r, g, b] = match band % 3 {
+                    _ if line => [52, 54, 66],
+                    0 if picture => [235, 120, 52],
+                    1 if picture => [92, 140, 235],
+                    _ if picture => [120, 190, 120],
+                    0 => [250, 247, 240],
+                    1 => [232, 236, 250],
+                    _ => [255, 255, 255],
+                };
+                [r, g, b, 255]
+            })
+            .collect();
+        loaded(s, id, w, h, px);
         MediaFile { id: id.to_owned(), path: format!("artifacts/{name}"), kind: "image".into(), mime: "image/png".into() }
     }
 
@@ -592,7 +679,7 @@ pub mod scenes {
             tool("Edit"),
             tool("Bash"),
             AgentEvent::Message { role: MessageRole::Assistant, text: "The header now uses the mockup's spacing and the lane accents. Here is a screenshot of the board, and the notes for review.".into() },
-            AgentEvent::Media { text: "Kept 2 artifacts from this run.".into(), files: vec![shot, pdf("notes", "review-notes.pdf")] },
+            AgentEvent::Media { text: "Kept 2 artifacts.".into(), files: vec![shot, pdf("notes", "review-notes.pdf")] },
         ]
     }
 }

@@ -29,7 +29,7 @@ new file mode 100644
 diff --git a/README.md b/README.md
 --- a/README.md
 +++ b/README.md
-@@ -12,4 +12,5 @@ Bento runs coding agents against cards on a board.
+@@ -12,4 +12,5 @@ Bento runs coding agents against sessions on a board.
  ## Development
 
 -See the docs folder.
@@ -89,7 +89,7 @@ fn fixture(s: &mut State) {
         call("t1", "Read", json!({"file_path": "CONTRIBUTING.md"})),
         result("t1", "<tool_use_error>File does not exist.</tool_use_error>", true),
         call("t2", "Read", json!({"file_path": "README.md"})),
-        result("t2", "# Bento\n\nBento runs coding agents against cards on a board.\n\n## Development\n\nSee the docs folder.", false),
+        result("t2", "# Bento\n\nBento runs coding agents against sessions on a board.\n\n## Development\n\nSee the docs folder.", false),
         call("t3", "Bash", json!({"command": "pnpm test --run", "description": "Run the tests"})),
         result("t3", "Test Files  41 passed (41)\n     Tests  412 passed (412)", false),
         call("t4", "Write", json!({"file_path": "CONTRIBUTING.md", "content": "# Contributing\n..."})),
@@ -136,13 +136,63 @@ fn fixture(s: &mut State) {
     s.review = r;
 }
 
+fn offered_theme(s: &mut State, text: &str) {
+    tab(s, Tab::Artifacts);
+    if let Load::Ready(list) = &mut s.review.artifacts {
+        list.insert(0, artifact("a-theme", "artifacts/rings.bentotheme.json", "theme", "application/json"));
+    }
+    s.review.reading = Some("a-theme".into());
+    s.review.body = Some(("a-theme".into(), Load::Ready(Body::Text(text.into()))));
+}
+
 fn tab(s: &mut State, tab: Tab) {
     fixture(s);
     s.review.tab = tab;
 }
 
+/// A command as Codex's app server sends it: named after the command, its item under `params`.
+fn codex(id: &str, command: &str, output: Option<&str>, exit: i64) -> AgentEvent {
+    let end = output.is_some();
+    let item = json!({"type": "commandExecution", "id": id, "command": command, "status": if end { "completed" } else { "inProgress" }, "aggregatedOutput": output, "exitCode": output.map(|_| exit)});
+    AgentEvent::Tool {
+        name: command.into(),
+        phase: if end { ToolPhase::End } else { ToolPhase::Start },
+        detail: Some(item["status"].clone()),
+        raw: Some(json!({"method": if end { "item/completed" } else { "item/started" }, "params": {"item": item}})),
+    }
+}
+
+fn codex_commands(s: &mut State) {
+    fixture(s);
+    let commands = [
+        ("c1", "/bin/zsh -lc \"sed -n '20,65p' src/i18n.md; sed -n '1,115p' src/components/EmailPreviewCard.tsx\"", "export function EmailPreviewCard() {}", 0),
+        ("c2", "/bin/zsh -lc 'mkdir -p src/messages\npython3 - <<PY\nimport json\nfrom pathlib import Path\nroot = Path(\"src/messages\")\nprint(json.dumps({\"languageMenu\": \"Choose language\"}))\nPY'", "{\"languageMenu\": \"Choose language\"}", 0),
+        ("c3", "/bin/zsh -lc 'pnpm typecheck'", "src/messages/es.ts(4,3): error TS2322", 2),
+    ];
+    let mut events = vec![
+        msg(MessageRole::User, "Move the Spanish copy into locale files."),
+        msg(MessageRole::Assistant, "The previews still hold inline Spanish strings. I'm moving those into the same locale files."),
+    ];
+    for (id, command, output, exit) in commands {
+        events.push(codex(id, command, None, exit));
+        events.push(codex(id, command, Some(output), exit));
+    }
+    if let Some(b) = s.transcript.blocks.first_mut() {
+        b.agent = "Codex".into();
+        b.entries = data::entries(&events);
+    }
+    s.review.pages = vec![RunPage::new("run-contributing", Some(1), 0, events, Vec::new())];
+    s.review.open.clear();
+}
+
 pub const SCENES: &[Scene] = &[
     ("drawer", fixture),
+    ("drawer/codex-commands", codex_commands),
+    ("drawer/codex-commands-open", |s| {
+        codex_commands(s);
+        s.review.open.insert("tools-0-2".into());
+        s.review.open.insert("tools-0-2-1".into());
+    }),
     ("drawer/media", |s| {
         fixture(s);
         let turn = crate::media::scenes::turn(s);
@@ -161,6 +211,11 @@ pub const SCENES: &[Scene] = &[
         tab(s, Tab::Artifacts);
         s.review.reading = Some("a-plan".into());
         s.review.body = Some(("a-plan".into(), Load::Ready(Body::Text(PLAN.into()))));
+    }),
+    ("drawer/artifact-theme", |s| offered_theme(s, &crate::theme::guide::shader_example())),
+    ("drawer/artifact-theme-style", |s| offered_theme(s, &crate::theme::guide::style_example())),
+    ("drawer/artifact-theme-broken", |s| {
+        offered_theme(s, r##"{"name":"Ember","about":"Coals under ash","colors":{"dark":{"bg":"#1a1110","accent":"orange"},"light":{"bg":"#f6efe9","accent":"#c2410c"}},"scene":{"kind":"shader","source":"fn scene(uv: vec2<f32>, t: f32) -> vec3<f32> {\n  return bento_colour(0) * uv.x;\n}"}}"##)
     }),
     ("drawer/artifact-image", |s| {
         tab(s, Tab::Artifacts);

@@ -11,14 +11,20 @@ use crate::data::err;
 use crate::state::State;
 use crate::theme::{Tokens, label};
 
+const NOTHING_TO_PUBLISH: &str = "Nothing to publish: the branch has no commits beyond the base branch.";
+const NOT_COMMITTED: &str = "Nothing to publish yet: the agent's changes are not committed. Ask it to commit them, then create the pull request.";
+/// What Create PR asks a session's agent when its work is not committed. The agent opens the
+/// pull request with its own command; a card in a stage has none.
+pub const COMMIT_AND_OPEN: &str = "Commit your work and open the pull request.";
+pub const ASKED_TO_COMMIT: &str = "Nothing is committed yet, so the agent was asked to commit its work and open the pull request.";
 pub const REPOSITORY_SETUP_MESSAGE: &str = "This project has no repositories, so agents cannot run. Open Repositories in the top bar and add one.";
-const NO_BRANCH: &str = "Run an agent on this card first.";
+const NO_BRANCH: &str = "Send a message to start an agent first.";
 const NO_GITHUB: &str = "Needs a GitHub connection. Save a GitHub token under Settings, GitHub.";
 const NO_REMOTE: &str = "This repository has no GitHub remote configured.";
-pub const AGENT_WORKING: &str = "An agent is working this card. Publish when it finishes.";
+pub const AGENT_WORKING: &str = "An agent is working this session. Publish when it finishes.";
 const FIX_CONFLICTS_WORKING: &str = "The agent is still working. You can fix conflicts when it finishes.";
 const FIX_CI_WORKING: &str = "The agent is still working. You can fix CI when it finishes.";
-const REQUEST_RUNNING: &str = "Another action on this card is still going through. Try again in a moment.";
+const REQUEST_RUNNING: &str = "Another action on this session is still going through. Try again in a moment.";
 
 impl CardState {
     fn finished(&self) -> bool {
@@ -95,9 +101,10 @@ pub fn publish(s: &mut State) {
     }
     s.card.publishing = true;
     s.card.notes.clear();
+    s.card.pushed.clear();
     s.busy = true;
-    s.toast("Creating the pull request. It will show up here shortly.");
-    s.conn.spawn(move |c| Msg::Published { result: c.publish_feature(&feature).map_err(err), feature });
+    s.toast("Creating the pull request.");
+    s.conn.spawn_on(crate::data::selected_client(s), move |c| Msg::Published { result: c.publish_feature(&feature).map_err(err), feature });
 }
 
 pub fn published(s: &mut State, feature: &str, result: Result<Published, String>) {
@@ -108,6 +115,11 @@ pub fn published(s: &mut State, feature: &str, result: Result<Published, String>
             return;
         }
     };
+    let open = s.card.feature.as_deref() == Some(feature) && s.selected.as_deref() == Some(feature);
+    if open && !p.uncommitted.is_empty() && crate::data::answer(s, COMMIT_AND_OPEN.into()) {
+        s.toast(ASKED_TO_COMMIT);
+        return;
+    }
     if let Some(note) = publish_toast(&p) {
         s.toast(note);
     }
@@ -115,6 +127,7 @@ pub fn published(s: &mut State, feature: &str, result: Result<Published, String>
         return;
     }
     s.card.notes = publish_notes(&p);
+    s.card.pushed = p.pushed.clone();
     // Merge rather than replace: a repository with no new commits is not in this answer.
     if let Some(d) = s.card.detail.as_mut() {
         for pr in &p.published {
@@ -126,14 +139,16 @@ pub fn published(s: &mut State, feature: &str, result: Result<Published, String>
     super::load(s);
 }
 
-/// What a publish that started something else says, for a toast.
-pub fn publish_toast(p: &Published) -> Option<&'static str> {
+/// What a publish that opened no pull request, or not simply one, says in a toast.
+pub fn publish_toast(p: &Published) -> Option<String> {
     if p.rebase_run.is_some() {
-        Some("The branch is behind the base branch. A rebase run was started; the pull request will be created when it finishes.")
+        Some("The branch is behind the base branch. A rebase was started; the pull request will be created when it finishes.".into())
     } else if p.published.iter().any(|pr| pr.draft == Some(true)) {
-        Some("Opened draft pull requests for repositories that could not be rebased automatically. They may have merge conflicts until rebased.")
+        Some("Opened draft pull requests for repositories that could not be rebased automatically. They may have merge conflicts until rebased.".into())
+    } else if !p.pushed.is_empty() && p.failures.is_empty() {
+        Some(crate::screens::github_access::FINISH.into())
     } else {
-        None
+        publish_notes(p).into_iter().next().map(|(text, _)| text)
     }
 }
 
@@ -141,17 +156,19 @@ pub fn publish_toast(p: &Published) -> Option<&'static str> {
 pub fn publish_notes(p: &Published) -> Vec<(String, bool)> {
     if !p.failures.is_empty() {
         p.failures.iter().map(|f| (format!("Could not publish {}: {}", f.name, f.reason), true)).collect()
-    } else if p.published.is_empty() {
-        vec![("Nothing to publish: the branch has no commits beyond the base branch.".into(), false)]
-    } else {
+    } else if p.rebase_run.is_some() || !p.published.is_empty() || !p.pushed.is_empty() {
         Vec::new()
+    } else if !p.uncommitted.is_empty() {
+        vec![(NOT_COMMITTED.into(), false)]
+    } else {
+        vec![(NOTHING_TO_PUBLISH.into(), false)]
     }
 }
 
 fn start(s: &mut State, conflicts: bool) {
     let Some(feature) = s.card.feature.clone() else { return };
     s.busy = true;
-    s.conn.spawn(move |c| {
+    s.conn.spawn_on(crate::data::selected_client(s), move |c| {
         let (result, note) = if conflicts {
             (c.resolve_conflicts(&feature), "Fixing conflicts. The stage agent rebases the branch, and the pull request updates when it finishes.")
         } else {
@@ -220,6 +237,8 @@ fn pr_row(s: &State, r: RowSpec, n: usize, t: &Tokens, k: &Kit) -> El {
     if r.pr.is_none() && r.live {
         if r.repo_url.is_none() && c.detail.as_ref().is_some_and(|d| d.feature.branch_name.is_some()) {
             line = line.child(label(NO_REMOTE, 11.5, 400.0, t.faint).wrap().shrink());
+        } else if let Some(p) = c.pushed.iter().find(|p| p.name == r.name) {
+            line = line.child(crate::screens::github_access::finish(p, format!("pr-finish-{n}"), k));
         } else {
             line = line.child(create_pr(s, k, c.publish_refusal(), format!("pr-create-{n}")));
         }
@@ -271,6 +290,9 @@ pub fn panel(s: &State, t: &Tokens, k: &Kit) -> Option<El> {
     if show && let Some(r) = c.publish_refusal().filter(|_| d.pull_requests.is_empty() && !c.no_repositories()) {
         p = p.child(label(r, 12.0, 400.0, t.faint).wrap().key("publish-refusal"));
     }
+    if !c.pushed.is_empty() {
+        p = p.child(crate::screens::github_access::connect_line(s, s.selected_machine.as_deref(), t, k));
+    }
     for (i, (text, failed)) in c.notes.iter().enumerate() {
         p = p.child(label(text.clone(), 12.0, 400.0, if *failed { t.failed } else { t.dim }).wrap().selectable(true).key(format!("publish-note-{i}")));
     }
@@ -280,6 +302,16 @@ pub fn panel(s: &State, t: &Tokens, k: &Kit) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_publish_that_opened_nothing_says_why() {
+        let toast = |v: serde_json::Value| publish_toast(&serde_json::from_value(v).unwrap());
+        assert_eq!(toast(serde_json::json!({"published": [], "failures": []})).as_deref(), Some(NOTHING_TO_PUBLISH));
+        assert_eq!(toast(serde_json::json!({"uncommitted": ["app"]})).as_deref(), Some(NOT_COMMITTED));
+        assert_eq!(toast(serde_json::json!({"failures": [{"name": "app", "reason": "no"}]})).as_deref(), Some("Could not publish app: no"));
+        assert_eq!(toast(serde_json::json!({"pushed": [{"name": "app", "url": "u"}]})).as_deref(), Some(crate::screens::github_access::FINISH));
+        assert_eq!(toast(serde_json::json!({"published": [{"name": "app", "prNumber": 1, "url": "u"}]})), None);
+    }
 
     #[test]
     fn a_fix_is_refused_only_while_the_agent_is_mid_turn() {

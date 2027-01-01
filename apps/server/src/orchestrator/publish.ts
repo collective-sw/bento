@@ -12,6 +12,8 @@ import { parseRepoUrl, type GitHubPublisher } from "@bento/github";
 import type { RepositoryBundle } from "@bento/sandbox";
 import type { Db } from "@bento/db";
 import { viewsAsMarkdown } from "../views/check.js";
+import { quietGitEnv } from "../clone-repository.js";
+import { keptOut, keptOutWords, machineRemotes, newPullRequestUrl, pendingPullRequestText } from "./machine-push.js";
 
 const run = promisify(execFile);
 
@@ -176,6 +178,8 @@ async function bundleFromWorktree(worktreePath: string, defaultBranch: string): 
  */
 export interface PublishOutcome {
   published: PublishedPullRequest[];
+  /** Pushed by the machine's own git, with the page that opens the pull request. */
+  pushed: { name: string; url: string }[];
   failures: { name: string; reason: string }[];
   notesOnly: string[];
 }
@@ -243,7 +247,7 @@ const STATE_UNLESS_SAME_NUMBER = sql`case when ${featurePullRequests.number} = e
 
 /** Why a branch whose pull request merged is not published again. */
 export function mergedPullRequestRefusal(number: number): string {
-  return `pull request #${number} was already merged, so there is nothing to update. Changes made in the next run on this card go on a new branch from the base, which gets its own pull request; commits made here since the merge stay on this branch and have to be carried over.`;
+  return `pull request #${number} was already merged, so there is nothing to update. Changes an agent makes on this session from now on go on a new branch from the base, which gets its own pull request; commits made here since the merge stay on this branch and have to be carried over.`;
 }
 
 const MERGED_READ_TIMEOUT_MS = 8000;
@@ -255,7 +259,7 @@ const MERGED_READ_TIMEOUT_MS = 8000;
  */
 async function mergedPullRequests(
   db: Db,
-  publisher: GitHubPublisher,
+  publisher: GitHubPublisher | null,
   featureId: string,
   branch: string,
 ): Promise<Map<string, number>> {
@@ -268,7 +272,7 @@ async function mergedPullRequests(
     rows.map(async (row) => {
       const parsed = parseRepoUrl(row.repoUrl);
       let state = row.state;
-      if (parsed) {
+      if (parsed && publisher) {
         let timer: NodeJS.Timeout | undefined;
         try {
           const details = await Promise.race([
@@ -306,9 +310,10 @@ async function mergedPullRequests(
   return merged;
 }
 
+/** With no publisher the machine's own git pushes, and nothing opens a pull request. */
 export async function publishFeatureBranches(
   db: Db,
-  publisher: GitHubPublisher,
+  publisher: GitHubPublisher | null,
   args: {
     featureId: string;
     featureTitle: string;
@@ -339,8 +344,9 @@ export async function publishFeatureBranches(
     title: args.featureTitle,
     body: defaultFeaturePullRequestBody(args.featureTitle, args.template ?? null, options.draft === true),
     repositories: args.repositories.filter((repo) => !skipped.has(repo.name)),
+    ...(publisher ? {} : { asked: await pendingPullRequestText(db, args.featureId, args.branch) }),
     protectedBranchRefusal: (branch) =>
-      `the card's branch is named ${branch}, which is a protected branch. Rename the feature branch, then run again.`,
+      `the session's branch is named ${branch}, which is a protected branch. Rename the feature branch, then run again.`,
     ...options,
     /**
      * The lease is the commit Bento last pushed, so anyone else's commit
@@ -526,7 +532,7 @@ export async function pushBranches(
       const token = await publisher.pushToken(repo.githubRepoId ?? undefined);
       const remote = plan.remoteUrl?.(parsed.owner, parsed.repo) ?? `https://github.com/${parsed.owner}/${parsed.repo}.git`;
       const target = plan.target?.(remoteRepo);
-      const head = await pushBundle(bundle, remote, repo.defaultBranch, plan.branch, token, {
+      const head = await pushBundle(bundle, remote, repo.defaultBranch, plan.branch, tokenAccess(token), {
         includeStageNotes: plan.includeStageNotes === true,
         label: `${parsed.owner}/${parsed.repo}`,
         expectedRemoteHead: await plan.lease(remoteRepo),
@@ -600,7 +606,7 @@ type PublishableRemote = PublishableRepository & { repoUrl: string };
  * Failures are returned, not thrown.
  */
 async function publishBranches(
-  publisher: GitHubPublisher,
+  publisher: GitHubPublisher | null,
   plan: {
     branch: string;
     title: string;
@@ -619,9 +625,12 @@ async function publishBranches(
     /** Opens the pull request as a draft without the draft push's other allowances. */
     openAsDraft?: boolean;
     onlyRepositories?: string[];
+    /** What an agent asked each pull request to say, for the page that opens one. */
+    asked?: Map<string, { title?: string; body?: string }>;
   },
 ): Promise<PublishOutcome> {
   const published: PublishedPullRequest[] = [];
+  const pushed: PublishOutcome["pushed"] = [];
   const failures: { name: string; reason: string }[] = [];
   const notesOnly: string[] = [];
 
@@ -631,6 +640,7 @@ async function publishBranches(
     // The transcript renders these as "Could not publish <name>: ...".
     return {
       published,
+      pushed,
       failures: [{ name: "any repository", reason: plan.protectedBranchRefusal(plan.branch) }],
       notesOnly,
     };
@@ -670,24 +680,34 @@ async function publishBranches(
       // the whole batch came to nothing.
       if (!bundle) continue;
 
-      const token = await publisher.pushToken(repo.githubRepoId ?? undefined);
       // The persisted URL is parsed only as an owner/repository identity. The
       // worktree's origin is never consulted, so an agent cannot redirect
       // this credential to a server it controls.
-      const remote = plan.remoteUrl?.(parsed.owner, parsed.repo)
-        ?? `https://github.com/${parsed.owner}/${parsed.repo}.git`;
+      const own = plan.remoteUrl?.(parsed.owner, parsed.repo);
+      const remotes = own ? [own] : publisher ? [`https://github.com/${parsed.owner}/${parsed.repo}.git`] : machineRemotes(parsed.owner, parsed.repo);
+      const access = publisher ? tokenAccess(await publisher.pushToken(repo.githubRepoId ?? undefined)) : machineAccess;
       const expectedRemoteHead = await plan.lease(remoteRepo);
-      const pushedHead = await pushBundle(bundle, remote, repo.defaultBranch, plan.branch, token, {
+      const push = (remote: string) => pushBundle(bundle, remote, repo.defaultBranch, plan.branch, access, {
         includeStageNotes: false,
         label: `${parsed.owner}/${parsed.repo}`,
         expectedRemoteHead,
         skipAncestryCheck: plan.draft === true,
       });
+      const pushedHead = publisher ? await push(remotes[0]!) : await pushAsMachine(remotes, push, (why) => keptOutWords(why, parsed.owner, parsed.repo));
       if (pushedHead === null) {
         notesOnly.push(repo.name);
         continue;
       }
       await plan.pushed(remoteRepo, pushedHead);
+
+      if (!publisher) {
+        const asked = plan.asked?.get(repo.name);
+        pushed.push({
+          name: repo.name,
+          url: newPullRequestUrl({ ...parsed, base: repo.defaultBranch, branch: plan.branch, title: asked?.title ?? plan.title, body: asked?.body }),
+        });
+        continue;
+      }
 
       const pr = await publisher.ensurePullRequest({
         owner: parsed.owner,
@@ -713,7 +733,22 @@ async function publishBranches(
     }
   }
 
-  return { published, failures, notesOnly };
+  return { published, pushed, failures, notesOnly };
+}
+
+/** The machine's git at the first address that lets it in. */
+async function pushAsMachine(remotes: string[], push: (remote: string) => Promise<string | null>, words: (why: "refused" | "unreachable") => string): Promise<string | null> {
+  let refused = false;
+  for (const remote of remotes) {
+    try {
+      return await push(remote);
+    } catch (err) {
+      const why = keptOut(err);
+      if (!why) throw err;
+      refused ||= why === "refused";
+    }
+  }
+  throw new Error(words(refused ? "refused" : "unreachable"));
 }
 
 async function pushBundle(
@@ -721,7 +756,7 @@ async function pushBundle(
   remote: string,
   baseBranch: string,
   branch: string,
-  token: string,
+  access: GitAccess,
   options: {
     includeStageNotes: boolean;
     label: string;
@@ -746,8 +781,7 @@ async function pushBundle(
   const bundlePath = path.join(root, "changes.bundle");
   await mkdir(home);
   await writeFile(bundlePath, bundle.data);
-  const env = trustedGitEnv(home, token);
-  const credentialArgs = credentialArguments();
+  const { env, args: credentialArgs } = access(home);
 
   try {
     await cloneBaseBranch({
@@ -756,6 +790,7 @@ async function pushBundle(
       baseBranch,
       checkout,
       env,
+      credentialArgs,
       flags: ["--no-checkout"],
     });
     await run("git", ["-C", checkout, "bundle", "verify", bundlePath], { env });
@@ -1069,6 +1104,7 @@ export async function cloneBaseBranch(args: {
   baseBranch: string;
   checkout: string;
   env: NodeJS.ProcessEnv;
+  credentialArgs?: string[];
   flags?: string[];
   /** Clone the remote's default branch when the stored one is gone. */
   fallbackToDefaultBranch?: boolean;
@@ -1077,7 +1113,7 @@ export async function cloneBaseBranch(args: {
     run(
       "git",
       [
-        ...credentialArguments(),
+        ...(args.credentialArgs ?? credentialArguments()),
         "clone",
         ...(args.flags ?? []),
         "--single-branch",
@@ -1224,6 +1260,16 @@ function cloneFailureCause(err: unknown): Error {
 function credentialArguments(): string[] {
   return ["-c", "credential.helper=", "-c", `credential.helper=${CREDENTIAL_HELPER}`];
 }
+
+/** How git signs in: its environment, given a home of its own, and the arguments before its command. */
+type GitAccess = (home: string) => { env: NodeJS.ProcessEnv; args: string[] };
+
+function tokenAccess(token: string): GitAccess {
+  return (home) => ({ env: trustedGitEnv(home, token), args: credentialArguments() });
+}
+
+/** The person's own git config and keys, without the hooks their config may name. */
+const machineAccess: GitAccess = () => ({ env: quietGitEnv(), args: ["-c", "core.hooksPath=/dev/null"] });
 
 function trustedGitEnv(home: string, token: string): NodeJS.ProcessEnv {
   return {

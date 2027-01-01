@@ -15,6 +15,8 @@ import {
   featureEvents,
   featurePullRequests,
   features,
+  projectCoordinators,
+  projectSessions,
   agentRuns,
   organization,
   pipelines,
@@ -547,7 +549,6 @@ test("a session starts an agent without a stage and stays in the backlog", { tim
 
   const [card] = await ctx.db.select().from(features).where(eq(features.id, first.featureId));
   assert.ok(card);
-  assert.equal(card.standalone, true);
   assert.equal(card.currentStageId, null, "a session never enters a stage on its own");
   assert.equal(card.status, "backlog");
   assert.equal(card.title, "Where does the login flow live?");
@@ -616,6 +617,69 @@ test("a session starts an agent without a stage and stays in the backlog", { tim
   assert.equal(refused.status, 400);
 });
 
+test("the first message on a session nobody started starts the project's latest agent on it", { timeout: 90_000 }, async () => {
+  const { project } = await setupProject("Filed by Linear");
+  const filed = await createFeature(project.id, "Login loops");
+  await ctx.db.update(features).set({ description: "Sign in twice to see it." }).where(eq(features.id, filed.id));
+  const message = (text: string) =>
+    app.request(`/api/features/${filed.id}/message`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+
+  const nobody = await message("Please fix this");
+  assert.equal(nobody.status, 400, "no agent has worked in the project, so none can be chosen");
+  assert.match(((await nobody.json()) as { error: string }).error, /No agent has worked in this project yet/);
+  await ctx.db.update(features).set({ status: "done" }).where(eq(features.id, filed.id));
+  assert.equal((await message("Please fix this")).status, 400);
+  const [closed] = await ctx.db.select({ status: features.status }).from(features).where(eq(features.id, filed.id));
+  assert.equal(closed?.status, "done", "a refused message does not reopen it");
+
+  const started = await app.request(`/api/projects/${project.id}/sessions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ cli: "fake", model: "fake-first-message", prompt: "Look around" }),
+  });
+  const other = ((await started.json()) as { run: { id: string; agentProfileId: string } }).run;
+  assert.equal(await waitForRun(other.id), "succeeded");
+
+  const res = await message("Please fix this");
+  assert.equal(res.status, 201, await res.clone().text());
+  const { run } = (await res.json()) as { run: { id: string; agentProfileId: string } };
+  assert.equal(run.agentProfileId, other.agentProfileId);
+  assert.equal(await waitForRun(run.id), "succeeded");
+  const [row] = await ctx.db.select().from(agentRuns).where(eq(agentRuns.id, run.id));
+  assert.equal(row?.prompt, "Login loops\n\nSign in twice to see it.\n\nPlease fix this", "the agent is told what was filed");
+  assert.equal(row?.shownPrompt, "Please fix this", "the conversation opens with what the person wrote");
+  const [card] = await ctx.db.select().from(features).where(eq(features.id, filed.id));
+  assert.ok(card?.branchName, "its work can be published");
+  assert.equal(card?.status, "active", "a message that was taken reopened it");
+
+  const { compactedConversation } = await import("./orchestrator/conversation-history.js");
+  assert.equal(await compactedConversation(ctx.db, filed.id, run.id), "", "the first run's own prompt says it");
+  const history = await compactedConversation(ctx.db, filed.id);
+  assert.match(history, /^This session was filed as:\nLogin loops\n\nSign in twice to see it\.\n\nyou: Please fix this/, "an agent without the CLI session still has the issue");
+  const [otherRun] = await ctx.db.select().from(agentRuns).where(eq(agentRuns.id, other.id));
+  assert.doesNotMatch(await compactedConversation(ctx.db, otherRun!.featureId!), /filed as/, "a session's own first message is not repeated");
+});
+
+test("a message sent while an agent works is delivered whatever lane the session is in", async () => {
+  const { project, stages: lanes } = await setupProject("Old lane");
+  const feature = await createFeature(project.id, "Moved after its first lane");
+  const profile = await fakeProfile("old-lane-fake");
+  await ctx.db.update(features).set({ currentStageId: lanes[1]!.id, boardStageId: lanes[0]!.id }).where(eq(features.id, feature.id));
+  const [run] = await ctx.db.insert(agentRuns).values({
+    type: "pipeline", featureId: feature.id, stageId: lanes[0]!.id, agentProfileId: profile.id,
+    prompt: "work", status: "succeeded", executor: "runner", endedAt: new Date(),
+  }).returning();
+  await ctx.db.insert(featureMessages).values({ featureId: feature.id, text: "old lane follow up" });
+  await deliverQueuedMessage(ctx, run!.id);
+  const next = await ctx.db.select().from(agentRuns).where(eq(agentRuns.prompt, "old lane follow up"));
+  assert.equal(next.length, 1);
+  await ctx.db.update(agentRuns).set({ status: "cancelled", endedAt: new Date() }).where(eq(agentRuns.id, next[0]!.id));
+});
+
 test("idle sessions follow the project's archive window and can be restored", async (t) => {
   const { project, stages: projectStages } = await setupProject("Session retention");
   const { project: disabled, stages: disabledStages } = await setupProject("No automatic archive");
@@ -627,7 +691,7 @@ test("idle sessions follow the project's archive window and can be restored", as
     projectId?: string; card?: Partial<typeof features.$inferInsert>; run?: Partial<typeof agentRuns.$inferInsert>;
   } = {}) => {
     const card = await createFeature(options.projectId ?? project.id, title);
-    await ctx.db.update(features).set({ standalone: true, updatedAt: old, ...options.card }).where(eq(features.id, card.id));
+    await ctx.db.update(features).set({ updatedAt: old, ...options.card }).where(eq(features.id, card.id));
     await ctx.db.insert(agentRuns).values({
       type: "pipeline", featureId: card.id, agentProfileId: profile.id, prompt: "fixture",
       stageId: (options.projectId === disabled.id ? disabledStages : projectStages)[0]!.id,
@@ -648,7 +712,8 @@ test("idle sessions follow the project's archive window and can be restored", as
   const messaged = await session("Recent message");
   await ctx.db.insert(featureMessages).values({ featureId: messaged, text: "Recently delivered", status: "delivered", createdAt: ago(1) });
   await session("Workstream", { card: { kind: "coordinator" } });
-  await session("Pipeline card", { card: { currentStageId: projectStages[0]!.id } });
+  const unstarted = await createFeature(project.id, "Imported and never started");
+  await ctx.db.update(features).set({ updatedAt: old }).where(eq(features.id, unstarted.id));
   const alreadyArchived = await session("Manually archived", { card: { archivedAt: old } });
   const optOut = await session("Idle but opted out", { projectId: disabled.id });
 
@@ -751,6 +816,128 @@ test("files sent with a session's first message reach its workspace and its prom
   const inputs = (await readdir(workspace)).filter((name) => name.startsWith(".bento-input-"));
   assert.equal(inputs.length, 1, "the files are in one folder of the workspace");
   assert.equal(await readFile(path.join(workspace, inputs[0]!, "1-notes_one.txt"), "utf8"), "attached bytes");
+});
+
+test("files attached to a follow-up message wait for a run when the session has no workspace", { timeout: 90_000 }, async () => {
+  const { project } = await setupProject("Session follow-up files");
+  const started = await app.request(`/api/projects/${project.id}/sessions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ cli: "fake", model: "fake-session-followup", prompt: "First turn" }),
+  });
+  assert.equal(started.status, 201, await started.clone().text());
+  const { featureId, run: first } = (await started.json()) as { featureId: string; run: { id: string } };
+  assert.equal(await waitForRun(first.id), "succeeded");
+  await ctx.db.update(sandboxes).set({ status: "destroyed" }).where(eq(sandboxes.featureId, featureId));
+
+  const res = await app.request(`/api/features/${featureId}/message`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      text: "What is in this image?",
+      attachments: [{ name: "shot.png", mime: "image/png", data: Buffer.from("fake png").toString("base64") }],
+    }),
+  });
+  assert.equal(res.status, 201, await res.clone().text());
+  const { run } = (await res.json()) as { run: { id: string } };
+  assert.equal(await waitForRun(run.id), "succeeded");
+
+  const [message] = await ctx.db
+    .select({ inputFiles: featureMessages.inputFiles, status: featureMessages.status })
+    .from(featureMessages)
+    .where(eq(featureMessages.featureId, featureId));
+  assert.equal(message?.status, "delivered");
+  assert.equal(message?.inputFiles, null, "the stashed files are no longer waiting");
+  const workspace = ctx.worktrees.workspacePath(featureId);
+  const inputs = (await readdir(workspace)).filter((name) => name.startsWith(".bento-input-"));
+  assert.equal(inputs.length, 1, "the files are in one folder of the new workspace");
+  assert.equal(await readFile(path.join(workspace, inputs[0]!, "1-shot.png"), "utf8"), "fake png");
+  const prompt = await readFile(path.join(workspace, "fake-prompt.txt"), "utf8");
+  assert.match(prompt, /Attached files in your workspace/);
+  assert.match(prompt, /1-shot\.png/);
+});
+
+test("files attached while a session's run has no workspace yet wait for the next run", { timeout: 90_000 }, async () => {
+  const { project, stages } = await setupProject("Session queued files");
+  const feature = await createFeature(project.id, "Queued with a file");
+  const profile = await fakeProfile("queued-files-fake");
+  await ctx.db.update(features).set({ currentStageId: stages[0]!.id }).where(eq(features.id, feature.id));
+  const [first] = await ctx.db.insert(agentRuns).values({
+    type: "pipeline",
+    featureId: feature.id,
+    stageId: stages[0]!.id,
+    agentProfileId: profile.id,
+    prompt: "work",
+    status: "queued",
+    executor: "server",
+  }).returning();
+
+  const res = await app.request(`/api/features/${feature.id}/message`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      text: "Read this",
+      attachments: [{ name: "notes.txt", mime: "text/plain", data: Buffer.from("queued bytes").toString("base64") }],
+    }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(await res.json(), { queued: true });
+
+  await ctx.db.update(agentRuns).set({ status: "succeeded", endedAt: new Date() }).where(eq(agentRuns.id, first!.id));
+  await deliverQueuedMessage(ctx, first!.id);
+  let follow: { id: string } | undefined;
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline && !follow) {
+    const { runs } = await json<{ runs: { id: string }[] }>(await app.request(`/api/features/${feature.id}`));
+    follow = runs.find((r) => r.id !== first!.id);
+    if (!follow) await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  assert.ok(follow, "the queued message starts its own run");
+  assert.equal(await waitForRun(follow.id), "succeeded");
+
+  const workspace = ctx.worktrees.workspacePath(feature.id);
+  const inputs = (await readdir(workspace)).filter((name) => name.startsWith(".bento-input-"));
+  assert.equal(inputs.length, 1);
+  assert.equal(await readFile(path.join(workspace, inputs[0]!, "1-notes.txt"), "utf8"), "queued bytes");
+  const prompt = await readFile(path.join(workspace, "fake-prompt.txt"), "utf8");
+  assert.match(prompt, /1-notes\.txt/);
+});
+
+test("files attached before a live session starts reach its parked message", { timeout: 90_000 }, async () => {
+  const { project, stages } = await setupProject("Live parked files");
+  const feature = await createFeature(project.id, "Live with a file");
+  const profile = await fakeProfile("live-parked-files-fake");
+  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  const [first] = await ctx.db.insert(agentRuns).values({
+    type: "pipeline",
+    featureId: feature.id,
+    stageId: stages[0]!.id,
+    agentProfileId: profile.id,
+    prompt: "LIVE hello",
+    status: "queued",
+    executor: "server",
+  }).returning();
+
+  const res = await app.request(`/api/features/${feature.id}/message`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      text: "Read this",
+      attachments: [{ name: "shot.png", mime: "image/png", data: Buffer.from("live png").toString("base64") }],
+    }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(await res.json(), { queued: true });
+
+  await enqueueRun(ctx, first!.id);
+  assert.equal(await waitForRun(first!.id), "succeeded");
+  const transcript = await (await app.request(`/api/runs/${first!.id}/transcript`)).text();
+  assert.match(transcript, /Attached files in your workspace/);
+  assert.match(transcript, /1-shot\.png/);
+  const workspace = ctx.worktrees.workspacePath(feature.id);
+  const inputs = (await readdir(workspace)).filter((name) => name.startsWith(".bento-input-"));
+  assert.equal(inputs.length, 1);
+  assert.equal(await readFile(path.join(workspace, inputs[0]!, "1-shot.png"), "utf8"), "live png");
 });
 
 test("GET /api/projects/:id/artifacts aggregates pipeline cards without leaking content", async () => {
@@ -943,7 +1130,7 @@ test("a system note an earlier run of the card said is not said again", { timeou
         body: JSON.stringify({ featureId, agentProfileId: fake.id, prompt: "hello" }),
       }),
     );
-  const note = "pi does not support remote MCP servers yet, so this organization's MCP servers are not attached to this run.";
+  const note = "pi does not support remote MCP servers yet, so this organization's MCP servers are not attached to this agent.";
   const card = (featureId: string) => ({ featureId, swarmId: null, swarmTaskId: null });
   const first = await start(feature.id);
   assert.equal(await waitForRun(first.id), "succeeded");
@@ -1855,7 +2042,7 @@ test(
       const transcript = await (await app.request(`/api/runs/${orphan.id}/transcript`)).text();
       assert.match(
         transcript,
-        orphan === working ? /restarted while this run was working/ : /restarted before the agent started/,
+        orphan === working ? /restarted while the agent was working/ : /restarted before the agent started/,
         "the transcript says why the run ended",
       );
     }
@@ -2004,7 +2191,7 @@ test("a restart reattaches to a run still working in its sandbox", { timeout: 60
 
     const transcript = await (await app.request(`/api/runs/${running!.id}/transcript`)).text();
     assert.match(transcript, /reattached to the agent still working/, "the transcript says the run was followed");
-    assert.doesNotMatch(transcript, /so the run ended here/, "no interrupted close on a run that survived");
+    assert.doesNotMatch(transcript, /so it stopped here/, "no interrupted close on a run that survived");
     assert.equal(attached.length, 1, "recovery attached exactly once");
     assert.equal(attached[0]?.externalId, `bento-${feature.id}`, "the attach went to the run's own sandbox");
     // The run predates the column, so the reattached machine names the
@@ -2222,12 +2409,13 @@ test("a restart closes runs the sandbox cannot give back", { timeout: 60_000 }, 
       assert.equal(await waitForRun(run.id), "failed");
       const detail = await json<{ error: string | null }>(await app.request(`/api/runs/${run.id}`));
       assert.match(detail.error ?? "", /restart/);
-      const transcript = await (await app.request(`/api/runs/${run.id}/transcript`)).text();
-      assert.match(
-        transcript,
-        run === gone ? /restarted while this run was working/ : /restarted before the agent started/,
-        "the close still explains itself",
-      );
+      const explained = run === gone ? /restarted while the agent was working/ : /restarted before the agent started/;
+      // The line is written just after the status, so the status alone does not mean it is there.
+      let transcript = "";
+      for (const deadline = Date.now() + 10_000; Date.now() < deadline && !explained.test(transcript); await new Promise((r) => setTimeout(r, 50))) {
+        transcript = await (await app.request(`/api/runs/${run.id}/transcript`)).text();
+      }
+      assert.match(transcript, explained, "the close still explains itself");
     }
     assert.equal(asked, 1, "a run that had not reached running is never attached");
   } finally {
@@ -3301,6 +3489,19 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
   const old = await createFeature(project.id, "done last month");
   await createFeature(project.id, "untouched");
 
+  const [recentRow] = await ctx.db.select().from(features).where(eq(features.id, recent.id));
+  const newCard = (title: string, more: Partial<typeof features.$inferInsert>) => ({ projectId: project.id, pipelineId: recentRow!.pipelineId, title, ...more });
+  const [chat] = await ctx.db.insert(features).values(newCard("chat", { kind: "coordinator" })).returning();
+  const [coordinator] = await ctx.db.insert(projectCoordinators).values({ projectId: project.id }).returning();
+  const [workstream] = await ctx.db.insert(projectSessions).values({ projectId: project.id, featureId: chat!.id }).returning();
+  await ctx.db.insert(features).values([
+    newCard("filed and never started", {}),
+    newCard("also never started", {}),
+    newCard("a thread", { coordinatorId: coordinator!.id, projectSessionId: workstream!.id }),
+    newCard("a thread whose workstream was deleted", { coordinatorId: coordinator!.id }),
+    newCard("a thread on the board", { coordinatorId: coordinator!.id }),
+  ]);
+
   const [first, second] = projectStages;
   await ctx.db.insert(featureEvents).values([
     { featureId: recent.id, kind: "stage_moved", toStageId: first!.id, trigger: "manual", at: hoursAgo(2) },
@@ -3312,6 +3513,7 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
   for (const id of [recent.id, old.id]) {
     await ctx.db.update(features).set({ status: "done" }).where(eq(features.id, id));
   }
+  await ctx.db.update(features).set({ createdAt: daysAgo(40) }).where(eq(features.id, old.id));
   const run = (featureId: string, status: "succeeded" | "failed", endedAt: Date, costUsd: string | null, role: "stage" | "judge" = "stage") => ({
     type: "pipeline" as const,
     featureId,
@@ -3321,6 +3523,7 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
     status,
     executor: "server" as const,
     role,
+    queuedAt: endedAt,
     endedAt,
     costUsd,
   });
@@ -3332,16 +3535,17 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
     run(old.id, "succeeded", daysAgo(40), "4"),
   ]);
 
+  type Bar = "sessions" | "workstreams" | "threads" | "completed" | "created" | "stageMoves" | "runs";
   type Analytics = {
     window: { range: string; from: string; to: string; bucketUnit: string };
     totals: Record<string, number>;
     previous: Record<string, number>;
-    buckets: { start: string; completed: number; created: number; stageMoves: number; runs: number }[];
+    buckets: ({ start: string } & Record<Bar, number>)[];
     byStage: { stageId: string | null; name: string; movesIn: number; cardsNow: number }[];
     byFeature: { featureId: string; runs: number; costUsd: number | null; runsWithoutCost: number; stageMoves: number }[];
     bySwarm: unknown[];
   };
-  const sumOf = (a: Analytics, key: "completed" | "created" | "stageMoves" | "runs") =>
+  const sumOf = (a: Analytics, key: Bar) =>
     a.buckets.reduce((sum, b) => sum + b[key], 0);
 
   const month = await json<Analytics>(await app.request(`/api/projects/${project.id}/analytics`));
@@ -3350,7 +3554,10 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
   assert.deepEqual(
     month.totals,
     {
-      cardsCreated: 4,
+      sessions: 2,
+      workstreams: 1,
+      threads: 3,
+      cardsCreated: 9,
       cardsCompleted: 1,
       stageMoves: 3,
       stageMovesByHand: 1,
@@ -3367,9 +3574,10 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
   assert.equal(month.previous.cardsCompleted, 1, "the forty day old completion is in the window before");
   assert.equal(month.previous.runs, 1);
   assert.equal(month.previous.spendUsd, 4);
-  assert.equal(month.previous.cardsCreated, 0);
+  assert.equal(month.previous.cardsCreated, 1);
+  assert.equal(month.previous.sessions, 1);
   assert.ok(month.buckets.length === 30 || month.buckets.length === 31, `${month.buckets.length} day buckets, the first and last partial`);
-  for (const key of ["completed", "created", "stageMoves", "runs"] as const) {
+  for (const key of ["sessions", "workstreams", "threads", "completed", "created", "stageMoves", "runs"] as const) {
     const total = key === "completed" ? month.totals.cardsCompleted : key === "created" ? month.totals.cardsCreated : month.totals[key];
     assert.equal(sumOf(month, key), total, `the ${key} bars sum to the tile`);
   }
@@ -3418,7 +3626,8 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
   assert.equal(custom.totals.cardsCompleted, 1);
   assert.equal(custom.totals.runs, 1);
   assert.equal(custom.totals.spendUsd, 4);
-  assert.equal(custom.totals.cardsCreated, 0);
+  assert.equal(custom.totals.cardsCreated, 1);
+  assert.equal(custom.totals.sessions, 1, "the forty day old session");
   assert.equal(custom.totals.stageMoves, 0);
 
   const unknown = await app.request(`/api/projects/${project.id}/analytics?range=1y`);
@@ -3664,7 +3873,7 @@ test("resolve-conflicts starts the work agent on a conflicted pull request", { t
  * The push itself is tested in "the server pushes each repository the agent
  * committed in".
  */
-test("publishing on demand says what it needs before it can push", { timeout: 60_000 }, async () => {
+test("publishing on demand needs a branch, and no GitHub connection", { timeout: 60_000 }, async () => {
   const { project } = await setupProject("Manual publish");
   const feature = await createFeature(project.id, "Publish me by hand");
 
@@ -3673,9 +3882,10 @@ test("publishing on demand says what it needs before it can push", { timeout: 60
   assert.match(((await noBranch.json()) as { error: string }).error, /no branch yet/);
 
   await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
-  const noGithub = await app.request(`/api/features/${feature.id}/publish`, { method: "POST" });
-  assert.equal(noGithub.status, 409);
-  assert.match(((await noGithub.json()) as { error: string }).error, /Settings, GitHub/);
+  const noGithub = await json<{ published: unknown[]; pushed: unknown[] }>(
+    await app.request(`/api/features/${feature.id}/publish`, { method: "POST" }),
+  );
+  assert.deepEqual([noGithub.published, noGithub.pushed], [[], []], "no connection is not a refusal, and no commit is no push");
 });
 
 test("deleting an agent takes its runs with it", { timeout: 90_000 }, async () => {
@@ -3982,7 +4192,7 @@ test("a sandbox that will not die keeps its card", async () => {
     ctx.drivers.default.destroy = realDestroy;
   }
   assert.match(body.error, /the machine did not answer/, "the reason reaches the person, not just the log");
-  assert.match(body.error, /The card was not deleted/);
+  assert.match(body.error, /The session was not deleted/);
 
   assert.equal((await app.request(`/api/features/${feature.id}`)).status, 200, "nothing observable changed");
   const rows = await ctx.db.select().from(sandboxes).where(eq(sandboxes.featureId, feature.id));
@@ -5168,7 +5378,7 @@ test("a runner executes work the server holds for it", { timeout: 90_000 }, asyn
   assert.equal(claim.run.id, created.id);
   assert.equal(claim.agent?.cli, "fake");
   assert.equal(claim.repositories?.length, 1);
-  assert.match(claim.stagePrompt ?? "", /Runner feature/);
+  assert.match(claim.run.prompt, /Runner feature/);
 
   const second = (await (
     await app.request("/api/runner/claim", {
@@ -5615,7 +5825,7 @@ test("deleting the card a split came from is refused, and the parts survive", as
 
   const refused = await app.request(`/api/features/${parent.id}`, { method: "DELETE" });
   assert.equal(refused.status, 409);
-  assert.match(((await refused.json()) as { error: string }).error, /split into 1 other card/);
+  assert.match(((await refused.json()) as { error: string }).error, /split into 1 other session/);
   assert.equal(
     (await app.request(`/api/features/${part.id}`)).status,
     200,

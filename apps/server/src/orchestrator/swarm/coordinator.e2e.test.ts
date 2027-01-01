@@ -1180,7 +1180,7 @@ test("a worker cut off by its limit gives back the messages it was handed", asyn
 test("a run whose agent never started gives back the node messages its prompt took", async () => {
   const swarm = await makeSwarm({ status: "running" });
   const leaf = await makeTask(swarm.id, { title: "refused", status: "working" });
-  const refused = await runOn(swarm.id, leaf.id, "failed", "An agent from an earlier run of this task is still running");
+  const refused = await runOn(swarm.id, leaf.id, "failed", "An agent that worked on this task earlier is still running");
   const ran = await runOn(swarm.id, leaf.id, "failed", "the agent ran out of context");
   await db.update(agentRuns).set({ agentStartedAt: new Date() }).where(eq(agentRuns.id, ran.id));
   const now = new Date();

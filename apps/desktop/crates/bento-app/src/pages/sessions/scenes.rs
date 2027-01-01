@@ -127,7 +127,6 @@ fn outside_pipeline(s: &mut State) {
     o.can_publish = Some(true);
     if let Some(d) = o.detail.as_mut() {
         d.feature.current_stage_id = None;
-        d.feature.standalone = true;
     }
 }
 
@@ -228,8 +227,121 @@ fn agent_typed(s: &mut State, text: &str) {
     }
 }
 
+fn remote(project: &str, rows: Vec<ProjectSession>) -> crate::machines::RemoteGroup {
+    crate::machines::RemoteGroup { project_id: format!("remote-{project}"), project: project.into(), sessions: rows }
+}
+
+/// This Mac's sessions, then devbox's two projects, then the last list read from a machine that went away.
+fn machines(s: &mut State) {
+    base(s);
+    let devbox = vec![
+        remote("api", vec![
+            session("devbox-1", "Migrate the job queue to Postgres", "running", "Software Engineer", 120, 3, Some(4.12)),
+            session("devbox-2", "Profile the nightly import", "succeeded", "Software Engineer", 5400, 1, Some(0.66)),
+        ]),
+        remote("infra", vec![session("devbox-3", "Rotate the staging certificates", "succeeded", "Software Engineer", 2 * 86_400, 1, Some(0.21))]),
+    ];
+    let nas = vec![remote("media", vec![session("nas-1", "Transcode the archive to AV1", "running", "Software Engineer", 3 * 3600, 2, None)])];
+    crate::machines::sample(s, devbox, nas);
+    if let List::Ready(rows) = &mut s.sessions.list {
+        rows.truncate(3);
+    }
+}
+
+/// A composer with the machines in play for the open project, `cli` on `machine`.
+fn placed(s: &mut State, cli: &'static str, model: &str, machine: Option<&str>) {
+    base(s);
+    crate::machines::sample(s, Vec::new(), Vec::new());
+    crate::placement::sample(s, machine);
+    let mut c = Compose::new(Some((cli, model)));
+    c.prompt = rune::TextEdit::new("Profile the nightly import and find out why it takes four hours.");
+    s.sessions.compose = Some(c);
+}
+
+fn provisioning(s: &mut State, step: crate::placement::Step) {
+    placed(s, "claude-code", "claude-sonnet-5", Some("gpu"));
+    if let Some(c) = s.sessions.compose.as_mut() {
+        c.busy = !matches!(step, crate::placement::Step::Failed(_));
+    }
+    s.machines.provisions.insert(("gpu".into(), "bento".into()), crate::placement::Provision { step });
+}
+
+/// This Mac's session open, with machines in play: the Move to machine sheet's backdrop.
+pub(crate) fn machines_open(s: &mut State) {
+    machines(s);
+    crate::placement::sample(s, None);
+    open(s, "succeeded", false);
+}
+
+/// The list once "webhooks" moved to devbox: this Mac keeps a pointer, devbox has the
+/// session, and the row stays where it was with devbox's mark, open on devbox.
+pub(crate) fn moved_list(s: &mut State) {
+    machines_open(s);
+    if let List::Ready(rows) = &mut s.sessions.list
+        && let Some(r) = rows.iter_mut().find(|r| r.feature_id == "webhooks")
+    {
+        r.moved_to = Some("devbox".into());
+    }
+    let mut moved = sessions().into_iter().find(|r| r.feature_id == "webhooks").expect("fixture row");
+    moved.latest_run.status = RunStatus::Succeeded;
+    if let Some(groups) = s.machines.sessions.get_mut("devbox") {
+        groups.insert(0, crate::machines::RemoteGroup { project_id: "devbox-bento".into(), project: "bento".into(), sessions: vec![moved] });
+    }
+    if let Some(o) = s.sessions.open.as_mut() {
+        o.machine = Some("devbox".into());
+    }
+}
+
 pub const SCENES: &[Scene] = &[
     ("sessions/days", over_two_days),
+    ("machines/picker", |s| {
+        placed(s, "claude-code", "claude-sonnet-5", None);
+        s.machine_picker = true;
+    }),
+    ("machines/agent-not-ready", |s| {
+        placed(s, "opencode", "anthropic/claude-sonnet-5", None);
+        s.machine_picker = true;
+    }),
+    ("machines/agent-not-ready-chosen", |s| placed(s, "opencode", "anthropic/claude-sonnet-5", Some("devbox"))),
+    ("machines/cloning", |s| {
+        provisioning(s, crate::placement::Step::Cloning { repo: "bento".into(), phase: Some("Receiving objects".into()), percent: Some(45) })
+    }),
+    ("machines/clone-failed", |s| {
+        provisioning(s, crate::placement::Step::Failed(crate::placement::Failure::Said("This machine could not reach the repository's host. Check its network, then try again.".into())))
+    }),
+    ("machines/no-git-access", |s| provisioning(s, crate::placement::Step::Failed(crate::placement::Failure::NoAccess(crate::placement::GitAccess::sample("bento"))))),
+    ("machines/sessions-merged", |s| {
+        machines(s);
+        crate::placement::sample(s, None);
+        if let Some(groups) = s.machines.sessions.get_mut("devbox") {
+            groups.insert(0, crate::machines::RemoteGroup {
+                project_id: "devbox-bento".into(),
+                project: "bento".into(),
+                sessions: vec![session("devbox-4", "Speed up the board query", "running", "Software Engineer", 600, 2, Some(1.37))],
+            });
+        }
+    }),
+    ("sessions/machines", machines),
+    ("sessions/machines-open", |s| {
+        machines(s);
+        open(s, "running", true);
+        if let Some(o) = s.sessions.open.as_mut() {
+            o.machine = Some("devbox".into());
+            o.feature = "devbox-1".into();
+            if let Some(d) = o.detail.as_mut() {
+                d.feature.title = "Migrate the job queue to Postgres".into();
+            }
+        }
+    }),
+    ("sessions/machines-pushed", |s| {
+        machines(s);
+        open(s, "succeeded", false);
+        if let Some(o) = s.sessions.open.as_mut() {
+            o.machine = Some("gpu".into());
+            o.pushed = vec![bento_client::PushedBranch { name: "bento".into(), url: "https://github.com/acme/bento/compare".into() }];
+        }
+    }),
+    ("sessions/machines-open-local", machines_open),
     ("sessions/archived-footer", base),
     ("sessions/agent-menu", |s| agent_typed(s, "/agent-")),
     ("sessions/agent-menu-typed", |s| agent_typed(s, "/agent-re")),
@@ -333,7 +445,13 @@ pub const SCENES: &[Scene] = &[
     }),
     ("sessions/media-zoom", |s| {
         session_media(s);
-        s.media.zoomed = Some(crate::media::scenes::image(s, "shot", "board-header.png"));
+        let shot = crate::media::scenes::image(s, "shot", "board-header.png");
+        s.viewer.show(shot);
+    }),
+    ("sessions/media-zoom-page", |s| {
+        session_media(s);
+        let page = crate::media::scenes::page(s, "page", "landing-page-desktop.png");
+        s.viewer.show(page);
     }),
     ("sessions/sidebar-hidden", |s| {
         base(s);
@@ -442,6 +560,10 @@ pub const SCENES: &[Scene] = &[
         let mut c = Compose::new(Some(("claude-code", "claude-sonnet-5")));
         c.prompt = rune::TextEdit::new("Where does the login flow live, and why does it redirect twice?");
         s.sessions.compose = Some(c);
+    }),
+    ("sessions/compose-theme", |s| {
+        base(s);
+        crate::pages::settings::themes::design_with_agent(s);
     }),
     ("sessions/compose-free", |s| {
         base(s);
