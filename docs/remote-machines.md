@@ -21,7 +21,6 @@ Any Mac or Linux computer works. On that machine:
 2. **Sign in to the agents you want there.** Install each CLI and sign in once, for example by running `claude` or `codex`. Your sign ins stay on your own computer and are never copied, so the machine needs its own.
 
 3. **Give git access to your repositories.** You can leave this until Bento asks. The first time the machine may not read a repository, the app shows that machine's SSH public key: copy it, add it to your GitHub account, and press Try again. You do this once per machine. The machine makes the key itself (`~/.ssh/id_ed25519`, never replacing one that is there), and the private half never leaves it. A repository whose address on your computer is `https://` is then cloned over SSH. If the machine's git can already read your repositories, for example through `gh auth login` and `gh auth setup-git`, nothing is asked.
-4. **Connect GitHub (optional).** With git access alone, the machine pushes a session's branch and Bento gives you GitHub's page to open the pull request yourself. To let Bento and its agents open pull requests there, press the plus beside GitHub on the machine's card in Settings, Server, and paste a fine grained token with Contents and Pull requests write access. The token is kept encrypted on that machine. The one saved under Settings, GitHub is for this computer only and is not copied.
 
 4. **Start Bento there.**
 
@@ -51,6 +50,8 @@ Remote machines are a beta feature. Serving with `--remote` turns beta features 
 The server listens on loopback only, so nothing on the network can reach it, and SSH carries every request. Your SSH keys and config are used as they are: if `ssh you@devbox` works in Terminal without a password, the app can connect.
 
 **Bento app.** Turn on beta features, then open Settings, Server and press the plus. Type the SSH address (`you@devbox`, or `you@devbox:2222` for another SSH port), the Bento port if it is not 4400, and the token. The app opens `ssh -N -L` to the machine on a free local port, reconnects with backoff when the connection drops, and stops trying when the host key changed or the machine refused your keys, because only you can fix those. A first connection to a host trusts its key the way answering "yes" in Terminal would. Each server on the page has a heartbeat that follows a check every 15 seconds: it beats while the server answers and goes flat when it does not.
+
+**GitHub (optional).** With git access alone, the machine pushes a session's branch and Bento gives you GitHub's page to open the pull request yourself. To let Bento and its agents open pull requests there, press the plus beside GitHub on the machine's card in Settings, Server, and paste a fine grained token with Contents and Pull requests write access. The token is kept encrypted on that machine. The one saved under Settings, GitHub is for this computer only and is not copied.
 
 **Terminal.**
 
