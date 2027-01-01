@@ -150,8 +150,49 @@ fn tab(s: &mut State, tab: Tab) {
     s.review.tab = tab;
 }
 
+/// A command as Codex's app server sends it: named after the command, its item under `params`.
+fn codex(id: &str, command: &str, output: Option<&str>, exit: i64) -> AgentEvent {
+    let end = output.is_some();
+    let item = json!({"type": "commandExecution", "id": id, "command": command, "status": if end { "completed" } else { "inProgress" }, "aggregatedOutput": output, "exitCode": output.map(|_| exit)});
+    AgentEvent::Tool {
+        name: command.into(),
+        phase: if end { ToolPhase::End } else { ToolPhase::Start },
+        detail: Some(item["status"].clone()),
+        raw: Some(json!({"method": if end { "item/completed" } else { "item/started" }, "params": {"item": item}})),
+    }
+}
+
+fn codex_commands(s: &mut State) {
+    fixture(s);
+    let commands = [
+        ("c1", "/bin/zsh -lc \"sed -n '20,65p' src/i18n.md; sed -n '1,115p' src/components/EmailPreviewCard.tsx\"", "export function EmailPreviewCard() {}", 0),
+        ("c2", "/bin/zsh -lc 'mkdir -p src/messages\npython3 - <<PY\nimport json\nfrom pathlib import Path\nroot = Path(\"src/messages\")\nprint(json.dumps({\"languageMenu\": \"Choose language\"}))\nPY'", "{\"languageMenu\": \"Choose language\"}", 0),
+        ("c3", "/bin/zsh -lc 'pnpm typecheck'", "src/messages/es.ts(4,3): error TS2322", 2),
+    ];
+    let mut events = vec![
+        msg(MessageRole::User, "Move the Spanish copy into locale files."),
+        msg(MessageRole::Assistant, "The previews still hold inline Spanish strings. I'm moving those into the same locale files."),
+    ];
+    for (id, command, output, exit) in commands {
+        events.push(codex(id, command, None, exit));
+        events.push(codex(id, command, Some(output), exit));
+    }
+    if let Some(b) = s.transcript.blocks.first_mut() {
+        b.agent = "Codex".into();
+        b.entries = data::entries(&events);
+    }
+    s.review.pages = vec![RunPage::new("run-contributing", Some(1), 0, events, Vec::new())];
+    s.review.open.clear();
+}
+
 pub const SCENES: &[Scene] = &[
     ("drawer", fixture),
+    ("drawer/codex-commands", codex_commands),
+    ("drawer/codex-commands-open", |s| {
+        codex_commands(s);
+        s.review.open.insert("tools-0-2".into());
+        s.review.open.insert("tools-0-2-1".into());
+    }),
     ("drawer/media", |s| {
         fixture(s);
         let turn = crate::media::scenes::turn(s);
