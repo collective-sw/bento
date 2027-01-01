@@ -711,8 +711,13 @@ still does the push (`publishCard` in `orchestrator/publish-card.ts`,
 which the Create PR route calls too), so no GitHub credential enters a
 sandbox. Every session's run gets the same two variables as the
 coordinator and one command, `open_pull_request`, for its own card; the coordinator has it for any
-thread, and `list_pull_requests`. A refusal (no GitHub connection, no
-commits) is words the agent can act on. `feature_pull_requests` keeps
+thread, and `list_pull_requests`. A refusal (no
+commits, no access) is words the agent can act on. With no GitHub token the
+push goes out with the machine's own git (`orchestrator/machine-push.ts`: its
+SSH key, then https) and the answer is GitHub's page for opening the pull
+request, which a person presses. A server's token is its own: the desktop app
+saves one through that server's `/api/secrets`, and never copies this
+computer's. `feature_pull_requests` keeps
 what GitHub last said (`state`, `checks`, `mergeable`, `title`), and
 `GET /api/projects/:id/chat/pull-requests` answers from those rows,
 then asks GitHub about the open ones after its transaction commits

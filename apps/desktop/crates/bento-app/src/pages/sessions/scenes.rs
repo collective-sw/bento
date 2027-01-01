@@ -334,6 +334,14 @@ pub const SCENES: &[Scene] = &[
             }
         }
     }),
+    ("sessions/machines-pushed", |s| {
+        machines(s);
+        open(s, "succeeded", false);
+        if let Some(o) = s.sessions.open.as_mut() {
+            o.machine = Some("gpu".into());
+            o.pushed = vec![bento_client::PushedBranch { name: "bento".into(), url: "https://github.com/acme/bento/compare".into() }];
+        }
+    }),
     ("sessions/machines-open-local", machines_open),
     ("sessions/archived-footer", base),
     ("sessions/agent-menu", |s| agent_typed(s, "/agent-")),

@@ -639,6 +639,7 @@ pub fn send_message(s: &mut State) {
         return;
     }
     s.transcript.sending = true;
+    s.card.pushed.clear();
     s.conn.bus.spawn(move || {
         let result = c.message_feature(&feature, &text, &files, None).map_err(err);
         Msg::Sent { feature, text, result }
@@ -653,6 +654,7 @@ pub fn answer(s: &mut State, words: String) -> bool {
         return false;
     }
     s.transcript.sending = true;
+    s.card.pushed.clear();
     s.conn.bus.spawn(move || {
         let result = c.message_feature(&feature, &words, &[], None).map_err(err);
         Msg::Answered { feature, text: words, result }

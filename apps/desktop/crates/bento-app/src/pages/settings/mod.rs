@@ -110,6 +110,8 @@ pub enum Pending {
     RemoveTheme(String),
     Restart,
     RemoveMachine(String),
+    /// The GitHub token saved on a server, by the server's id.
+    DisconnectGithub(String),
 }
 
 pub struct Confirm {
@@ -671,6 +673,16 @@ fn nav(s: &State, t: &Tokens) -> El {
     n
 }
 
+pub fn confirm_github_disconnect(s: &mut State, machine: &str) {
+    s.settings.confirm = Some(Confirm {
+        title: format!("Disconnect GitHub on {}?", s.machines.name(machine)),
+        description: "Agents there can still push, and you open their pull requests on GitHub.".into(),
+        label: "Disconnect",
+        danger: true,
+        action: Pending::DisconnectGithub(machine.to_owned()),
+    });
+}
+
 fn confirm(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) {
     let Some(c) = &s.settings.confirm else { return };
     let busy = s.settings.busy;
@@ -690,6 +702,7 @@ fn confirm(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) {
             Pending::RemoveTheme(id) => themes::remove(s, &id),
             Pending::Restart => local::check_and_restart(s),
             Pending::RemoveMachine(id) => crate::machines::remove(s, &id),
+            Pending::DisconnectGithub(id) => crate::screens::github_access::disconnect(s, &id),
         }
     };
     let buttons = row()
@@ -965,6 +978,7 @@ const SCENES: &[Scene] = &[
     ("settings/local", fixtures::local),
     ("settings/local-changed", fixtures::local_changed),
     ("settings/servers", fixtures::servers),
+    ("settings/servers-github", fixtures::servers_github),
     ("settings/servers-none", fixtures::servers_none),
     ("settings/server-add", fixtures::server_add),
     ("settings/server-add-direct", fixtures::server_add_direct),

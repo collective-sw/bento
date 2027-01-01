@@ -92,6 +92,8 @@ pub struct Open {
     pulls_read_at: Option<Instant>,
     /// What the last publish said, when it did not simply work; true for a failure.
     pub notes: Vec<(String, bool)>,
+    /// What the last publish could push and not open.
+    pub pushed: Vec<bento_client::PushedBranch>,
     /// The `/agent-<name>` suggestions over the composer.
     pub agents: crate::agent_command::Menu,
 }
@@ -123,6 +125,7 @@ impl Open {
             pull_states: Vec::new(),
             pulls_read_at: None,
             notes: Vec::new(),
+            pushed: Vec::new(),
             agents: Default::default(),
         }
     }
@@ -584,7 +587,7 @@ pub(crate) fn open_on(s: &mut State, machine: Option<&str>, feature: &str) {
     page!(s).diff = drawer::changes::wrapped(DiffState::default());
     load_detail(s, feature);
     load_changes(s, feature);
-    spawn(s, |c| Msg::CanPublish(c.github_status().ok().map(|g| g.can_publish)));
+    spawn(s, |c| Msg::CanPublish(c.github_status().ok().map(|g| g.can_publish || g.can_push)));
 }
 
 pub fn publish(s: &mut State) {
@@ -594,6 +597,7 @@ pub fn publish(s: &mut State) {
     }
     o.publishing = true;
     o.notes.clear();
+    o.pushed.clear();
     let feature = o.feature.clone();
     if spawn(s, move |c| Msg::Published { result: c.publish_feature(&feature).map_err(err), feature }) {
         s.toast("Creating the pull request. It will show up here shortly.");
@@ -773,6 +777,7 @@ pub fn send(s: &mut State) {
     let Some(o) = page!(s).open.as_mut() else { return };
     o.busy = true;
     o.problem = None;
+    o.pushed.clear();
     let feature = o.feature.clone();
     let spawned = match (agent, thread, session, project) {
         (Some((id, name)), true, Some(session), Some(project)) => spawn(s, move |c| {
@@ -805,6 +810,7 @@ pub fn answer(s: &mut State, words: String) -> bool {
     let Some(o) = page!(s).open.as_mut().filter(|o| !o.busy) else { return false };
     o.busy = true;
     o.problem = None;
+    o.pushed.clear();
     let feature = o.feature.clone();
     let sent = spawn(s, move |c| Msg::Answered { result: c.message_feature(&feature, &words, &[], None).map_err(err), feature, text: words });
     if !sent && let Some(o) = page!(s).open.as_mut() {
@@ -1069,6 +1075,7 @@ pub fn apply(s: &mut State, m: Msg) {
             if let Some(o) = page!(s).open.as_mut().filter(|o| o.feature == feature) {
                 o.publishing = false;
                 o.notes = crate::screens::card::pulls::publish_notes(&p);
+                o.pushed = p.pushed.clone();
                 // Merge rather than replace: a repository with no new commits is not in this answer.
                 if let Some(d) = o.detail.as_mut() {
                     for pr in &p.published {

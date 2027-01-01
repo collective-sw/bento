@@ -68,6 +68,9 @@ pub struct MachineInfo {
     pub sandbox_driver: String,
     #[serde(default)]
     pub remote_access: bool,
+    /// It holds a GitHub token, so it can open pull requests. None on a server too old to say.
+    #[serde(default)]
+    pub can_publish: Option<bool>,
     #[serde(default)]
     pub data_dir_free_bytes: Option<u64>,
     #[serde(default)]
