@@ -243,7 +243,7 @@ const STATE_UNLESS_SAME_NUMBER = sql`case when ${featurePullRequests.number} = e
 
 /** Why a branch whose pull request merged is not published again. */
 export function mergedPullRequestRefusal(number: number): string {
-  return `pull request #${number} was already merged, so there is nothing to update. Changes an agent makes on this card from now on go on a new branch from the base, which gets its own pull request; commits made here since the merge stay on this branch and have to be carried over.`;
+  return `pull request #${number} was already merged, so there is nothing to update. Changes an agent makes on this session from now on go on a new branch from the base, which gets its own pull request; commits made here since the merge stay on this branch and have to be carried over.`;
 }
 
 const MERGED_READ_TIMEOUT_MS = 8000;
@@ -340,7 +340,7 @@ export async function publishFeatureBranches(
     body: defaultFeaturePullRequestBody(args.featureTitle, args.template ?? null, options.draft === true),
     repositories: args.repositories.filter((repo) => !skipped.has(repo.name)),
     protectedBranchRefusal: (branch) =>
-      `the card's branch is named ${branch}, which is a protected branch. Rename the feature branch, then run again.`,
+      `the session's branch is named ${branch}, which is a protected branch. Rename the feature branch, then run again.`,
     ...options,
     /**
      * The lease is the commit Bento last pushed, so anyone else's commit

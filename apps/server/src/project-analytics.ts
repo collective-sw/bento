@@ -3,7 +3,7 @@ import type { PgColumn } from "drizzle-orm/pg-core";
 import type { Db } from "@bento/db";
 import { agentRuns, featureEvents, features, pipelines, projectSessions, stages, swarms } from "@bento/db";
 import { TERMINAL_RUN_STATUSES } from "@bento/core";
-import { IS_SESSION, IS_THREAD } from "./usage-summary.js";
+import { IS_SESSION, IS_THREAD, SESSION_STARTED_AT } from "./usage-summary.js";
 
 /**
  * The Analytics page's figures. All cover one window, [from, to), and the
@@ -179,7 +179,8 @@ function stageMovesOfProject(projectId: string) {
 /** Every conversation started in the project, by the kind a person calls it. */
 function conversationsOfProject(projectId: string) {
   return sql`
-    select ${features.createdAt} as at, case when ${IS_THREAD} then 'thread' else 'session' end as kind
+    select case when ${IS_THREAD} then ${features.createdAt} else ${SESSION_STARTED_AT} end as at,
+      case when ${IS_THREAD} then 'thread' else 'session' end as kind
     from ${features}
     where ${features.projectId} = ${projectId} and (${IS_THREAD} or ${IS_SESSION})
     union all

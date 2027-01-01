@@ -61,19 +61,15 @@ export function quietRunMessage(label: string): string {
 
 /**
  * Whether a live session stays open after a turn: only a successful turn of
- * ordinary work on a manual stage or a session card. An automatic stage must
- * finish for its gate, and a rebase run's finish triggers the push. idleSec 0
+ * ordinary work, since a rebase run's finish triggers the push. idleSec 0
  * disables.
  */
 export function shouldHoldLiveSession(input: {
   ok: boolean;
   role: string;
-  gateType: string;
   idleSec: number;
-  session?: boolean;
 }): boolean {
-  const waitsForAPerson = input.session === true || input.gateType === "manual";
-  return input.ok && input.role === "stage" && waitsForAPerson && input.idleSec > 0;
+  return input.ok && input.role === "stage" && input.idleSec > 0;
 }
 
 /** How long a held session waits on a machine that costs nothing to keep awake. */
@@ -175,7 +171,7 @@ export function agentRunPrompt(input: AgentRunPromptInput): string {
   const parts = [input.stagePrompt];
   const compacted = input.compacted?.trim();
   if (compacted) {
-    parts.push("", "Previous conversation on this card, compacted:", compacted);
+    parts.push("", "Previous conversation on this session, compacted:", compacted);
   }
   parts.push("", "User follow-up:", followUp);
   return parts.join("\n");

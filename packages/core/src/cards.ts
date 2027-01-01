@@ -2,8 +2,8 @@
 
 export function parentDeleteRefusal(children: number): string {
   return children === 1
-    ? "This card was split into 1 other card. Delete or finish that card first."
-    : `This card was split into ${children} other cards. Delete or finish those cards first.`;
+    ? "This session was split into 1 other session. Delete or finish that session first."
+    : `This session was split into ${children} other sessions. Delete or finish those sessions first.`;
 }
 
 /**

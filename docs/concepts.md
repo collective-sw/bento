@@ -36,7 +36,7 @@ A sandbox is a process on your machine with no isolation (the desktop app's defa
 
 ## Spend
 
-Spend is the model cost the tool reports, recorded per card and per project. The app's Analytics page shows it with agent runs over the last month by default or any window up to three years. Only Claude Code and pi report cost. Totals include a count of unmeasured runs; unmeasured runs are not treated as zero cost.
+Spend is the model cost the tool reports, recorded per session and per project. The app's Analytics page shows it with agent runs over the last month by default or any window up to three years. Only Claude Code and pi report cost. Totals include a count of unmeasured runs; unmeasured runs are not treated as zero cost.
 
 ## Security
 

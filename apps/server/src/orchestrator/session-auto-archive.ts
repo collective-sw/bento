@@ -1,4 +1,4 @@
-import { and, eq, gt, gte, inArray, isNull, lt, notExists, or, sql } from "drizzle-orm";
+import { and, eq, exists, gt, gte, inArray, isNull, lt, notExists, or, sql } from "drizzle-orm";
 import { agentRuns, featureMessages, features, projects } from "@bento/db";
 import type { AppContext } from "../context.js";
 import { ACTIVE_RUN_STATUSES } from "./start-run.js";
@@ -8,10 +8,10 @@ export async function archiveIdleSessions(ctx: AppContext, now = new Date()): Pr
   const eligible = and(
     gt(projects.sessionAutoArchiveDays, 0),
     eq(features.kind, "card"),
-    eq(features.standalone, true),
-    isNull(features.currentStageId),
     isNull(features.archivedAt),
     lt(features.updatedAt, cutoff),
+    // One no agent has worked, such as an imported Linear issue, is waiting and not idle.
+    exists(ctx.db.select({ id: agentRuns.id }).from(agentRuns).where(eq(agentRuns.featureId, features.id))),
     notExists(ctx.db.select({ id: agentRuns.id }).from(agentRuns).where(and(
       eq(agentRuns.featureId, features.id),
       or(inArray(agentRuns.status, ACTIVE_RUN_STATUSES), gte(agentRuns.queuedAt, cutoff), gte(agentRuns.endedAt, cutoff)),

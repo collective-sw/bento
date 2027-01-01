@@ -205,7 +205,7 @@ fn roster(s: &State, t: &Tokens, k: &Kit) -> El {
                 let remove = move |s: &mut State, _: &mut Tx| {
                     s.settings.confirm = Some(Confirm {
                         title: format!("Remove {name}?"),
-                        description: "Its transcripts go with it, and that cannot be undone. Board stages and swarms using it will need another agent. Cards keep their history.".into(),
+                        description: "Its transcripts go with it, and that cannot be undone. Board stages and swarms using it will need another agent. Sessions keep their history.".into(),
                         label: "Remove agent",
                         danger: true,
                         action: Pending::RemoveProfile(id.clone()),

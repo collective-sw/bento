@@ -21,9 +21,9 @@ export const MAX_CHILDREN_PER_CARD = 20;
  */
 export const MAX_PARENT_DEPTH = 3;
 
-export const PARENT_NOT_FOUND = "that card is not in this project";
-export const PARENT_TOO_DEEP = `cards can only be split ${MAX_PARENT_DEPTH} levels deep`;
-export const PARENT_FULL = `that card already has ${MAX_CHILDREN_PER_CARD} children, which is the limit`;
+export const PARENT_NOT_FOUND = "that session is not in this project";
+export const PARENT_TOO_DEEP = `sessions can only be split ${MAX_PARENT_DEPTH} levels deep`;
+export const PARENT_FULL = `that session already has ${MAX_CHILDREN_PER_CARD} children, which is the limit`;
 
 /**
  * Why a card may not be given this parent, or null. The caller has already

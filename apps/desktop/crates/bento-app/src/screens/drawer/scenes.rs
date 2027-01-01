@@ -29,7 +29,7 @@ new file mode 100644
 diff --git a/README.md b/README.md
 --- a/README.md
 +++ b/README.md
-@@ -12,4 +12,5 @@ Bento runs coding agents against cards on a board.
+@@ -12,4 +12,5 @@ Bento runs coding agents against sessions on a board.
  ## Development
 
 -See the docs folder.
@@ -89,7 +89,7 @@ fn fixture(s: &mut State) {
         call("t1", "Read", json!({"file_path": "CONTRIBUTING.md"})),
         result("t1", "<tool_use_error>File does not exist.</tool_use_error>", true),
         call("t2", "Read", json!({"file_path": "README.md"})),
-        result("t2", "# Bento\n\nBento runs coding agents against cards on a board.\n\n## Development\n\nSee the docs folder.", false),
+        result("t2", "# Bento\n\nBento runs coding agents against sessions on a board.\n\n## Development\n\nSee the docs folder.", false),
         call("t3", "Bash", json!({"command": "pnpm test --run", "description": "Run the tests"})),
         result("t3", "Test Files  41 passed (41)\n     Tests  412 passed (412)", false),
         call("t4", "Write", json!({"file_path": "CONTRIBUTING.md", "content": "# Contributing\n..."})),

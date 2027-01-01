@@ -226,7 +226,7 @@ async function capture(ctx: AppContext, args: CaptureArgs): Promise<void> {
       latest.size === data.byteLength &&
       latest.content === data.toString("utf8")
     ) {
-      // Already on the card, but the file still leaves the artifacts
+      // Already on the session, but the file still leaves the artifacts
       // directory, or every later run would read it again.
       if (candidate.fromArtifactDir) captured.push({ abs: candidate.abs });
       continue;

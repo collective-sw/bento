@@ -59,12 +59,12 @@ Commands
                        Keep your projects, settings, and credentials.
   repos [list]         Repositories the project spans, one per line.
   repos add <path> [--setup <cmd>] [--test <cmd>] [--base-branch <branch>]
-                       Add a checkout. A card's workspace then holds a
+                       Add a checkout. A session's workspace then holds a
                        worktree of each, side by side, so a change across
-                       two of them is still one card.
+                       two of them is still one session.
   repos set <name> [--setup <cmd>] [--test <cmd>] [--base-branch <branch>]
                        Change what a repository installs, how its work is
-                       checked, or the branch cards start from. Pass an
+                       checked, or the branch sessions start from. Pass an
                        empty string to clear a command, or to detect the
                        base branch from the checkout again.
   repos remove <name>  Remove one. A project keeps at least one.
@@ -78,7 +78,7 @@ Commands
                        model, and the skill. Prints to stdout with no file.
   agents import <file> Apply one. Agents are matched by name, so importing
                        twice edits rather than duplicating.
-  spend                Agent spend for the project, one line per card.
+  spend                Agent spend for the project, one line per session.
   sessions             Conversations in the project, newest activity first.
   mcp [list]           MCP servers agents can call, one per line.
   mcp add <name> --url <url> [--key <value>]
@@ -118,7 +118,7 @@ Options
                        repository installs the toolchain it needs.
   --test <cmd>         Shell the agent is told to run to check its work.
   --base-branch <branch>
-                       Branch cards start from and open pull requests
+                       Branch sessions start from and open pull requests
                        against. Without it, bento uses the repository's
                        default (origin/HEAD, then main or master).
   --skill <text>       The agent's operating instructions, sent with every
@@ -146,7 +146,7 @@ Examples
       your local checkouts. Your code and agent keys stay here.
 
   bento repos add ../api --project Checkout
-      Make the project span a second repository. Cards then get a
+      Make the project span a second repository. Sessions then get a
       worktree of each.
 
   bento agents export team-agents.yaml

@@ -14,7 +14,6 @@ export interface UsageSummary {
   sessions: number;
   threads: number;
   workstreams: number;
-  cards: number;
   swarms: number;
   runs: UsageRuns[];
 }
@@ -32,13 +31,16 @@ export interface UsageRuns {
 
 /** A conversation a workstream started. */
 export const IS_THREAD = or(isNotNull(features.coordinatorId), isNotNull(features.projectSessionId))!;
-/** A conversation a person started on its own, not a card and not a thread. */
+/** A conversation a person started on its own, not a thread. One no agent has worked, such as an imported Linear issue, was not started. */
 export const IS_SESSION = and(
-  eq(features.standalone, true),
   ne(features.kind, "coordinator"),
   isNull(features.coordinatorId),
   isNull(features.projectSessionId),
+  sql`exists (select 1 from agent_runs r where r.feature_id = ${features.id})`,
 )!;
+
+/** When a session started: its first run, because one filed earlier waits for it. */
+export const SESSION_STARTED_AT = sql`(select min(r.queued_at) from agent_runs r where r.feature_id = ${features.id})`;
 
 /** The longest window one request may count, so a stale client cannot ask for everything at once. */
 export const MAX_USAGE_DAYS = 31;
@@ -66,21 +68,19 @@ export async function usageSummary(db: Db, visible: SQL | undefined, from: Date,
     sessions: 0,
     threads: 0,
     workstreams: 0,
-    cards: 0,
     swarms: 0,
     runs: [],
   };
   if (projectIds.length === 0) return empty;
 
-  const created = (at: PgColumn) => and(gte(at, from), lt(at, to));
-  const ofCards = and(inArray(features.projectId, projectIds), ne(features.kind, "coordinator"), created(features.createdAt));
-  const countWhere = async (where: SQL | undefined) =>
-    Number((await db.select({ n: count() }).from(features).where(and(ofCards, where)))[0]?.n ?? 0);
+  const created = (at: PgColumn | SQL) => sql`${at} >= ${from} and ${at} < ${to}`;
+  const ofCards = and(inArray(features.projectId, projectIds), ne(features.kind, "coordinator"));
+  const countWhere = async (...where: (SQL | undefined)[]) =>
+    Number((await db.select({ n: count() }).from(features).where(and(ofCards, ...where)))[0]?.n ?? 0);
 
-  const [sessions, threads, cards, workstreams, swarmCount, runRows] = await Promise.all([
-    countWhere(IS_SESSION),
-    countWhere(IS_THREAD),
-    countWhere(and(eq(features.standalone, false), isNull(features.coordinatorId), isNull(features.projectSessionId))),
+  const [sessions, threads, workstreams, swarmCount, runRows] = await Promise.all([
+    countWhere(IS_SESSION, created(SESSION_STARTED_AT)),
+    countWhere(IS_THREAD, created(features.createdAt)),
     db
       .select({ n: count() })
       .from(projectSessions)
@@ -119,7 +119,6 @@ export async function usageSummary(db: Db, visible: SQL | undefined, from: Date,
     ...empty,
     sessions,
     threads,
-    cards,
     workstreams,
     swarms: swarmCount,
     runs: runRows

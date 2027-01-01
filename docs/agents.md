@@ -18,7 +18,7 @@ An agent is a harness, a model, and a skill. Tools differ in how you can talk to
 - **Personal subscription**: account connections under **Settings, Agents, Subscriptions**. Applies to matching models on runs you start; see [setup and limits](#personal-account-connections). Other local login-sharing options are described in the per-tool notes.
 - **Steer**: what happens to a message you send while the agent works. Yes means it reaches the turn already running. Queued means it waits in the same session for the current turn to end. "Next run" means it waits for the run to end and starts a new one, resuming the conversation where the tool can.
 - **Interrupt**: Stop ends only the current turn, and the agent waits for your next message in the same session. Where it is No, Stop ends the run.
-- **Questions**: the agent can ask you a question on the card and wait for your answer.
+- **Questions**: the agent can ask you a question on the session and wait for your answer.
 - **Cost**: whether the tool reports a price for the run. "Tokens only" means it reports token counts and no price.
 - Interrupt and questions apply to a session's runs (see [Talking to a working agent](#talking-to-a-working-agent)). A Codex profile with `codex exec` flags, or an opencode profile with extra arguments, runs the one-shot command: no steering, interrupt or questions, messages wait for the next run, and opencode reports no tokens.
 - Credentials for each tool are set under **Settings, Agents**.
@@ -103,7 +103,7 @@ Import matches by name, and leaves agents the file does not mention unchanged.
 
 ## Talking to a working agent
 
-The card composer accepts input during runs. Behavior by tool:
+The session composer accepts input during runs. Behavior by tool:
 
 - **pi:** message delivered after the current tool call (steering). The session stays open after a turn.
 - **Claude Code:** message queued, and runs as one more turn in the same session after the current one. The session stays open.
@@ -114,7 +114,7 @@ The card composer accepts input during runs. Behavior by tool:
 
 If the session is unavailable (sandbox recreated or CLI session lost), Bento starts a new run with the same instructions and compacted transcript.
 
-**Stop** on a tool without interrupts terminates the run immediately. Pending messages remain queued on the card.
+**Stop** on a tool without interrupts terminates the run immediately. Pending messages remain queued on the session.
 
 **Stop interrupts, and never ends the run (Claude Code, Codex, opencode and pi):** while the agent is working, Stop ends its current turn, as Escape does in a terminal, and the agent does no more work. It then waits for your next message, which continues the same session; while it waits, Stop has nothing to stop and rests. If nothing is sent within the idle window, the run closes as stopped (not failed). What the agent did before the stop still counts: its cost is recorded, and its commits stay on the branch. The sandbox is kept, and your next message continues the same session in a new run. This applies to a session's runs; Stop on a judge or a conflict resolution run ends it. For other tools, Stop ends the run at once: Cursor's headless mode, which Bento runs, takes no input once started, so the next message resumes its chat in a new run.
 

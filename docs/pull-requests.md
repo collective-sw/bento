@@ -6,7 +6,7 @@ Agents commit in the sandbox. GitHub publication is a separate server-side step.
 
 A session's agent opens its pull request itself when you ask it to. The **Create PR** button publishes the current commits at any time. Either way the server pushes the branch and opens or updates one pull request per repository with commits.
 
-A new card starts from the repository's configured base branch, not whichever branch is checked out on the host. Worktree-based sandboxes fetch `origin/<base>` before creating the branch. Repositories without an origin use the local base branch. Your own local base branch is never moved. If the fetch fails and the repository has a local copy of the base branch, the card starts from the last fetched copy and its conversation says it may be behind. Without a local copy, setup stops with an error instead of inheriting unrelated commits. Existing card worktrees retain their commits and unfinished work.
+A new session starts from the repository's configured base branch, not whichever branch is checked out on the host. Worktree-based sandboxes fetch `origin/<base>` before creating the branch. Repositories without an origin use the local base branch. Your own local base branch is never moved. If the fetch fails and the repository has a local copy of the base branch, the session starts from the last fetched copy and its conversation says it may be behind. Without a local copy, setup stops with an error instead of inheriting unrelated commits. Existing session worktrees retain their commits and unfinished work.
 
 The base branch is set when a repository is added, in the app. Left blank, Bento reads it from the checkout: what `origin/HEAD` points at, then `main` or `master`, then the branch that is checked out. Change it later beside the repository's setup and test commands; clearing it reads the checkout's default again.
 
@@ -14,9 +14,9 @@ Bento pushes nothing in between. The agent runs the same step again to push late
 
 Open pull requests are listed by repository. Untouched repositories are skipped.
 
-## Idle cards
+## Idle sessions
 
-A card that nobody has run, moved, or changed for five days gives its sandbox back. Nothing on it is lost: only the container goes, and the card's worktree stays on your computer as it is. Finished and cancelled cards release their sandbox when they finish.
+A session that nobody has run, moved, or changed for five days gives its sandbox back. Nothing on it is lost: only the container goes, and the session's worktree stays on your computer as it is. Finished and cancelled sessions release their sandbox when they finish.
 
 ## Swarm pull requests
 

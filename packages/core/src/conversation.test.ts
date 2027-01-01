@@ -78,7 +78,7 @@ test("a cold follow-up carries the stage prompt, compacted history, and the new 
     compacted: "you: ship it\nagent: committed",
   });
   assert.match(prompt, /^Implement the feature from the card\./);
-  assert.match(prompt, /Previous conversation on this card, compacted:/);
+  assert.match(prompt, /Previous conversation on this session, compacted:/);
   assert.match(prompt, /you: ship it/);
   assert.match(prompt, /agent: committed/);
   assert.match(prompt, /User follow-up:\nAlso handle the empty case\.$/);
@@ -142,22 +142,13 @@ test("compactTranscript skips empty turns", () => {
   );
 });
 
-test("a live session holds only a successful turn on a manual stage", () => {
-  assert.equal(shouldHoldLiveSession({ ok: true, role: "stage", gateType: "manual", idleSec: 90 }), true);
-  assert.equal(shouldHoldLiveSession({ ok: true, role: "stage", gateType: "auto", idleSec: 90 }), false);
-  assert.equal(shouldHoldLiveSession({ ok: false, role: "stage", gateType: "manual", idleSec: 90 }), false);
-  assert.equal(shouldHoldLiveSession({ ok: true, role: "judge", gateType: "manual", idleSec: 90 }), false);
+test("a live session holds only after a successful turn of ordinary work", () => {
+  assert.equal(shouldHoldLiveSession({ ok: true, role: "stage", idleSec: 90 }), true);
+  assert.equal(shouldHoldLiveSession({ ok: false, role: "stage", idleSec: 90 }), false);
+  assert.equal(shouldHoldLiveSession({ ok: true, role: "judge", idleSec: 90 }), false);
   // A rebase run's finish triggers the force push, so it is never held.
-  assert.equal(shouldHoldLiveSession({ ok: true, role: "rebase", gateType: "manual", idleSec: 90 }), false);
-  assert.equal(shouldHoldLiveSession({ ok: true, role: "stage", gateType: "manual", idleSec: 0 }), false);
-});
-
-/** A session's stage is only bookkeeping: its gate must not decide the hold. */
-test("a session holds its agent whatever gate its bookkeeping stage has", () => {
-  assert.equal(shouldHoldLiveSession({ ok: true, role: "stage", gateType: "auto", idleSec: 90, session: true }), true);
-  assert.equal(shouldHoldLiveSession({ ok: false, role: "stage", gateType: "auto", idleSec: 90, session: true }), false);
-  assert.equal(shouldHoldLiveSession({ ok: true, role: "stage", gateType: "auto", idleSec: 0, session: true }), false);
-  assert.equal(shouldHoldLiveSession({ ok: true, role: "stage", gateType: "auto", idleSec: 90, session: false }), false);
+  assert.equal(shouldHoldLiveSession({ ok: true, role: "rebase", idleSec: 90 }), false);
+  assert.equal(shouldHoldLiveSession({ ok: true, role: "stage", idleSec: 0 }), false);
 });
 
 test("a held session waits half an hour on this machine and ninety seconds in a hosted sandbox", () => {

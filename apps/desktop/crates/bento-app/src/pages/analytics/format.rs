@@ -133,20 +133,18 @@ pub enum Series {
     Workstreams,
     Threads,
     Completed,
-    Created,
     StageMoves,
 }
 
 impl Series {
-    pub const ALL: [Series; 6] = [Series::Sessions, Series::Workstreams, Series::Threads, Series::Completed, Series::Created, Series::StageMoves];
+    pub const ALL: [Series; 5] = [Series::Sessions, Series::Workstreams, Series::Threads, Series::Completed, Series::StageMoves];
 
     pub fn label(self) -> &'static str {
         match self {
             Series::Sessions => "Sessions",
             Series::Workstreams => "Workstreams",
             Series::Threads => "Threads",
-            Series::Completed => "Cards completed",
-            Series::Created => "Cards created",
+            Series::Completed => "Sessions completed",
             Series::StageMoves => "Stage moves",
         }
     }
@@ -157,8 +155,7 @@ impl Series {
             Series::Sessions => format!("session{s}"),
             Series::Workstreams => format!("workstream{s}"),
             Series::Threads => format!("thread{s}"),
-            Series::Completed => format!("card{s} completed"),
-            Series::Created => format!("card{s} created"),
+            Series::Completed => format!("session{s} completed"),
             Series::StageMoves => format!("stage move{s}"),
         }
     }
@@ -170,7 +167,6 @@ impl Series {
             Series::Workstreams => t.workstreams,
             Series::Threads => t.threads,
             Series::Completed => t.cards_completed,
-            Series::Created => t.cards_created,
             Series::StageMoves => t.stage_moves,
         }
     }
@@ -181,7 +177,6 @@ impl Series {
             Series::Workstreams => b.workstreams,
             Series::Threads => b.threads,
             Series::Completed => b.completed,
-            Series::Created => b.created,
             Series::StageMoves => b.stage_moves,
         }
     }

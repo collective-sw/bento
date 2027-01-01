@@ -16,7 +16,7 @@ import { ACTIVE_RUN_STATUSES } from "./start-run.js";
 /** A card's sandbox goes after this long with nothing happening on the card. */
 export const CARD_SANDBOX_IDLE_MS = 5 * 24 * 60 * 60 * 1000;
 
-export const IDLE_WORK_COMMIT_MESSAGE = "Save uncommitted work before Bento released this card's idle sandbox";
+export const IDLE_WORK_COMMIT_MESSAGE = "Save uncommitted work before Bento released this session's idle sandbox";
 
 /** What a test puts in place of GitHub. Production passes nothing. */
 export interface IdleCardPushOptions {
@@ -27,7 +27,7 @@ export interface IdleCardPushOptions {
 /** The branch could not be pushed, so the machine is its only copy and stays. */
 export class CardBranchNotSaved extends Error {
   constructor(featureId: string, reason: string) {
-    super(`card ${featureId}'s branch is not on GitHub: ${reason}`);
+    super(`session ${featureId}'s branch is not on GitHub: ${reason}`);
     this.name = "CardBranchNotSaved";
   }
 }
@@ -62,7 +62,7 @@ export async function reapIdleCardSandboxes(
       // A machine somebody started using in between is not a failure; the
       // next sweep asks again.
       if (err instanceof SandboxInUse) continue;
-      console.warn(`could not release the idle sandbox of card ${featureId}:`, err);
+      console.warn(`could not release the idle sandbox of session ${featureId}:`, err);
       ctx.analytics?.captureException(err, null, null, { feature_id: featureId, source: "card_idle_reap" });
     }
   }
@@ -103,15 +103,15 @@ export async function reapIdleCardSandbox(
   return ctx.db.transaction(async (tx) => {
     await tx.select({ id: features.id }).from(features).where(eq(features.id, featureId)).for("update");
     if (!(await cardIdleSince(tx, featureId, cutoff))) {
-      console.log(`card ${featureId} was used while its branch was being saved; keeping its sandbox`);
+      console.log(`session ${featureId} was used while its branch was being saved; keeping its sandbox`);
       return false;
     }
     const fresh = (await liveCardSandboxes(tx, featureId)).filter((row) => asked.has(row.id));
     let released = false;
     for (const row of fresh) {
-      if (!(await destroyAndConfirm(ctx, row, `idle card ${featureId}`))) continue;
+      if (!(await destroyAndConfirm(ctx, row, `idle session ${featureId}`))) continue;
       await tx.update(sandboxes).set({ status: "destroyed" }).where(and(eq(sandboxes.id, row.id), eq(sandboxes.generation, row.generation)));
-      console.log(`released sandbox ${row.externalId} of card ${featureId}, idle since before ${cutoff.toISOString()}`);
+      console.log(`released sandbox ${row.externalId} of session ${featureId}, idle since before ${cutoff.toISOString()}`);
       released = true;
     }
     return released;
@@ -192,7 +192,7 @@ async function saveCardBranch(
 
   let [feature] = await ctx.db.select().from(features).where(eq(features.id, featureId)).limit(1);
   if (!feature) return;
-  if (!feature.branchName) throw new CardBranchNotSaved(featureId, "the card has no branch name");
+  if (!feature.branchName) throw new CardBranchNotSaved(featureId, "the session has no branch name");
   const publisher = push.publisher ?? (await githubConnectionFor(ctx));
   if (!publisher) throw new CardBranchNotSaved(featureId, "the organization has no GitHub connection");
   const repoRows = await ctx.db

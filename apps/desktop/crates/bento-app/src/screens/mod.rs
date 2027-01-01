@@ -176,7 +176,7 @@ fn shell(s: &State, cx: &mut Cx<State>, t: &Tokens, k: &Kit, layer: &mut Vec<El>
     let composing = s.screen == Screen::Board && s.project.is_some() && s.new_card.is_some();
     let title = sidebar::NAV.iter().find(|(screen, ..)| *screen == s.screen).map_or(pages::settings::TITLE, |(_, name, _)| name);
     let title = if composing {
-        "New card"
+        "New session"
     } else if s.screen == Screen::Swarms && pages::swarms::composing(s) {
         "New swarm"
     } else {
@@ -190,7 +190,7 @@ fn shell(s: &State, cx: &mut Cx<State>, t: &Tokens, k: &Kit, layer: &mut Vec<El>
         );
     } else if s.project.is_some() && s.screen == Screen::Board {
         let open: fn(&mut State, &mut Tx) = |s, _| new_card::open(s);
-        toolbar = toolbar.trailing(icons::key(&icons::PLUS, "New card", metal::KEY, t, Some(open)).key("new-card"));
+        toolbar = toolbar.trailing(icons::key(&icons::PLUS, "New session", metal::KEY, t, Some(open)).key("new-card"));
     }
     for item in trailing(s, pages::toolbar(s, cx, t, k), crate::browser::globe(s, t, k)) {
         toolbar = toolbar.trailing(item);

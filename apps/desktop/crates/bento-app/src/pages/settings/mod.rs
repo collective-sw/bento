@@ -792,11 +792,11 @@ fn appearance(s: &State, t: &Tokens, k: &Kit) -> El {
             );
         }
     }
-    const RAIL_LIVE: &str = "Show running and waiting cards in the hidden sidebar";
+    const RAIL_LIVE: &str = "Show running and waiting sessions in the hidden sidebar";
     let on = s.settings.rail_live;
     let rail = panel("appearance-rail", t)
         .child(title_row("Hidden sidebar", None, t))
-        .child(note("With the sidebar hidden, its pages stay as icons. This adds a dot under them for each card an agent is working on (silver) or that needs you (gold).", t))
+        .child(note("With the sidebar hidden, its pages stay as icons. This adds a dot under them for each session an agent is working on (silver) or that needs you (gold).", t))
         .child(
             row()
                 .w_full()

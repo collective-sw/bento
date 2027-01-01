@@ -127,7 +127,6 @@ fn outside_pipeline(s: &mut State) {
     o.can_publish = Some(true);
     if let Some(d) = o.detail.as_mut() {
         d.feature.current_stage_id = None;
-        d.feature.standalone = true;
     }
 }
 

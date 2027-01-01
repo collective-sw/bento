@@ -154,7 +154,7 @@ impl Client {
         self.post_empty(&format!("/api/features/{}/unarchive", encode(feature_id)))
     }
 
-    /// Starts an agent with no stage: a standalone card in the backlog and its first run.
+    /// Starts an agent with no stage: a session in the backlog and its first run.
     pub fn start_session(&self, project_id: &str, input: &NewSession) -> Result<StartedSession> {
         self.post(&format!("/api/projects/{}/sessions", encode(project_id)), Some(input))
     }

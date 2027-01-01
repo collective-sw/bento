@@ -529,7 +529,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, _layer: &mut Ve
 fn search(s: &State, count: usize, t: &Tokens, k: &Kit) -> El {
     let mut field = TextInput::new(&s.artifacts.query)
         .label("Search artifacts")
-        .placeholder("Search cards and file names")
+        .placeholder("Search sessions and file names")
         .leading_icon(&rune_kit::glyphs::SEARCH)
         .width(None);
     // Clearing an empty field does nothing, so the button comes with the first letter.
@@ -549,7 +549,7 @@ fn search(s: &State, count: usize, t: &Tokens, k: &Kit) -> El {
         .key("artifacts-search");
     let mut c = col().w_full().gap(6.0).child(field);
     if !needle(s).is_empty() && count > 0 {
-        let status = if count == 1 { "1 card".to_owned() } else { format!("{count} cards") };
+        let status = if count == 1 { "1 session".to_owned() } else { format!("{count} sessions") };
         c = c.child(label(status, 11.5, 400.0, t.faint).key("artifacts-search-count"));
     }
     c
@@ -617,7 +617,7 @@ fn card_row(s: &State, card: &ProjectArtifactCard, matched: &[&str], q: &str, no
             let names = matched.iter().fold(col().gap(4.0), |c, n| c.child(mono((*n).to_owned(), 11.5, t.dim).truncate()));
             col().gap(6.0).child(names).child(note("Loading artifacts.", t))
         }
-        Some(Load::Failed { missing: true, .. }) => col().child(note("This card no longer exists.", t)),
+        Some(Load::Failed { missing: true, .. }) => col().child(note("This session no longer exists.", t)),
         Some(Load::Failed { message, .. }) => {
             let id = card.feature_id.clone();
             col()
@@ -632,7 +632,7 @@ fn card_row(s: &State, card: &ProjectArtifactCard, matched: &[&str], q: &str, no
                     .key(format!("files-retry-{}", card.feature_id)),
                 )
         }
-        Some(Load::Ready(files)) if files.is_empty() => col().child(note("No artifacts on this card", t)),
+        Some(Load::Ready(files)) if files.is_empty() => col().child(note("No artifacts on this session", t)),
         Some(Load::Ready(files)) => {
             let shown = shown_files(card, files, q);
             let mut list = col().w_full().gap(1.0);
@@ -652,10 +652,15 @@ fn card_row(s: &State, card: &ProjectArtifactCard, matched: &[&str], q: &str, no
     c
 }
 
+/// The stage a file was saved in, which only work from before sessions replaced cards has.
+fn stage_of(a: &RunArtifact) -> Option<&str> {
+    Some(a.stage_name.as_str()).filter(|name| !name.is_empty() && a.stage_slug != "session")
+}
+
 fn file_row(s: &State, card: &ProjectArtifactCard, a: &RunArtifact, t: &Tokens) -> El {
     let current = s.artifacts.selected.as_ref().is_some_and(|(_, id)| *id == a.id);
     let (feature, id) = (card.feature_id.clone(), a.id.clone());
-    let stage = if a.stage_name.is_empty() { kind_label(&a.kind).to_owned() } else { format!("{} · {}", a.stage_name, kind_label(&a.kind)) };
+    let stage = stage_of(a).map_or_else(|| kind_label(&a.kind).to_owned(), |stage| format!("{stage} · {}", kind_label(&a.kind)));
     let mut r = row()
         .key(format!("artifact-{}", a.id))
         .w_full()
@@ -831,8 +836,10 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, _k: &Kit, _layer: &
         .pb(16.0)
         .gap(14.0)
         .child(crate::theme::pane_head(row().child(label("Details", 13.0, 600.0, t.text))))
-        .child(fact("Card", card))
-        .child(fact("Stage", a.stage_name.clone()));
+        .child(fact("Session", card));
+    if let Some(stage) = stage_of(a) {
+        c = c.child(fact("Stage", stage.to_owned()));
+    }
     if !agent.is_empty() {
         c = c.child(fact("Agent", agent));
     }
