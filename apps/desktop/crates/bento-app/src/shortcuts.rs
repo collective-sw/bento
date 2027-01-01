@@ -90,6 +90,15 @@ pub fn groups() -> Vec<Group> {
             ],
         },
         Group {
+            title: "Images",
+            bindings: vec![
+                bind(&["mod+equal"], "Zoom in on an open image"),
+                bind(&["mod+minus"], "Zoom out"),
+                bind(&["mod+0"], "Fit the image to the window"),
+                bind(&["escape"], "Fit a zoomed image, or close it"),
+            ],
+        },
+        Group {
             title: "Artifacts and Swarms",
             bindings: vec![
                 bind(&["mod+f"], "Search artifacts"),

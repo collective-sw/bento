@@ -155,7 +155,6 @@ fn truthy(v: &Value) -> bool {
     !matches!(v, Value::Null | Value::Bool(false)) && v.as_str() != Some("")
 }
 
-/// One tool event as a call. `end` is the tool's end phase.
 /// A step in Bento's browser, which each agent's tool spells its own way:
 /// `mcp__bento_browser__open`, `bento_browser.open`, `bento_browser_open`.
 fn browser_step(name: &str, url: Option<&str>) -> Option<String> {
@@ -176,6 +175,42 @@ fn browser_step(name: &str, url: Option<&str>) -> Option<String> {
     Some(words.to_owned())
 }
 
+/// The script of a command the agent wrapped in a shell, as Codex records each one:
+/// `/bin/zsh -lc 'pnpm test'` reads `pnpm test`. Anything else stays as written.
+fn shell_script(command: &str) -> String {
+    let script = || {
+        let mut words = command.splitn(3, ' ');
+        let (shell, flag, script) = (words.next()?, words.next()?, words.next()?);
+        let known = matches!(shell.rsplit('/').next()?, "bash" | "zsh" | "sh") && matches!(flag, "-lc" | "-c");
+        known.then(|| shell_word(script)).flatten()
+    };
+    script().unwrap_or_else(|| command.to_owned())
+}
+
+/// `text` without its shell quoting, when all of it is one word.
+fn shell_word(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut quote = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('\''), c) => out.push(c),
+            (Some(_), '\\') if !matches!(chars.peek(), Some('$' | '`' | '"' | '\\' | '\n')) => out.push('\\'),
+            (_, '\\') => match chars.next()? {
+                '\n' => {}
+                escaped => out.push(escaped),
+            },
+            (Some(_), c) => out.push(c),
+            (None, '\'' | '"') => quote = Some(c),
+            (None, c) if c.is_whitespace() => return None,
+            (None, c) => out.push(c),
+        }
+    }
+    quote.is_none().then_some(out)
+}
+
+/// One tool event as a call. `end` is the tool's end phase.
 pub fn activity(event_name: &str, end: bool, detail: Option<&Value>, raw: Option<&Value>) -> ToolCall {
     let raw = raw.unwrap_or(&NULL);
     let detail = detail.unwrap_or(&NULL);
@@ -184,32 +219,40 @@ pub fn activity(event_name: &str, end: bool, detail: Option<&Value>, raw: Option
         .as_array()
         .and_then(|blocks| blocks.iter().find(|b| b["type"] == "tool_use" || b["type"] == "tool_result"))
         .unwrap_or(&NULL);
-    let (item, part) = (&raw["item"], &raw["part"]);
+    // Codex's app server nests the item its `exec` mode puts at the top.
+    let item = first(&[&raw["item"], &raw["params"]["item"]]);
+    let part = &raw["part"];
     let state = &part["state"];
     let command_input;
-    let input_value = match first(&[&cursor["args"], &block["input"], &state["input"], &raw["args"], &raw["input"]]) {
+    let input_value = match first(&[&cursor["args"], &block["input"], &state["input"], &raw["args"], &raw["input"], &item["arguments"]]) {
         v if !v.is_null() => v,
         _ if truthy(&item["command"]) => {
-            command_input = serde_json::json!({ "command": item["command"] });
+            command_input = serde_json::json!({ "command": item["command"].as_str().map(shell_script) });
             &command_input
         }
         _ if truthy(&item["changes"]) => {
             command_input = serde_json::json!({ "changes": item["changes"] });
             &command_input
         }
+        _ if truthy(&item["query"]) => {
+            command_input = serde_json::json!({ "query": item["query"] });
+            &command_input
+        }
+        // An item's detail is only its status.
+        _ if !item.is_null() => &NULL,
         _ => detail,
     };
     let empty = Map::new();
     let args = record(input_value).unwrap_or(&empty);
     let arg = |k: &str| args.get(k).unwrap_or(&NULL);
-    let result = match first(&[&cursor["result"], &block["content"], &state["output"], &raw["result"], &item["aggregated_output"], &item["output"]]) {
+    let result = match first(&[&cursor["result"], &block["content"], &state["output"], &raw["result"], &item["aggregated_output"], &item["aggregatedOutput"], &item["output"], &item["result"]["content"]]) {
         v if !v.is_null() => v,
-        _ if end && *detail != raw["call_id"] => detail,
+        _ if end && item.is_null() && *detail != raw["call_id"] => detail,
         _ => &NULL,
     };
     let output = first(&[&result["success"], result]);
     let failure = first(&[&result["error"], &state["error"], &item["error"]]);
-    let exit_code = first(&[&output["exitCode"], &output["exit_code"], &item["exit_code"]]).as_i64();
+    let exit_code = first(&[&output["exitCode"], &output["exit_code"], &item["exit_code"], &item["exitCode"]]).as_i64();
     let status = first(&[&state["status"], &item["status"]]);
     let failed = block["is_error"] == true
         || raw["is_error"] == true
@@ -220,11 +263,17 @@ pub fn activity(event_name: &str, end: bool, detail: Option<&Value>, raw: Option
         || status == "failed"
         || status == "error";
     let path = string(&[arg("path"), arg("file_path"), arg("filePath"), arg("target_file"), arg("targetFile"), arg("targetDirectory"), arg("directory")]);
-    let command = string(&[arg("command"), arg("cmd"), &item["command"]]);
+    let command = string(&[arg("command"), arg("cmd")]);
     let pattern = string(&[arg("pattern"), arg("query"), arg("search_term"), arg("searchTerm"), arg("glob_pattern"), arg("globPattern"), arg("glob")]);
-    let url = string(&[arg("url"), &raw["params"]["item"]["arguments"]["url"]]);
+    let url = string(&[arg("url")]);
     let description = string(&[&cursor["description"], arg("description"), &state["title"]]);
-    let name = string(&[&block["name"], &part["tool"]]).unwrap_or_else(|| event_name.to_owned());
+    // Codex names these events after the whole command, or after its own item type.
+    let item_name = match item["type"].as_str() {
+        Some("commandExecution" | "command_execution") => Some("Bash".to_owned()),
+        Some("fileChange" | "file_change" | "patch_apply") => Some("Edit".to_owned()),
+        _ => None,
+    };
+    let name = item_name.or_else(|| string(&[&block["name"], &part["tool"]])).unwrap_or_else(|| event_name.to_owned());
     let friendly = spaced(name.strip_suffix("ToolCall").unwrap_or(&name));
     let verb = if has(&name, &["read"]) {
         "Read".to_owned()
@@ -359,6 +408,54 @@ mod tests {
             assert_eq!((call.name.as_str(), call.summary.as_str()), ("Browser", "Open http://localhost:3000"));
         }
         assert_eq!(activity("bento_browser_wait_for", false, None, None).summary, "Wait for the page");
+    }
+
+    #[test]
+    fn codex_commands_are_named_bash_and_pair_up() {
+        let command = r#"/bin/bash -lc 'rg "a b" src'"#;
+        let item = |more: Value| {
+            let mut item = json!({"type":"commandExecution","id":"c1","command":command,"status":"inProgress","aggregatedOutput":null,"exitCode":null});
+            item.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            json!({"method":"item/completed","params":{"item":item}})
+        };
+        let mut call = activity(command, false, Some(&json!("inProgress")), Some(&item(json!({}))));
+        assert_eq!((call.name.as_str(), call.summary.as_str(), call.input.as_str(), call.output.as_str()), ("Bash", r#"Run rg "a b" src"#, r#"Command: rg "a b" src"#, ""));
+        let end = item(json!({"status":"failed","aggregatedOutput":"no matches","exitCode":1}));
+        let end = activity(command, true, Some(&json!("failed")), Some(&end));
+        assert_eq!(end.id, call.id);
+        merge(&mut call, end);
+        assert!(call.done && call.failed);
+        assert_eq!((call.name.as_str(), call.output.as_str()), ("Bash", "Exit code: 1\nno matches"));
+        let quiet = activity(command, true, Some(&json!("completed")), Some(&item(json!({"status":"completed","exitCode":0}))));
+        assert_eq!(quiet.output, "Exit code: 0");
+    }
+
+    #[test]
+    fn codex_edits_searches_and_mcp_calls_keep_their_words() {
+        let item = |item: Value| json!({"params":{"item":item}});
+        let edit = item(json!({"type":"fileChange","id":"f","changes":[{"path":"src/a.ts","diff":"+a"}]}));
+        let edit = activity("file_change", true, Some(&json!("completed")), Some(&edit));
+        assert_eq!((edit.name.as_str(), edit.summary.as_str()), ("Edit", "Changed src/a.ts"));
+        let search = item(json!({"type":"webSearch","id":"w","query":"rune ui"}));
+        assert_eq!(activity("web_search", false, None, Some(&search)).summary, "Search rune ui");
+        let mcp = item(json!({"type":"mcpToolCall","id":"m","arguments":{"id":7},"result":{"content":[{"type":"text","text":"found"}]}}));
+        let mcp = activity("linear.get_issue", true, Some(&json!("completed")), Some(&mcp));
+        assert_eq!((mcp.input.as_str(), mcp.output.as_str()), ("Id: 7", "found"));
+    }
+
+    #[test]
+    fn a_shell_wrapper_comes_off_only_when_it_reads_as_one_script() {
+        for (command, script) in [
+            ("/bin/zsh -lc 'pnpm test'", "pnpm test"),
+            ("bash -lc ls", "ls"),
+            (r#"/bin/bash -lc "echo \"\$HOME\" \d""#, r#"echo "$HOME" \d"#),
+            (r#"/bin/bash -lc 'a '"'"'b'"'"' c'"#, "a 'b' c"),
+            ("/bin/bash -lc 'a' extra", "/bin/bash -lc 'a' extra"),
+            ("/bin/bash -lc 'open", "/bin/bash -lc 'open"),
+            ("pnpm -c 'x'", "pnpm -c 'x'"),
+        ] {
+            assert_eq!(shell_script(command), script);
+        }
     }
 
     #[test]

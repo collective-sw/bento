@@ -228,7 +228,7 @@ fn shell(s: &State, cx: &mut Cx<State>, t: &Tokens, k: &Kit, layer: &mut Vec<El>
     feedback::dialog(s, t, k, layer);
     crate::skills::dialog(s, t, k, layer);
     new_project::dialog(s, t, k, layer);
-    crate::media::lightbox(s, k, layer);
+    crate::media::viewer(s, cx.window_size().into(), t, k, layer);
     // A hidden sidebar leaves its pages as a rail of icons: the split sees an
     // open pane the rail's width.
     let rail = PaneState::new(sidebar::RAIL).range(sidebar::RAIL, sidebar::RAIL);
