@@ -2,7 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
 import { eq } from "drizzle-orm";
-import { createDb, createPool, projects, pipelines, stages, features, agentProfiles, agentRuns, runQuestions, runMigrations, type Db } from "@bento/db";
+import { createDb, createPool, projects, pipelines, stages, sessions, agentProfiles, agentRuns, runQuestions, runMigrations, type Db } from "@bento/db";
 import { ensureLocalUser } from "../context.js";
 import {
   answersFor,
@@ -39,11 +39,11 @@ before(async () => {
   const [project] = await db.insert(projects).values({ ownerId, name: "Questions" }).returning();
   const [pipeline] = await db.insert(pipelines).values({ projectId: project!.id, name: "Pipeline" }).returning();
   const [stage] = await db.insert(stages).values({ pipelineId: pipeline!.id, name: "Work", slug: "work", position: 0 }).returning();
-  const [feature] = await db.insert(features).values({ projectId: project!.id, pipelineId: pipeline!.id, title: "Work" }).returning();
+  const [session] = await db.insert(sessions).values({ projectId: project!.id, pipelineId: pipeline!.id, title: "Work" }).returning();
   const [profile] = await db.insert(agentProfiles).values({ ownerId, name: "Agent", cli: "claude-code", model: "claude-sonnet-5" }).returning();
   const [run] = await db
     .insert(agentRuns)
-    .values({ featureId: feature!.id, stageId: stage!.id, agentProfileId: profile!.id, status: "running", prompt: "work", type: "pipeline" })
+    .values({ sessionId: session!.id, stageId: stage!.id, agentProfileId: profile!.id, status: "running", prompt: "work", type: "pipeline" })
     .returning();
   runId = run!.id;
 });

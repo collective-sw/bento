@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { and, asc, eq } from "drizzle-orm";
-import { featurePullRequests, features, type Db } from "@bento/db";
+import { sessionPullRequests, sessions, type Db } from "@bento/db";
 import { collectExec, repositoryPathIn, type SandboxDriver, type SandboxHandle } from "@bento/sandbox";
 import type { AppContext } from "../context.js";
 import { cardBranch, mergedSentence } from "./branch-rotation.js";
@@ -26,7 +26,7 @@ const HAS_WORK = [
 ].join("\n");
 
 export interface Workspace {
-  featureId: string;
+  sessionId: string;
   driver: SandboxDriver;
   /** Needed only by a clone driver, whose checkouts are inside its machine. */
   handle?: SandboxHandle | undefined;
@@ -40,30 +40,30 @@ export interface Workspace {
  * a publish, the start of the next run, and an idle card's save.
  */
 export async function takeFollowUpBranch(ctx: AppContext, db: Db, workspace: Workspace): Promise<{ branch: string; note: string } | null> {
-  const [feature] = await db.select().from(features).where(eq(features.id, workspace.featureId)).limit(1);
-  const branch = feature?.followUpBranch;
-  if (!feature || !branch) return null;
-  if (!(await anyHasWork(ctx, workspace, cardBranch(feature)))) return null;
+  const [session] = await db.select().from(sessions).where(eq(sessions.id, workspace.sessionId)).limit(1);
+  const branch = session?.followUpBranch;
+  if (!session || !branch) return null;
+  if (!(await anyHasWork(ctx, workspace, cardBranch(session)))) return null;
 
   // Its pull request rows stay as the card's record, under the branch that merged.
   const [taken] = await db
-    .update(features)
+    .update(sessions)
     .set({ branchName: branch, followUpBranch: null, prNumber: null })
-    .where(and(eq(features.id, feature.id), eq(features.followUpBranch, branch)))
-    .returning({ id: features.id });
+    .where(and(eq(sessions.id, session.id), eq(sessions.followUpBranch, branch)))
+    .returning({ id: sessions.id });
   if (!taken) return null;
 
   const merged = await db
-    .select({ number: featurePullRequests.number })
-    .from(featurePullRequests)
-    .where(and(eq(featurePullRequests.featureId, feature.id), eq(featurePullRequests.branch, cardBranch(feature))))
-    .orderBy(asc(featurePullRequests.createdAt));
+    .select({ number: sessionPullRequests.number })
+    .from(sessionPullRequests)
+    .where(and(eq(sessionPullRequests.sessionId, session.id), eq(sessionPullRequests.branch, cardBranch(session))))
+    .orderBy(asc(sessionPullRequests.createdAt));
   ctx.bus.emitBoardEvent({
-    type: "feature_updated",
-    projectId: feature.projectId,
-    featureId: feature.id,
-    status: feature.status,
-    currentStageId: feature.currentStageId,
+    type: "session_updated",
+    projectId: session.projectId,
+    sessionId: session.id,
+    status: session.status,
+    currentStageId: session.currentStageId,
   });
   return {
     branch,
@@ -77,7 +77,7 @@ async function anyHasWork(ctx: AppContext, workspace: Workspace, mergedBranch: s
       const argv = ["-c", HAS_WORK, "sh", repo.defaultBranch, mergedBranch];
       try {
         if (workspace.driver.workspace === "host") {
-          await run("sh", argv, { cwd: ctx.worktrees.worktreePath(workspace.featureId, repo.name), timeout: CHECK_TIMEOUT_MS });
+          await run("sh", argv, { cwd: ctx.worktrees.worktreePath(workspace.sessionId, repo.name), timeout: CHECK_TIMEOUT_MS });
           return true;
         }
         if (!workspace.handle) return false;

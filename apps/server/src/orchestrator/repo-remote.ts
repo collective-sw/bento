@@ -8,7 +8,7 @@ const run = promisify(execFile);
 
 /**
  * The GitHub remote a checkout has, as canonical https, or null. Read from
- * the repository row's path, never a feature worktree, whose origin an agent
+ * the repository row's path, never a session worktree, whose origin an agent
  * can choose: a push credential must not follow it.
  */
 export async function githubRemoteOf(localPath: string): Promise<string | null> {

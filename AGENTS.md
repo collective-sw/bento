@@ -19,19 +19,19 @@ checkout inside the machine, as a remote provider did) in the swarm
 orchestrator. Do not build on them. When you touch one, prefer removing
 it to keeping it working.
 
-A session's board lane (`features.board_stage_id`) is a label a person
+A session's board lane (`sessions.board_stage_id`) is a label a person
 sets. Nothing moves a session, starts an agent, or judges work because of
 a lane.
 
 ## A card is a session
 
 There is one kind of thing a person starts: a session, a row of
-`features`. Everything a person or an agent reads says "session", never
-"card". Names in the code and the notes below still say card or feature
+`sessions`. Everything a person or an agent reads says "session", never
+"card". Some names in the code and the notes below still say card
 for the same row, and no flag tells two kinds apart.
 
 One filed without an agent (an imported Linear issue, `create_session`,
-`POST /api/features`) is a session nobody has started. Its first message
+`POST /api/sessions`) is a session nobody has started. Its first message
 starts the project's most recent agent on what was filed
 (`orchestrator/first-run.ts`), and until then it is not a thread, not in
 Sessions, not counted as a session, and never archived as idle: each of
@@ -39,13 +39,13 @@ those asks whether the row has a run.
 
 ## Every new endpoint needs a route check
 
-Any handler that acts on a project, feature, run, or stage must resolve
+Any handler that acts on a project, session, run, or stage must resolve
 the entity through an access helper and treat a miss as 404:
 
 ```ts
 .post("/:id/something", async (c) => {
-  const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-  if (!feature) return c.json({ error: "not found" }, 404);
+  const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+  if (!session) return c.json({ error: "not found" }, 404);
   // ... only now is it safe to act
 })
 ```
@@ -56,7 +56,7 @@ The helpers live in `apps/server/src/access.ts`:
 |---|---|
 | `canAccessProject(ctx, c, projectId)` | A project id from the body or path |
 | `visibleProjectFilter(ctx, c)` | A list query, as the WHERE clause |
-| `getAccessibleFeature(ctx, c, id)` | Anything keyed by feature |
+| `getAccessibleSession(ctx, c, id)` | Anything keyed by session |
 | `getAccessibleRun(ctx, c, id)` | Anything keyed by run |
 | `getAccessibleStage(ctx, c, id)` | Anything keyed by stage |
 
@@ -487,8 +487,8 @@ The commit a push put on GitHub is saved as the next push's lease as
 soon as the push succeeds (`pushed`), not once the pull request opens:
 GitHub can refuse the pull request after taking the push, and a retry
 holding the older commit read Bento's own push as somebody else's.
-A card keeps it in `features.pushed_heads` (branch, then repository
-URL), because its `feature_pull_requests` row cannot exist before the
+A card keeps it in `sessions.pushed_heads` (branch, then repository
+URL), because its `session_pull_requests` row cannot exist before the
 pull request does; the lease reads that column first and the row's
 `head_sha` for cards published before it.
 
@@ -558,7 +558,7 @@ Projects mode gives long conversations in a project
 (chats, which the Mac app calls workstreams) with coordinator agents that
 hand work to threads. Nothing about it is a new
 kind of run. Each chat's coordinator is a session with
-`features.kind = 'coordinator'`, and its runs are ordinary `role:
+`sessions.kind = 'coordinator'`, and its runs are ordinary `role:
 "stage"` runs, so the live session, the hold, resume, steering, Stop
 and billing are the card's, unchanged. A thread is a plain session
 with `coordinator_id` and `project_session_id`
@@ -611,10 +611,10 @@ The coordinator is told, and never polls. A thread's turn ending
 (its live conversation's `onWaiting`), its run ending (`finishRun`)
 and a question it asked each call `threadChanged`, and
 `tellCoordinator` folds every untold thread into one message on the
-card of the chat that started it (`feature_messages.source = 'thread'`), which
+card of the chat that started it (`session_messages.source = 'thread'`), which
 `sendToCard` delivers like a person's: into the live session when one
 is held, as a resumed run when not. What was told is latched per
-thread in `features.coordinator_told` (the event, run or question it
+thread in `sessions.coordinator_told` (the event, run or question it
 covered) with a compare and set, so two wakes never report one ending
 twice, and `tellAllCoordinators` on `runner.reap` catches an ending
 whose event was lost. A coordinator that has been woken
@@ -713,7 +713,7 @@ interrupt, cancel, answer a question, merge), since a thread is a card.
 The chat route only says which thread is `asking` and on which run,
 and what the project and each thread have spent (`projectUsage`: a
 total is a floor when a tool printed no cost). `POST
-/api/features/:id/merge` merges the card's open pull requests with the
+/api/sessions/:id/merge` merges the card's open pull requests with the
 first method the repository allows and, for a session with no agent
 working that was not cancelled, finishes the card, since Bento does not
 otherwise close a card whose pull request merged. A pull request closed
@@ -725,7 +725,7 @@ which the Create PR route calls too), so no GitHub credential enters a
 sandbox. Every session's run gets the same two variables as the
 coordinator and one command, `open_pull_request`, for its own card; the coordinator has it for any
 thread, and `list_pull_requests`. A refusal (no GitHub connection, no
-commits) is words the agent can act on. `feature_pull_requests` keeps
+commits) is words the agent can act on. `session_pull_requests` keeps
 what GitHub last said (`state`, `checks`, `mergeable`, `title`), and
 `GET /api/projects/:id/chat/pull-requests` answers from those rows,
 then asks GitHub about the open ones after its transaction commits
@@ -764,17 +764,17 @@ has edits, `publishCard` names the repositories (`uncommitted`), and the
 Mac app sends the session's agent "Commit your work and open the pull
 request." A publish that opened nothing always says why in a toast.
 
-Both go through `publishFeatureBranches`, which asks GitHub about
+Both go through `publishSessionBranches`, which asks GitHub about
 the branch's recorded pull request first (`mergedPullRequests`, the
 stored state when GitHub cannot be read) and refuses a merged one in
 words (`mergedPullRequestRefusal`). A new publish path for a card goes
-through `publishFeatureBranches` so it keeps the rule.
+through `publishSessionBranches` so it keeps the rule.
 
 New work after a merge goes on a follow-up branch, and the card takes it
 only once something changed. A question asked after the merge once moved
 the card to a new branch, dropped its pull request, and said so, for no
 change at all. So `branchForRun` checks the run out on the current base,
-on the next branch name, and records only `features.follow_up_branch`:
+on the next branch name, and records only `sessions.follow_up_branch`:
 the card keeps its branch and its merged pull request. `takeFollowUpBranch`
 (`orchestrator/follow-up-branch.ts`) moves the card, with one transcript
 line, when a checkout has a commit the base lacks or an edit to a tracked
@@ -1064,7 +1064,7 @@ its news waits for the run to end or be adopted, as before.
 
 One card, one agent. Every door that starts a run (the runs route
 and resume) calls `startRunIfIdle` in `apps/server/src/orchestrator/start-run.ts`,
-which locks the feature row and refuses when a run is already queued,
+which locks the session row and refuses when a run is already queued,
 starting, or running. A bare `insert(agentRuns)` reopens the bug where
 a double click put two agents on the same branch. Routes answer "busy"
 with 409 and `CARD_BUSY`.
@@ -1410,7 +1410,7 @@ stays on `State` itself. A periodic step for every window goes in `poll`'s `each
 
 ## Agents reach a browser one conversation at a time, and Bento's own is drawn by the app
 
-`features.browser` says which browser a card's agents may use: null, `bento`
+`sessions.browser` says which browser a card's agents may use: null, `bento`
 or `own`. Its agent gets an MCP server for it only then
 (`orchestrator/browser-access.ts`), and only on the local process driver for
 `own`, because a sandbox cannot reach the person's browser.
@@ -1548,7 +1548,7 @@ never in the tree, and `as_markdown` writes a view as it starts.
 A view outside a conversation is drawn by `view::document` (a Markdown
 artifact, a thread's report to its coordinator): read, never answered,
 with no home to press from. An `Image` names a file in the card's
-repositories and is fetched through `GET /api/features/:id/image`
+repositories and is fetched through `GET /api/sessions/:id/image`
 (`media::card_picture`), which serves only a PNG, JPEG, GIF or WebP it
 recognises by its bytes, under the file route's checks; without a card
 it stays the file's name. GitHub draws no view, so every pull request
@@ -1568,7 +1568,7 @@ still be answered, is read from the conversation (`Home::turn`: the
 person's next message after it), so it is the same after a restart and
 never kept in the desk. `Open` shows a file in the reader (`reader.rs`),
 which takes the side pane's place before the browser does
-(`Desk::covered`) and reads through `GET /api/features/:id/file`: text
+(`Desk::covered`) and reads through `GET /api/sessions/:id/file`: text
 only, inside the card's own repositories, answered as JSON. A sandbox
 can write its workspace, so that route refuses a checkout that is a
 link and a file that moved while it was read, and the branch stands in

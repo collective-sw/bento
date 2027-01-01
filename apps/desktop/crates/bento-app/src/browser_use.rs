@@ -24,7 +24,7 @@ pub enum Place {
 }
 
 pub enum Msg {
-    Set { feature: String, before: Option<BrowserChoice>, result: Result<(), String> },
+    Set { session: String, before: Option<BrowserChoice>, result: Result<(), String> },
 }
 
 struct Now {
@@ -38,13 +38,13 @@ fn now(s: &State, place: Place) -> Option<Now> {
         Place::Compose => page.compose.as_ref().map(|c| Now { cli: c.cli.to_owned(), choice: c.browser }),
         Place::Session => {
             let o = page.open.as_ref()?;
-            Some(Now { cli: o.latest_agent()?.cli.clone(), choice: o.detail.as_ref()?.feature.browser })
+            Some(Now { cli: o.latest_agent()?.cli.clone(), choice: o.detail.as_ref()?.session.browser })
         }
         Place::Card => {
             let r = s.review.of(s.selected.as_deref()?)?;
             let d = r.detail.as_ref()?;
             let agent = r.profiles.iter().find(|p| Some(&p.id) == d.runs.first().map(|run| &run.agent_profile_id))?;
-            Some(Now { cli: agent.cli.clone(), choice: d.feature.browser })
+            Some(Now { cli: agent.cli.clone(), choice: d.session.browser })
         }
     }
 }
@@ -94,24 +94,24 @@ pub fn control(s: &State, place: Place, key: &str, disabled: bool, k: &Kit, laye
 }
 
 fn set(s: &mut State, place: Place, cli: &str, before: Option<BrowserChoice>, choice: Option<BrowserChoice>) {
-    let feature = match place {
+    let session = match place {
         Place::Compose => {
             if let Some(c) = crate::pages::sessions::compose_of(s) {
                 c.browser = choice;
             }
             None
         }
-        Place::Session => crate::pages::sessions::showing(s).open.as_ref().map(|o| o.feature.clone()),
+        Place::Session => crate::pages::sessions::showing(s).open.as_ref().map(|o| o.session.clone()),
         Place::Card => s.selected.clone(),
     };
-    if let Some(feature) = feature {
-        show(s, &feature, choice);
+    if let Some(session) = session {
+        show(s, &session, choice);
         let sent = s.conn.spawn({
-            let feature = feature.clone();
-            move |c| Msg::Set { result: c.set_feature_browser(&feature, choice).map(drop).map_err(data::err), feature, before }
+            let session = session.clone();
+            move |c| Msg::Set { result: c.set_session_browser(&session, choice).map(drop).map_err(data::err), session, before }
         });
         if !sent {
-            show(s, &feature, before);
+            show(s, &session, before);
             return;
         }
     }
@@ -124,21 +124,21 @@ fn set(s: &mut State, place: Place, cli: &str, before: Option<BrowserChoice>, ch
 }
 
 /// Puts the setting on every copy of the conversation this window holds.
-fn show(s: &mut State, feature: &str, choice: Option<BrowserChoice>) {
-    if let Some(d) = crate::pages::sessions::open_of(s, feature).and_then(|o| o.detail.as_mut()) {
-        d.feature.browser = choice;
+fn show(s: &mut State, session: &str, choice: Option<BrowserChoice>) {
+    if let Some(d) = crate::pages::sessions::open_of(s, session).and_then(|o| o.detail.as_mut()) {
+        d.session.browser = choice;
     }
-    if s.review.feature == feature
+    if s.review.session == session
         && let Some(d) = s.review.detail.as_mut()
     {
-        d.feature.browser = choice;
+        d.session.browser = choice;
     }
 }
 
 pub fn apply(s: &mut State, m: Msg) {
-    let Msg::Set { feature, before, result } = m;
+    let Msg::Set { session, before, result } = m;
     if let Err(e) = result {
-        show(s, &feature, before);
+        show(s, &session, before);
         s.toast(e);
     }
 }

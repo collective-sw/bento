@@ -30,7 +30,7 @@ export async function applyPendingPullRequestUpdates(
   db: Db,
   publisher: GitHubPublisher,
   input: {
-    featureId: string;
+    sessionId: string;
     /** Rows for other branches are left alone. */
     branch: string;
     targets: PullRequestUpdateTarget[];
@@ -45,7 +45,7 @@ export async function applyPendingPullRequestUpdates(
     .from(pullRequestUpdates)
     .where(
       and(
-        eq(pullRequestUpdates.featureId, input.featureId),
+        eq(pullRequestUpdates.sessionId, input.sessionId),
         eq(pullRequestUpdates.branch, input.branch),
         isNull(pullRequestUpdates.appliedAt),
       ),

@@ -12,7 +12,7 @@ fn a_real_answer_decodes() {
     assert_eq!(a.totals.runs_without_cost, 1);
     assert_eq!(a.buckets.iter().map(|b| b.runs).sum::<u64>(), a.totals.runs, "the bars sum to the tile");
     assert_eq!(a.by_stage.last().map(|s| (s.stage_id.is_none(), s.name.as_str())), Some((true, "Done")));
-    assert!(a.by_feature.iter().any(|c| c.cost_usd.is_none()), "a silent card is None, not zero");
+    assert!(a.by_session.iter().any(|c| c.cost_usd.is_none()), "a silent card is None, not zero");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_PULL_REQUEST_TEMPLATE, storedPullRequestTemplate } from "@bento/core";
-import { defaultFeaturePullRequestBody } from "./publish.js";
+import { defaultSessionPullRequestBody } from "./publish.js";
 import { threadTools } from "./project-chat-prompt.js";
 
 test("Bento's default template asks what changed, how, and how to test it", () => {
@@ -18,11 +18,11 @@ test("an empty template, or the default itself, is stored as the default so a la
 });
 
 test("a pull request opens with the template for a person to fill, and says Bento opened it", () => {
-  const body = defaultFeaturePullRequestBody("Add search", "## Summary\n", false);
+  const body = defaultSessionPullRequestBody("Add search", "## Summary\n", false);
   assert.equal(body, '## Summary\n\n---\n\nOpened by Bento for "Add search".');
-  const draft = defaultFeaturePullRequestBody("Add search", "## Summary", true);
+  const draft = defaultSessionPullRequestBody("Add search", "## Summary", true);
   assert.match(draft, /^## Summary\n\n---\n\nOpened by Bento for "Add search"\.\n\nThis pull request is a draft/);
-  assert.equal(defaultFeaturePullRequestBody("Add search", null, false), 'Opened by Bento for "Add search".');
+  assert.equal(defaultSessionPullRequestBody("Add search", null, false), 'Opened by Bento for "Add search".');
 });
 
 test("a thread sends its description file with open_pull_request, and only a chat's thread can tell a coordinator", () => {

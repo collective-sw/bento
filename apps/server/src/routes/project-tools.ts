@@ -2,7 +2,7 @@ import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { checkView } from "../views/check.js";
 import { Hono, type Context } from "hono";
 import { threadTodoItems } from "@bento/core";
-import { agentRuns, features, projectCoordinators, projectSessions, runEvents } from "@bento/db";
+import { agentRuns, sessions, projectCoordinators, projectSessions, runEvents } from "@bento/db";
 import type { AppContext } from "../context.js";
 import { resolveGrant, recordGrantUse } from "../mcp/grants.js";
 import { TokenBuckets } from "../mcp/rate-limit.js";
@@ -52,9 +52,9 @@ const READ_MAX = 40;
 const HELD_THREAD_RELEASE_MS = 5_000;
 
 type Run = typeof agentRuns.$inferSelect;
-type Feature = typeof features.$inferSelect;
+type Session = typeof sessions.$inferSelect;
 type Coordinator = typeof projectCoordinators.$inferSelect;
-type Session = typeof projectSessions.$inferSelect;
+type Chat = typeof projectSessions.$inferSelect;
 
 export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillStore({ dataDir: ctx.env.BENTO_DATA_DIR })) {
   const notFound = (c: Context) => c.text("not found\n", 404);
@@ -63,8 +63,8 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
   async function caller(
     c: Context,
   ): Promise<
-    | { run: Run; feature: Feature; coordinator: Coordinator; session: Session; grantId: string }
-    | { run: Run; feature: Feature; coordinator: null; session: null; grantId: string }
+    | { run: Run; session: Session; coordinator: Coordinator; chat: Chat; grantId: string }
+    | { run: Run; session: Session; coordinator: null; chat: null; grantId: string }
     | null
   > {
     const auth = c.req.header("authorization") ?? "";
@@ -72,28 +72,28 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
     const grant = await resolveGrant(ctx, auth.slice("Bearer ".length).trim());
     if (!grant) return null;
     const [row] = await ctx.db
-      .select({ run: agentRuns, feature: features })
+      .select({ run: agentRuns, session: sessions })
       .from(agentRuns)
-      .innerJoin(features, eq(features.id, agentRuns.featureId))
+      .innerJoin(sessions, eq(sessions.id, agentRuns.sessionId))
       .where(eq(agentRuns.id, grant.runId))
       .limit(1);
     if (!row) return null;
-    const thread = !isCoordinatorCard(row.feature);
+    const thread = !isCoordinatorCard(row.session);
     if (thread) {
-      if (row.feature.kind !== "card" || row.run.role !== "stage") return null;
-      return { run: row.run, feature: row.feature, coordinator: null, session: null, grantId: grant.id };
+      if (row.session.kind !== "card" || row.run.role !== "stage") return null;
+      return { run: row.run, session: row.session, coordinator: null, chat: null, grantId: grant.id };
     }
-    const [coordinator] = await ctx.db.select().from(projectCoordinators).where(eq(projectCoordinators.projectId, row.feature.projectId)).limit(1);
+    const [coordinator] = await ctx.db.select().from(projectCoordinators).where(eq(projectCoordinators.projectId, row.session.projectId)).limit(1);
     if (!coordinator) return null;
-    const [session] = await ctx.db.select().from(projectSessions).where(eq(projectSessions.featureId, row.feature.id)).limit(1);
-    if (!session) return null;
-    return { run: row.run, feature: row.feature, coordinator, session, grantId: grant.id };
+    const [chat] = await ctx.db.select().from(projectSessions).where(eq(projectSessions.sessionId, row.session.id)).limit(1);
+    if (!chat) return null;
+    return { run: row.run, session: row.session, coordinator, chat, grantId: grant.id };
   }
 
   /** Publishes a session's branch and says what happened in words an agent can act on. */
-  async function openPullRequest(feature: Feature, by: string | null, own: boolean): Promise<string> {
+  async function openPullRequest(session: Session, by: string | null, own: boolean): Promise<string> {
     if (!by) return "No pull request was opened: this run has no person behind it to open one as.";
-    const result = await publishCard(ctx, ctx.db, feature, by, (task) => setImmediate(task));
+    const result = await publishCard(ctx, ctx.db, session, by, (task) => setImmediate(task));
     if ("refused" in result) return `No pull request was opened: ${result.refused}`;
     const lines = [
       ...result.published.map((pr) => `Pull request #${pr.prNumber} for ${pr.name} is open${pr.draft ? " as a draft" : ""}: ${pr.url}`),
@@ -117,14 +117,14 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
     if (!/^[0-9a-f-]{6,36}$/.test(id)) return null;
     const rows = await ctx.db
       .select()
-      .from(features)
+      .from(sessions)
       .where(
         and(
-          eq(features.projectId, coordinator.projectId),
-          eq(features.kind, "card"),
+          eq(sessions.projectId, coordinator.projectId),
+          eq(sessions.kind, "card"),
           // As listThreads: one no agent has worked is not a thread yet.
-          sql`exists (select 1 from agent_runs r where r.feature_id = ${features.id})`,
-          sql`${features.id}::text like ${`${id}%`}`,
+          sql`exists (select 1 from agent_runs r where r.session_id = ${sessions.id})`,
+          sql`${sessions.id}::text like ${`${id}%`}`,
         ),
       )
       .limit(2);
@@ -139,13 +139,13 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
     const form = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>);
     const arg = (name: string) => (typeof form[name] === "string" ? (form[name] as string).trim() : "");
     const say = (text: string) => c.text(`${text}\n`);
-    const { coordinator, run, session } = who;
+    const { coordinator, run, chat } = who;
     const tool = c.req.param("tool");
 
     if (tool === "check_view") return say(checkView(typeof form.view === "string" ? form.view : ""));
 
     if (tool === "update_todos") {
-      if (session || !who.feature.projectSessionId) return notFound(c);
+      if (chat || !who.session.projectSessionId) return notFound(c);
       const raw = arg("items");
       const invalid = "No todo list was updated. Send items as a JSON array of 1 to 12 objects with text (1 to 200 characters) and done (true or false).";
       if (raw.length > 16000) return say(invalid);
@@ -160,27 +160,27 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
     if (tool === "save_skill") {
       const wanted = skillInput.safeParse({ name: arg("name"), description: arg("description"), instructions: arg("instructions") });
       if (!wanted.success) return say(`No skill was suggested: ${firstZodProblem(wanted.error.issues)}`);
-      const proposed = await proposeSkill(ctx.db, skills, who.feature.id, wanted.data);
+      const proposed = await proposeSkill(ctx.db, skills, who.session.id, wanted.data);
       if ("refused" in proposed) return say(`No skill was suggested: ${proposed.refused}`);
       // The app reads the suggestions again when it hears this line.
       await appendRunEvent(ctx, run.id, { type: "message", role: "system", text: `Suggested a skill: ${wanted.data.name}` });
       return say("Suggested. It is not saved yet: the person reviews it beside this conversation. Tell them it is ready to review, and do not write the file yourself.");
     }
 
-    if (!session) {
-      if (tool === "tell_coordinator" && who.feature.projectSessionId) return say(await threadUpdate(ctx, who.feature, arg("text"), run.startedBy));
+    if (!chat) {
+      if (tool === "tell_coordinator" && who.session.projectSessionId) return say(await threadUpdate(ctx, who.session, arg("text"), run.startedBy));
       if (tool !== "open_pull_request") {
-        return say(who.feature.projectSessionId ? "Unknown command. The commands are open_pull_request, save_skill, tell_coordinator, update_todos and check_view." : "Unknown command. The commands are open_pull_request, save_skill and check_view.");
+        return say(who.session.projectSessionId ? "Unknown command. The commands are open_pull_request, save_skill, tell_coordinator, update_todos and check_view." : "Unknown command. The commands are open_pull_request, save_skill and check_view.");
       }
-      await recordPullRequestText(ctx, { feature: who.feature, runId: run.id, title: arg("title"), body: arg("description") });
-      return say(await openPullRequest(who.feature, run.startedBy, true));
+      await recordPullRequestText(ctx, { session: who.session, runId: run.id, title: arg("title"), body: arg("description") });
+      return say(await openPullRequest(who.session, run.startedBy, true));
     }
 
     switch (tool) {
       case "open_pull_request": {
         const thread = await threadOf(coordinator, arg("id"));
         if (!thread) return say("No pull request was opened: no thread in this project has that id. list_threads shows them.");
-        await recordPullRequestText(ctx, { feature: thread, runId: run.id, title: arg("title") });
+        await recordPullRequestText(ctx, { session: thread, runId: run.id, title: arg("title") });
         return say(await openPullRequest(thread, run.startedBy, false));
       }
       case "list_pull_requests": {
@@ -193,7 +193,7 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
               [
                 `#${pr.number} ${pr.repository}`,
                 pr.state === "open" ? ["open", pr.checks ? `checks ${pr.checks}` : null, pr.mergeable === "conflicted" ? "conflicts" : null].filter(Boolean).join(", ") : pr.state,
-                `thread ${pr.featureId}`,
+                `thread ${pr.sessionId}`,
                 pr.title,
                 pr.url,
               ].join(" | "),
@@ -207,14 +207,14 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
         if (!title || !brief) return say("Nothing was started: a thread needs a title and a brief.");
         if (title.length > THREAD_TITLE_MAX) return say(`Nothing was started: titles are at most ${THREAD_TITLE_MAX} characters.`);
         if (brief.length > THREAD_BRIEF_MAX) return say(`Nothing was started: briefs are at most ${THREAD_BRIEF_MAX} characters.`);
-        const started = await startThread(ctx, { coordinator, session, callerRun: run, title, brief });
+        const started = await startThread(ctx, { coordinator, chat, callerRun: run, title, brief });
         if (!started.ok) return say(`Nothing was started: ${started.reason}`);
         // The consoles draw this line as a link to the thread.
-        await appendRunEvent(ctx, run.id, { type: "message", role: "system", text: `${THREAD_STARTED_PREFIX}${started.feature.title}` }).catch(() => {});
+        await appendRunEvent(ctx, run.id, { type: "message", role: "system", text: `${THREAD_STARTED_PREFIX}${started.session.title}` }).catch(() => {});
         return say(
           [
-            `Started thread ${started.feature.id}: ${started.feature.title}`,
-            `Agent: ${started.agent}. Branch: ${started.feature.branchName}.`,
+            `Started thread ${started.session.id}: ${started.session.title}`,
+            `Agent: ${started.agent}. Branch: ${started.session.branchName}.`,
             "It is working now. You are told when its turn ends, when it fails, and when it asks a question. Do not poll it.",
           ].join("\n"),
         );
@@ -234,7 +234,7 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
           .innerJoin(agentRuns, eq(agentRuns.id, runEvents.runId))
           .where(
             and(
-              eq(agentRuns.featureId, thread.id),
+              eq(agentRuns.sessionId, thread.id),
               ne(agentRuns.role, "judge"),
               eq(runEvents.type, "message"),
               sql`${runEvents.payload}->>'role' in ('assistant', 'user')`,
@@ -263,13 +263,13 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
         if (!text) return say("Nothing was sent: the message is empty.");
         if (text.length > MAX_MESSAGE) return say(`Nothing was sent: messages are at most ${MAX_MESSAGE} characters.`);
         if (thread.status === "done" || thread.status === "cancelled") return say(`Nothing was sent: that thread is ${thread.status}.`);
-        const [any] = await ctx.db.select({ id: agentRuns.id }).from(agentRuns).where(eq(agentRuns.featureId, thread.id)).limit(1);
+        const [any] = await ctx.db.select({ id: agentRuns.id }).from(agentRuns).where(eq(agentRuns.sessionId, thread.id)).limit(1);
         if (!any) return say("Nothing was sent: that thread has no agent yet.");
         await sendToCard(ctx, {
-          featureId: thread.id,
+          sessionId: thread.id,
           text: `From the project's coordinator:\n${text}`,
           userId: run.startedBy,
-          sourceFeatureId: session.featureId,
+          sourceSessionId: chat.sessionId,
         });
         return say(`Sent to thread ${thread.id}. You are told when its turn ends.`);
       }
@@ -279,7 +279,7 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
         const active = await ctx.db
           .select({ id: agentRuns.id, liveSession: agentRuns.liveSession, role: agentRuns.role })
           .from(agentRuns)
-          .where(and(eq(agentRuns.featureId, thread.id), inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES])));
+          .where(and(eq(agentRuns.sessionId, thread.id), inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES])));
         if (active.length === 0) return say("That thread has no agent working, so nothing was stopped.");
         const kept = "Its work so far is kept on its branch.";
         const released = await releaseHeldRuns(ctx, thread.id, { waitMs: HELD_THREAD_RELEASE_MS });
@@ -329,7 +329,7 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
         const text = arg("text");
         if (!text) return say("Nothing was saved: the summary is empty.");
         if (text.length > PROJECT_SUMMARY_MAX) return say(`Nothing was saved: a summary is at most ${PROJECT_SUMMARY_MAX} characters.`);
-        await ctx.db.update(projectSessions).set({ summary: text, summaryAt: sql`now()` }).where(eq(projectSessions.id, session.id));
+        await ctx.db.update(projectSessions).set({ summary: text, summaryAt: sql`now()` }).where(eq(projectSessions.id, chat.id));
         return say("Saved. The session that replaces this one starts from it.");
       }
       default:

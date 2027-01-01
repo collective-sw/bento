@@ -23,7 +23,7 @@ test("a provisioned sandbox is one PostHog event naming the provider and whether
     projectId: "project-1",
     organizationId: "org-1",
     userId: "user-1",
-    owner: { featureId: "feature-1" },
+    owner: { sessionId: "session-1" },
   });
   reportSandboxProvisioned(null, {
     provider: "sprite",
@@ -33,7 +33,7 @@ test("a provisioned sandbox is one PostHog event naming the provider and whether
     projectId: "project-1",
     organizationId: null,
     userId: null,
-    owner: { featureId: "feature-2" },
+    owner: { sessionId: "session-2" },
   });
 
   assert.equal(events.length, 1);
@@ -48,7 +48,7 @@ test("a provisioned sandbox is one PostHog event naming the provider and whether
     fell_back: true,
     attempts: 2,
     project_id: "project-1",
-    feature_id: "feature-1",
+    feature_id: "session-1",
   });
 });
 
@@ -96,16 +96,16 @@ test("a metric that throws does not escape the reporter", () => {
         projectId: "project-1",
         organizationId: null,
         userId: null,
-        owner: { featureId: "feature-1" },
+        owner: { sessionId: "session-1" },
       },
     ),
   );
 });
 
 test("every sandbox event names a run's board the same way", () => {
-  assert.deepEqual(runOwnerProperties({ featureId: "feature-1" }), { feature_id: "feature-1" });
-  assert.deepEqual(runOwnerProperties({ featureId: "feature-1" }, "stage-1"), {
-    feature_id: "feature-1",
+  assert.deepEqual(runOwnerProperties({ sessionId: "session-1" }), { feature_id: "session-1" });
+  assert.deepEqual(runOwnerProperties({ sessionId: "session-1" }, "stage-1"), {
+    feature_id: "session-1",
     stage_id: "stage-1",
   });
   assert.deepEqual(runOwnerProperties({ swarmId: "swarm-1" }), { swarm_id: "swarm-1" });
@@ -145,7 +145,7 @@ test("a sandbox whose agent came up reports the wait from queueing, in slices on
     projectId: "project-1",
     organizationId: "org-1",
     userId: "user-1",
-    owner: { featureId: "feature-1" },
+    owner: { sessionId: "session-1" },
     stageId: "stage-1",
   });
 
@@ -165,7 +165,7 @@ test("a sandbox whose agent came up reports the wait from queueing, in slices on
     role: "stage",
     run_type: "pipeline",
     project_id: "project-1",
-    feature_id: "feature-1",
+    feature_id: "session-1",
     stage_id: "stage-1",
   });
 });
@@ -183,7 +183,7 @@ test("a sandbox's wait is broken down by phase, with only the phases that were m
     projectId: "project-1",
     organizationId: "org-1",
     userId: "user-1",
-    owner: { featureId: "feature-1" },
+    owner: { sessionId: "session-1" },
   };
 
   reportSandboxReady(analytics, {
@@ -241,7 +241,7 @@ test("a swarm's machine names its swarm, and a runner's leaves out what it did n
     projectId: "project-1",
     organizationId: null,
     userId: "user-1",
-    owner: { featureId: "feature-1" },
+    owner: { sessionId: "session-1" },
     stageId: "stage-1",
   });
   assert.equal(events.length, 2);
@@ -269,7 +269,7 @@ test("a swarm's machine names its swarm, and a runner's leaves out what it did n
     role: "stage",
     run_type: "pipeline",
     project_id: "project-1",
-    feature_id: "feature-1",
+    feature_id: "session-1",
     stage_id: "stage-1",
   });
 });
@@ -286,7 +286,7 @@ test("a clock that went backwards never reports a negative wait, and a throw sta
     projectId: "project-1",
     organizationId: null,
     userId: null,
-    owner: { featureId: "feature-1" },
+    owner: { sessionId: "session-1" },
   });
   assert.equal(events[0]?.properties?.duration_ms, 0);
   assert.equal(events[0]?.properties?.queue_wait_ms, 0);
@@ -310,7 +310,7 @@ test("a clock that went backwards never reports a negative wait, and a throw sta
         projectId: "project-1",
         organizationId: null,
         userId: null,
-        owner: { featureId: "feature-1" },
+        owner: { sessionId: "session-1" },
       },
     ),
   );
@@ -359,6 +359,6 @@ test("a CLI that could not be installed is one exception per CLI, carrying the i
     projectId: "project-1",
     organizationId: null,
     userId: null,
-    owner: { featureId: "feature-1" },
+    owner: { sessionId: "session-1" },
   });
 });

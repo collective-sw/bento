@@ -9,7 +9,7 @@ import pg from "pg";
 import {
   createDb,
   createPool,
-  features,
+  sessions,
   linearConnections,
   linearIssueLinks,
   linearTeamMappings,
@@ -202,7 +202,7 @@ function stubLinear(): typeof fetch {
 }
 
 async function createCard(project: string, title: string): Promise<string> {
-  const res = await app.request("/api/features", {
+  const res = await app.request("/api/sessions", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ projectId: project, title, description: "from the board" }),
@@ -212,25 +212,25 @@ async function createCard(project: string, title: string): Promise<string> {
   return (JSON.parse(body) as { id: string }).id;
 }
 
-async function waitForLink(featureId: string, timeoutMs = 30_000) {
+async function waitForLink(sessionId: string, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const [link] = await ctx.db
       .select()
       .from(linearIssueLinks)
-      .where(eq(linearIssueLinks.featureId, featureId))
+      .where(eq(linearIssueLinks.sessionId, sessionId))
       .limit(1);
     // A pending row is the worker's reservation before it calls Linear, not a
     // filed issue.
     if (link && !link.pending) return link;
     await new Promise((r) => setTimeout(r, 250));
   }
-  throw new Error(`no Linear issue was filed for feature ${featureId} within ${timeoutMs}ms`);
+  throw new Error(`no Linear issue was filed for session ${sessionId} within ${timeoutMs}ms`);
 }
 
 test("a card created in Bento files a Linear issue and links it", async () => {
-  const featureId = await createCard(projectId, "Ship the thing");
-  const link = await waitForLink(featureId);
+  const sessionId = await createCard(projectId, "Ship the thing");
+  const link = await waitForLink(sessionId);
 
   assert.equal(link.linearIssueIdentifier, "DEF-1");
   assert.equal(link.linearIssueUrl, "https://linear.app/bento/issue/DEF-1");
@@ -238,7 +238,7 @@ test("a card created in Bento files a Linear issue and links it", async () => {
   assert.equal(link.pending, false, "a confirmed link must not stay pending");
   // Bento chooses the id, so it can claim the issue before asking and
   // recognize it when Linear announces it.
-  assert.equal(link.linearIssueId, featureId);
+  assert.equal(link.linearIssueId, sessionId);
   // Linear chose the state, so there is nothing for the echo check yet.
   assert.equal(link.lastOutboundStateType, null);
 
@@ -250,8 +250,8 @@ test("a card created in Bento files a Linear issue and links it", async () => {
 });
 
 test("a card in a mapped project files into that team, without the Linear project", async () => {
-  const featureId = await createCard(mappedProjectId, "Mapped work");
-  const link = await waitForLink(featureId);
+  const sessionId = await createCard(mappedProjectId, "Mapped work");
+  const link = await waitForLink(sessionId);
   assert.equal(link.linearTeamId, "team-mapped");
 
   const sent = filed.find((input) => input.title === "Mapped work");
@@ -273,7 +273,7 @@ test("turning issue creation off for the project leaves the card Bento only", as
   const [link] = await ctx.db
     .select()
     .from(linearIssueLinks)
-    .where(eq(linearIssueLinks.featureId, quiet))
+    .where(eq(linearIssueLinks.sessionId, quiet))
     .limit(1);
   assert.equal(link, undefined, "no issue may be filed while the setting is off");
   assert.equal(
@@ -283,8 +283,8 @@ test("turning issue creation off for the project leaves the card Bento only", as
 });
 
 test("an imported card is never filed a second time", async () => {
-  const [feature] = await ctx.db
-    .insert(features)
+  const [session] = await ctx.db
+    .insert(sessions)
     .values({
       projectId,
       pipelineId: (
@@ -296,9 +296,9 @@ test("an imported card is never filed a second time", async () => {
       )[0]!.id,
       title: "Came from Linear",
     })
-    .returning({ id: features.id });
+    .returning({ id: sessions.id });
   await ctx.db.insert(linearIssueLinks).values({
-    featureId: feature!.id,
+    sessionId: session!.id,
     linearIssueId: "issue-existing",
     linearIssueIdentifier: "DEF-99",
     linearIssueUrl: "https://linear.app/bento/issue/DEF-99",
@@ -306,12 +306,12 @@ test("an imported card is never filed a second time", async () => {
   });
 
   const { handleLinearIssueCreate } = await import("./orchestrator/linear-sync.js");
-  await handleLinearIssueCreate(ctx, { featureId: feature!.id });
+  await handleLinearIssueCreate(ctx, { sessionId: session!.id });
 
   const links = await ctx.db
     .select()
     .from(linearIssueLinks)
-    .where(eq(linearIssueLinks.featureId, feature!.id));
+    .where(eq(linearIssueLinks.sessionId, session!.id));
   assert.equal(links.length, 1);
   assert.equal(links[0]!.linearIssueId, "issue-existing");
   assert.equal(
@@ -322,8 +322,8 @@ test("an imported card is never filed a second time", async () => {
 
 test("a retry after a lost confirmation adopts the issue instead of filing another", async () => {
   const { handleLinearIssueCreate } = await import("./orchestrator/linear-sync.js");
-  const featureId = await createCard(projectId, "Filed once");
-  await waitForLink(featureId);
+  const sessionId = await createCard(projectId, "Filed once");
+  await waitForLink(sessionId);
   const before = filed.length;
 
   // The state a crash between the Linear call and the confirming write
@@ -331,14 +331,14 @@ test("a retry after a lost confirmation adopts the issue instead of filing anoth
   await ctx.db
     .update(linearIssueLinks)
     .set({ pending: true, linearIssueIdentifier: "", linearIssueUrl: "" })
-    .where(eq(linearIssueLinks.featureId, featureId));
+    .where(eq(linearIssueLinks.sessionId, sessionId));
 
-  await handleLinearIssueCreate(ctx, { featureId });
+  await handleLinearIssueCreate(ctx, { sessionId });
 
   const [link] = await ctx.db
     .select()
     .from(linearIssueLinks)
-    .where(eq(linearIssueLinks.featureId, featureId))
+    .where(eq(linearIssueLinks.sessionId, sessionId))
     .limit(1);
   assert.equal(link!.pending, false, "the retry must confirm the link");
   assert.match(link!.linearIssueUrl, /DEF-/, "the retry must recover the issue it already filed");
@@ -351,31 +351,31 @@ test("a retry after a lost confirmation adopts the issue instead of filing anoth
 
 test("an issue Bento is still filing is not imported back as a second card", async () => {
   const { handleLinearInbound } = await import("./orchestrator/linear-sync.js");
-  const [feature] = await ctx.db
-    .insert(features)
+  const [session] = await ctx.db
+    .insert(sessions)
     .values({
       projectId: mappedProjectId,
       pipelineId: await pipelineFor(mappedProjectId),
       title: "Being filed",
     })
-    .returning({ id: features.id });
+    .returning({ id: sessions.id });
   await ctx.db.insert(linearIssueLinks).values({
-    featureId: feature!.id,
-    linearIssueId: feature!.id,
+    sessionId: session!.id,
+    linearIssueId: session!.id,
     linearIssueIdentifier: "",
     linearIssueUrl: "",
     linearTeamId: "team-mapped",
     pending: true,
   });
 
-  const countBefore = (await ctx.db.select().from(features)).length;
+  const countBefore = (await ctx.db.select().from(sessions)).length;
   // Linear announcing the issue Bento just asked for, in a mapped team: the
   // shape that imports a new card.
   await handleLinearInbound(ctx, {
     organizationId: null,
     action: "create",
     issue: {
-      id: feature!.id,
+      id: session!.id,
       identifier: "MAP-4",
       title: "Being filed",
       url: "https://linear.app/bento/issue/MAP-4",
@@ -385,7 +385,7 @@ test("an issue Bento is still filing is not imported back as a second card", asy
   });
 
   assert.equal(
-    (await ctx.db.select().from(features)).length,
+    (await ctx.db.select().from(sessions)).length,
     countBefore,
     "the reservation must stop Bento importing its own issue as a second card",
   );
@@ -393,15 +393,15 @@ test("an issue Bento is still filing is not imported back as a second card", asy
 
 test("a pending link takes no state pushes", async () => {
   const { handleLinearOutbound } = await import("./orchestrator/linear-sync.js");
-  const featureId = await createCard(projectId, "Still filing");
-  await waitForLink(featureId);
+  const sessionId = await createCard(projectId, "Still filing");
+  await waitForLink(sessionId);
   await ctx.db
     .update(linearIssueLinks)
     .set({ pending: true })
-    .where(eq(linearIssueLinks.featureId, featureId));
+    .where(eq(linearIssueLinks.sessionId, sessionId));
 
   const before = stateUpdates.length;
-  await handleLinearOutbound(ctx, { featureId, toStatus: "active", toStageId: null });
+  await handleLinearOutbound(ctx, { sessionId, toStatus: "active", toStageId: null });
   assert.equal(stateUpdates.length, before, "an issue that may not exist yet must not be pushed to");
 });
 
@@ -415,8 +415,8 @@ test("the oldest mapping decides the team", async () => {
     projectId: mappedProjectId,
   });
   try {
-    const featureId = await createCard(mappedProjectId, "Two mappings");
-    const link = await waitForLink(featureId);
+    const sessionId = await createCard(mappedProjectId, "Two mappings");
+    const link = await waitForLink(sessionId);
     assert.equal(link.linearTeamId, "team-mapped");
   } finally {
     await ctx.db.delete(linearTeamMappings).where(eq(linearTeamMappings.linearTeamId, "team-second"));

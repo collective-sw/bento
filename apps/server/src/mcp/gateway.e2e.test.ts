@@ -10,7 +10,7 @@ import {
   agentRuns,
   createDb,
   createPool,
-  features,
+  sessions,
   mcpCredentials,
   mcpServers,
   pipelines,
@@ -35,7 +35,7 @@ import { mintRunGrant, revokeRunGrant, runHasActiveMcp } from "./grants.js";
 import { BENTO_SERVER_ID } from "./bento-tools.js";
 import { cardBranch } from "../orchestrator/branch-rotation.js";
 import { applyPendingPullRequestUpdates } from "../orchestrator/pull-request-updates.js";
-import { MAX_CHILDREN_PER_CARD } from "../feature-tree.js";
+import { MAX_CHILDREN_PER_CARD } from "../session-tree.js";
 
 const baseUrl = process.env.DATABASE_URL ?? "postgres://postgres:postgres@localhost:5439/app";
 const testDbName = "mcp_gateway_test";
@@ -122,10 +122,10 @@ before(async () => {
     .insert(stages)
     .values({ pipelineId: pipeline!.id, slug: "s", name: "S", position: 0 })
     .returning({ id: stages.id });
-  const [feature] = await db
-    .insert(features)
+  const [session] = await db
+    .insert(sessions)
     .values({ projectId: project!.id, pipelineId: pipeline!.id, title: "f" })
-    .returning({ id: features.id });
+    .returning({ id: sessions.id });
   const [profile] = await db
     .insert(agentProfiles)
     .values({ ownerId: userId, name: "a", cli: "fake", model: "fake-1" })
@@ -134,7 +134,7 @@ before(async () => {
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: feature!.id,
+      sessionId: session!.id,
       stageId: stage!.id,
       agentProfileId: profile!.id,
       status: "running",
@@ -603,23 +603,23 @@ test("a session the agent creates is a child of the session its run is working",
   const text = toolText(await res.json());
   assert.match(text, /Created session /);
 
-  const [feature] = await ctx.db
+  const [session] = await ctx.db
     .select()
-    .from(features)
-    .where(eq(features.title, "A part of the work"))
+    .from(sessions)
+    .where(eq(sessions.title, "A part of the work"))
     .limit(1);
-  assert.ok(feature, "the row is really there, not only in the answer");
+  assert.ok(session, "the row is really there, not only in the answer");
   const [parentRun] = await ctx.db.select().from(agentRuns).where(eq(agentRuns.id, runId)).limit(1);
-  assert.equal(feature.parentId, parentRun!.featureId, "parented to the run's own session, not to anything named");
-  assert.equal(feature.status, "backlog", "and it is filed, not started");
-  assert.equal(feature.currentStageId, null);
+  assert.equal(session.parentId, parentRun!.sessionId, "parented to the run's own session, not to anything named");
+  assert.equal(session.status, "backlog", "and it is filed, not started");
+  assert.equal(session.currentStageId, null);
 
   // Children go through the ordinary activation path, so the tool must not
   // have queued a run.
   const runsOnChild = await ctx.db
     .select({ id: agentRuns.id })
     .from(agentRuns)
-    .where(eq(agentRuns.featureId, feature.id));
+    .where(eq(agentRuns.sessionId, session.id));
   assert.equal(runsOnChild.length, 0, "the tool does not start the sessions it files");
 });
 
@@ -645,16 +645,16 @@ test("a session with no title is refused rather than filed blank", async () => {
 
 async function runCard() {
   const [run] = await ctx.db.select().from(agentRuns).where(eq(agentRuns.id, runId)).limit(1);
-  const [feature] = await ctx.db.select().from(features).where(eq(features.id, run!.featureId)).limit(1);
-  return feature!;
+  const [session] = await ctx.db.select().from(sessions).where(eq(sessions.id, run!.sessionId)).limit(1);
+  return session!;
 }
 
 async function pendingUpdates() {
-  const feature = await runCard();
+  const session = await runCard();
   return ctx.db
     .select()
     .from(pullRequestUpdates)
-    .where(eq(pullRequestUpdates.featureId, feature.id))
+    .where(eq(pullRequestUpdates.sessionId, session.id))
     .orderBy(pullRequestUpdates.createdAt);
 }
 
@@ -690,10 +690,10 @@ test("set_pull_request refuses before the project has a repository", async () =>
 });
 
 test("set_pull_request records a description per repository, and a follow-up amends it", async () => {
-  const feature = await runCard();
+  const session = await runCard();
   await ctx.db.insert(repositories).values([
-    { projectId: feature.projectId, name: "app", localPath: "/tmp/app", position: 0 },
-    { projectId: feature.projectId, name: "api", localPath: "/tmp/api", position: 1 },
+    { projectId: session.projectId, name: "app", localPath: "/tmp/app", position: 0 },
+    { projectId: session.projectId, name: "api", localPath: "/tmp/api", position: 1 },
   ]);
 
   const token = await bentoGrant();
@@ -714,8 +714,8 @@ test("set_pull_request records a description per repository, and a follow-up ame
   assert.deepEqual(
     rows.map((r) => [r.repository, r.title, r.body, r.branch, r.runId, r.appliedAt]),
     [
-      ["app", "Add widgets", "What changed and why.", cardBranch(feature), runId, null],
-      ["api", "Add widgets", "What changed and why.", cardBranch(feature), runId, null],
+      ["app", "Add widgets", "What changed and why.", cardBranch(session), runId, null],
+      ["api", "Add widgets", "What changed and why.", cardBranch(session), runId, null],
     ],
     "one row per repository, keyed to the run and branch behind the grant, amended rather than replaced",
   );
@@ -769,15 +769,15 @@ test("add_pull_request_comment records each comment, for one repository or all, 
 });
 
 test("a publish applies the rows for the repositories that published, once, and leaves the rest pending", async () => {
-  const feature = await runCard();
+  const session = await runCard();
   const record = { updates: [] as { prNumber: number; title?: string; body?: string }[], comments: [] as { prNumber: number; body: string }[] };
   const publisher = stubPublisher(record);
   const app = { name: "app", repoUrl: "https://github.com/acme/app", prNumber: 7, url: "https://github.com/acme/app/pull/7" };
   const api = { name: "api", repoUrl: "https://github.com/acme/api", prNumber: 9, url: "https://github.com/acme/api/pull/9" };
 
   const first = await applyPendingPullRequestUpdates(ctx.db, publisher, {
-    featureId: feature.id,
-    branch: cardBranch(feature),
+    sessionId: session.id,
+    branch: cardBranch(session),
     targets: [app],
   });
   assert.deepEqual(record.updates, [{ prNumber: 7, title: "Add widgets", body: "What changed and why." }], "one update call carries the latest title and description");
@@ -791,8 +791,8 @@ test("a publish applies the rows for the repositories that published, once, and 
 
   // Publishing app again writes nothing; api's pull request gets its own rows.
   const second = await applyPendingPullRequestUpdates(ctx.db, publisher, {
-    featureId: feature.id,
-    branch: cardBranch(feature),
+    sessionId: session.id,
+    branch: cardBranch(session),
     targets: [app, api],
   });
   assert.deepEqual([second.updated, second.commented], [1, 2]);
@@ -802,15 +802,15 @@ test("a publish applies the rows for the repositories that published, once, and 
 });
 
 test("a row written for another branch never lands on this branch's pull request", async () => {
-  const feature = await runCard();
+  const session = await runCard();
   const [row] = await ctx.db
     .insert(pullRequestUpdates)
-    .values({ runId, featureId: feature.id, organizationId: null, repository: "app", branch: "feature/old", kind: "comment", body: "From before the merge." })
+    .values({ runId, sessionId: session.id, organizationId: null, repository: "app", branch: "feature/old", kind: "comment", body: "From before the merge." })
     .returning();
   const record = { updates: [] as { prNumber: number; title?: string; body?: string }[], comments: [] as { prNumber: number; body: string }[] };
   const result = await applyPendingPullRequestUpdates(ctx.db, stubPublisher(record), {
-    featureId: feature.id,
-    branch: cardBranch(feature),
+    sessionId: session.id,
+    branch: cardBranch(session),
     targets: [{ name: "app", repoUrl: "https://github.com/acme/app", prNumber: 12, url: "u" }],
   });
   assert.deepEqual([result.updated, result.commented, record.comments.length], [0, 0, 0]);
@@ -848,15 +848,15 @@ test("the bento server dies with its run", async () => {
 test("the cap on parts holds at the tool, not only at the route", async () => {
   const token = await bentoGrant();
   const [parentRun] = await ctx.db.select().from(agentRuns).where(eq(agentRuns.id, runId)).limit(1);
-  const parentId = parentRun!.featureId;
+  const parentId = parentRun!.sessionId;
   // Fill the card to its limit directly, to save twenty tool calls.
-  const [parent] = await ctx.db.select().from(features).where(eq(features.id, parentId)).limit(1);
+  const [parent] = await ctx.db.select().from(sessions).where(eq(sessions.id, parentId)).limit(1);
   const existing = await ctx.db
-    .select({ id: features.id })
-    .from(features)
-    .where(eq(features.parentId, parentId));
+    .select({ id: sessions.id })
+    .from(sessions)
+    .where(eq(sessions.parentId, parentId));
   for (let i = existing.length; i < MAX_CHILDREN_PER_CARD; i += 1) {
-    await ctx.db.insert(features).values({
+    await ctx.db.insert(sessions).values({
       projectId: parent!.projectId,
       pipelineId: parent!.pipelineId,
       title: `filler ${i}`,

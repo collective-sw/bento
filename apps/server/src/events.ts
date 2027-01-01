@@ -12,10 +12,10 @@ export interface RunEventEnvelope {
 }
 
 export interface CardBoardEvent {
-  /** On feature_deleted a client drops the card instead of refetching. */
-  type: "feature_updated" | "run_updated" | "run_output" | "feature_deleted";
+  /** On session_deleted a client drops the card instead of refetching. */
+  type: "session_updated" | "run_updated" | "run_output" | "session_deleted";
   projectId: string;
-  featureId: string;
+  sessionId: string;
   runId?: string;
   status?: string;
   currentStageId?: string | null;

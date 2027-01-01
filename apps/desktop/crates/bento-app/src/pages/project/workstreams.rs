@@ -72,7 +72,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 fn card(s: &State, x: &ChatSession, threads: &[ChatThread], now: i64, t: &Tokens) -> El {
-    let mine: Vec<&ChatThread> = threads.iter().filter(|th| th.session_id.as_deref() == Some(x.id.as_str())).collect();
+    let mine: Vec<&ChatThread> = threads.iter().filter(|th| th.chat_id.as_deref() == Some(x.id.as_str())).collect();
     let count = |state: ThreadState| mine.iter().filter(|th| th.state == state).count();
     let (needs, working, review) = (count(ThreadState::NeedsYou), count(ThreadState::Working), count(ThreadState::ReviewReady));
     let open = mine.iter().filter(|th| th.state != ThreadState::Done).count();
@@ -124,7 +124,7 @@ fn card(s: &State, x: &ChatSession, threads: &[ChatThread], now: i64, t: &Tokens
         chips = chips.child(chip(if mine.is_empty() { "No threads yet".to_owned() } else { plural(mine.len(), "closed thread", "closed threads") }, t.dim, t));
     }
     text = text.child(chips);
-    let feature = x.feature_id.clone();
+    let session = x.session_id.clone();
     row()
         .key(format!("workstreams-{}", x.id))
         .w_full()
@@ -139,7 +139,7 @@ fn card(s: &State, x: &ChatSession, threads: &[ChatThread], now: i64, t: &Tokens
         .focusable(true)
         .touch(t)
         .hover_fill(t.raised)
-        .on_press(move |s: &mut State| super::open_chat(s, &feature))
+        .on_press(move |s: &mut State| super::open_chat(s, &session))
         .child(col().pt(2.0).child(orb(material, flow, 20.0)))
         .child(text)
         .child(col().h_full().center().child(icons::chevron(false, 11.0, t.faint)))

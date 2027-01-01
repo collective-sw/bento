@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import { agentRuns, features } from "@bento/db";
+import { agentRuns, sessions } from "@bento/db";
 import { z } from "zod";
 import type { BrowserAnswer, BrowserHost, BrowserRequest } from "../browser/host.js";
 import { handleBrowserMcp } from "../browser/tools.js";
@@ -66,15 +66,15 @@ export function browserToolRoutes(ctx: AppContext, host: BrowserHost) {
     const auth = c.req.header("authorization") ?? "";
     const grant = auth.startsWith("Bearer ") ? await resolveGrant(ctx, auth.slice("Bearer ".length).trim()) : null;
     if (!grant) return c.json({ error: "not found" }, 404);
-    const [feature] = await ctx.db
-      .select({ id: features.id, browser: features.browser })
+    const [session] = await ctx.db
+      .select({ id: sessions.id, browser: sessions.browser })
       .from(agentRuns)
-      .innerJoin(features, eq(features.id, agentRuns.featureId))
+      .innerJoin(sessions, eq(sessions.id, agentRuns.sessionId))
       .where(eq(agentRuns.id, grant.runId))
       .limit(1);
-    if (feature?.browser !== "bento") return c.json({ error: "not found" }, 404);
+    if (session?.browser !== "bento") return c.json({ error: "not found" }, 404);
     recordGrantUse(ctx, grant.id);
-    const answer = await handleBrowserMcp((command) => host.ask(feature.id, command), await c.req.json().catch(() => null));
+    const answer = await handleBrowserMcp((command) => host.ask(session.id, command), await c.req.json().catch(() => null));
     return answer ? c.json(answer) : c.body(null, 202);
   });
 }

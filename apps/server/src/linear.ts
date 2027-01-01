@@ -1,5 +1,5 @@
 import { and, asc, eq, isNotNull, isNull } from "drizzle-orm";
-import { features, linearConnections, linearIssueLinks, pipelines, projects } from "@bento/db";
+import { sessions, linearConnections, linearIssueLinks, pipelines, projects } from "@bento/db";
 import { LinearClient, type LinearIssue, type LinearWorkflowState } from "@bento/linear";
 import type { AppContext } from "./context.js";
 
@@ -144,7 +144,7 @@ export async function resolveTeamState(
 }
 
 /**
- * Imports one Linear issue as a backlog feature plus its link row; the unique
+ * Imports one Linear issue as a backlog session plus its link row; the unique
  * issue index makes a repeat a no-op. Returns null when already imported or
  * the project has no pipeline.
  */
@@ -183,22 +183,22 @@ export async function importLinearIssue(
   if (!pipeline) return null;
 
   const description = [issue.description?.trim(), issue.url].filter(Boolean).join("\n\n");
-  const [feature] = await ctx.db
-    .insert(features)
+  const [session] = await ctx.db
+    .insert(sessions)
     .values({
       projectId: options.projectId,
       pipelineId: pipeline.id,
       title: issue.title,
       description,
     })
-    .returning({ id: features.id });
-  if (!feature) return null;
+    .returning({ id: sessions.id });
+  if (!session) return null;
 
   try {
     await ctx.db
       .insert(linearIssueLinks)
       .values({
-        featureId: feature.id,
+        sessionId: session.id,
         linearIssueId: issue.id,
         linearIssueIdentifier: issue.identifier,
         linearIssueUrl: issue.url,
@@ -206,20 +206,20 @@ export async function importLinearIssue(
       })
       .onConflictDoNothing();
   } catch {
-    // A concurrent import won the race; remove the duplicate feature.
-    await ctx.db.delete(features).where(eq(features.id, feature.id));
+    // A concurrent import won the race; remove the duplicate session.
+    await ctx.db.delete(sessions).where(eq(sessions.id, session.id));
     return null;
   }
   const [link] = await ctx.db
-    .select({ featureId: linearIssueLinks.featureId })
+    .select({ sessionId: linearIssueLinks.sessionId })
     .from(linearIssueLinks)
     .where(eq(linearIssueLinks.linearIssueId, issue.id))
     .limit(1);
-  if (link && link.featureId !== feature.id) {
-    // onConflictDoNothing swallowed a concurrent duplicate: the feature has
+  if (link && link.sessionId !== session.id) {
+    // onConflictDoNothing swallowed a concurrent duplicate: the session has
     // no link, so remove it.
-    await ctx.db.delete(features).where(eq(features.id, feature.id));
+    await ctx.db.delete(sessions).where(eq(sessions.id, session.id));
     return null;
   }
-  return feature.id;
+  return session.id;
 }

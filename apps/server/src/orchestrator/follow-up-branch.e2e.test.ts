@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { and, asc, desc, eq } from "drizzle-orm";
-import { agentRuns, createDb, createPool, featurePullRequests, features, repositories, runEvents, runMigrations } from "@bento/db";
+import { agentRuns, createDb, createPool, sessionPullRequests, sessions, repositories, runEvents, runMigrations } from "@bento/db";
 import { LocalProcessDriver, WorktreeManager } from "@bento/sandbox";
 import PgBoss from "pg-boss";
 import pg from "pg";
@@ -100,11 +100,11 @@ async function runEnded(id: string): Promise<string> {
   throw new Error(`run ${id} did not end`);
 }
 
-const cardOf = async (id: string) => (await ctx.db.select().from(features).where(eq(features.id, id)))[0]!;
+const cardOf = async (id: string) => (await ctx.db.select().from(sessions).where(eq(sessions.id, id)))[0]!;
 
 /** Sends a message, waits for its run, and returns the system lines the run said. */
-async function follow(featureId: string, text: string): Promise<string[]> {
-  const sent = await post(`/api/features/${featureId}/message`, { text });
+async function follow(sessionId: string, text: string): Promise<string[]> {
+  const sent = await post(`/api/sessions/${sessionId}/message`, { text });
   assert.equal(sent.status, 201, await sent.clone().text());
   const { run: started } = (await sent.json()) as { run: { id: string } };
   assert.equal(await runEnded(started.id), "succeeded");
@@ -127,50 +127,50 @@ test("a merged session takes a new branch only once an answer changes files", { 
   assert.equal(session.status, 201, await session.clone().text());
   const [first] = await ctx.db.select().from(agentRuns);
   assert.equal(await runEnded(first!.id), "succeeded");
-  const featureId = first!.featureId!;
-  const shipped = (await cardOf(featureId)).branchName!;
+  const sessionId = first!.sessionId!;
+  const shipped = (await cardOf(sessionId)).branchName!;
   const [repo] = await ctx.db.select().from(repositories).where(eq(repositories.projectId, projectId));
-  const worktree = ctx.worktrees.worktreePath(featureId, repo!.name);
+  const worktree = ctx.worktrees.worktreePath(sessionId, repo!.name);
 
   // The merge. The fake agent writes the same file every time, so on this base it changes nothing.
   await git("-C", repoDir, "merge", "--squash", shipped);
   await git("-C", repoDir, "commit", "-qm", "Ship it");
   await ctx.db.update(repositories).set({ repoUrl: "https://github.com/acme/app" }).where(eq(repositories.id, repo!.id));
-  await ctx.db.insert(featurePullRequests).values({
-    featureId,
+  await ctx.db.insert(sessionPullRequests).values({
+    sessionId,
     repoUrl: "https://github.com/acme/app",
     branch: shipped,
     number: 7,
     url: "https://github.com/acme/app/pull/7",
     state: "merged",
   });
-  await ctx.db.update(features).set({ prNumber: 7 }).where(eq(features.id, featureId));
+  await ctx.db.update(sessions).set({ prNumber: 7 }).where(eq(sessions.id, sessionId));
 
-  assert.deepEqual(await follow(featureId, "What did that do?"), [], "a question says nothing about branches");
-  let card = await cardOf(featureId);
+  assert.deepEqual(await follow(sessionId, "What did that do?"), [], "a question says nothing about branches");
+  let card = await cardOf(sessionId);
   assert.deepEqual([card.branchName, card.prNumber, card.followUpBranch], [shipped, 7, `${shipped}-2`]);
   assert.equal(await git("-C", worktree, "rev-parse", "HEAD"), await git("-C", repoDir, "rev-parse", "main"), "it was answered from the merged code");
 
   await finishMergedSessions(ctx);
-  assert.notEqual((await cardOf(featureId)).status, "done", "the merge does not end a conversation that went on after it");
+  assert.notEqual((await cardOf(sessionId)).status, "done", "the merge does not end a conversation that went on after it");
 
   // The base moves on, and drops the file, so the next answer has a change to commit.
   await git("-C", repoDir, "rm", "-q", ".bento-fake-output");
   await git("-C", repoDir, "commit", "-qm", "Drop it");
-  assert.deepEqual(await follow(featureId, "Put it back."), [
+  assert.deepEqual(await follow(sessionId, "Put it back."), [
     `Pull request #7 merged, so these changes are on a new branch, ${shipped}-2. The next publish opens a new pull request.`,
   ]);
-  card = await cardOf(featureId);
+  card = await cardOf(sessionId);
   assert.deepEqual([card.branchName, card.prNumber, card.followUpBranch], [`${shipped}-2`, null, null]);
   assert.equal(await git("-C", worktree, "rev-parse", "--abbrev-ref", "HEAD"), `${shipped}-2`);
   assert.equal(await git("-C", worktree, "rev-parse", "HEAD~1"), await git("-C", repoDir, "rev-parse", "main"), "cut from the base as it is now");
 
-  assert.deepEqual(await follow(featureId, "Thanks."), [], "said once");
-  assert.equal((await cardOf(featureId)).branchName, `${shipped}-2`);
+  assert.deepEqual(await follow(sessionId, "Thanks."), [], "said once");
+  assert.equal((await cardOf(sessionId)).branchName, `${shipped}-2`);
 });
 
 test("work a cancelled run left is found, and publishing with none is refused", { timeout: 120_000 }, async () => {
-  const [card] = await ctx.db.select().from(features);
+  const [card] = await ctx.db.select().from(sessions);
   const branch = card!.branchName!;
   const [repo] = await ctx.db.select().from(repositories).where(eq(repositories.projectId, card!.projectId));
   const worktree = ctx.worktrees.worktreePath(card!.id, repo!.name);
@@ -179,8 +179,8 @@ test("work a cancelled run left is found, and publishing with none is refused", 
 
   await git("-C", repoDir, "merge", "--squash", branch);
   await git("-C", repoDir, "commit", "-qm", "Ship it again");
-  await ctx.db.insert(featurePullRequests).values({
-    featureId: card!.id,
+  await ctx.db.insert(sessionPullRequests).values({
+    sessionId: card!.id,
     repoUrl: "https://github.com/acme/app",
     branch,
     number: 8,
@@ -192,7 +192,7 @@ test("work a cancelled run left is found, and publishing with none is refused", 
   assert.match(next, /-3$/);
 
   await writeFile(path.join(worktree, "scratch.txt"), "left lying around\n");
-  const refused = await post(`/api/features/${card!.id}/publish`, {});
+  const refused = await post(`/api/sessions/${card!.id}/publish`, {});
   assert.equal(refused.status, 409);
   assert.match(((await refused.json()) as { error: string }).error, /already merged and nothing has been committed since/);
   assert.equal((await cardOf(card!.id)).branchName, branch);
@@ -206,21 +206,21 @@ test("work a cancelled run left is found, and publishing with none is refused", 
 });
 
 test("the merged branch's own commits are not follow-up work", async () => {
-  const [card] = await ctx.db.select().from(features);
+  const [card] = await ctx.db.select().from(sessions);
   const [repo] = await ctx.db.select().from(repositories).where(eq(repositories.projectId, card!.projectId));
   const worktree = ctx.worktrees.worktreePath(card!.id, repo!.name);
   await git("-C", worktree, "commit", "--allow-empty", "-qam", "Shipped by a squash merge");
   const waiting = `${card!.branchName}-next`;
-  await ctx.db.update(features).set({ followUpBranch: waiting }).where(eq(features.id, card!.id));
+  await ctx.db.update(sessions).set({ followUpBranch: waiting }).where(eq(sessions.id, card!.id));
 
   // As a run that failed before its checkout moved leaves it.
-  const taken = await takeFollowUpBranch(ctx, ctx.db, { featureId: card!.id, driver: ctx.drivers.default, repositories: [repo!] });
+  const taken = await takeFollowUpBranch(ctx, ctx.db, { sessionId: card!.id, driver: ctx.drivers.default, repositories: [repo!] });
   assert.equal(taken, null);
   assert.equal((await cardOf(card!.id)).followUpBranch, waiting);
 });
 
 test("a publish inside a request's transaction leaves the card free for the push to record", async () => {
-  const [card] = await ctx.db.select().from(features);
+  const [card] = await ctx.db.select().from(sessions);
   const [repo] = await ctx.db.select().from(repositories).where(eq(repositories.projectId, card!.projectId));
   // No remote, so the publish stops before it reaches GitHub.
   await ctx.db.update(repositories).set({ repoUrl: "" }).where(eq(repositories.id, repo!.id));
@@ -238,11 +238,11 @@ test("publishing with nothing committed says whether there are edits", { timeout
   assert.equal(session.status, 201, await session.clone().text());
   const [started] = await ctx.db.select().from(agentRuns).orderBy(desc(agentRuns.queuedAt)).limit(1);
   assert.equal(await runEnded(started!.id), "succeeded");
-  const worktree = ctx.worktrees.worktreePath(started!.featureId!, repo!.name);
+  const worktree = ctx.worktrees.worktreePath(started!.sessionId!, repo!.name);
   await git("-C", worktree, "reset", "-q", "--hard", "main");
   await git("-C", worktree, "clean", "-qfd");
   const publish = async () => {
-    const answer = await post(`/api/features/${started!.featureId}/publish`, {});
+    const answer = await post(`/api/sessions/${started!.sessionId}/publish`, {});
     assert.equal(answer.status, 200, await answer.clone().text());
     return answer.json();
   };

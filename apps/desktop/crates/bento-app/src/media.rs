@@ -163,7 +163,7 @@ pub fn apply(s: &mut State, m: Msg) {
 /// A picture in a card's work that a view named. It is kept and shown like a saved artifact,
 /// under an id no artifact has.
 struct CardPicture<'a> {
-    feature: &'a str,
+    session: &'a str,
     src: &'a str,
 }
 
@@ -171,14 +171,14 @@ impl CardPicture<'_> {
     const MARK: &'static str = "card-picture\n";
 
     fn of(id: &str) -> Option<CardPicture<'_>> {
-        let (feature, src) = id.strip_prefix(Self::MARK)?.split_once('\n')?;
-        Some(CardPicture { feature, src })
+        let (session, src) = id.strip_prefix(Self::MARK)?.split_once('\n')?;
+        Some(CardPicture { session, src })
     }
 }
 
-/// The file for the picture at `src` in the work of the card `feature`. None unless `src` is
+/// The file for the picture at `src` in the work of the card `session`. None unless `src` is
 /// named as a picture, since the name is what the system goes by when it is opened.
-pub fn card_picture(feature: &str, src: &str) -> Option<MediaFile> {
+pub fn card_picture(session: &str, src: &str) -> Option<MediaFile> {
     let src = src.trim();
     let mime = match src.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
         "png" => "image/png",
@@ -187,8 +187,8 @@ pub fn card_picture(feature: &str, src: &str) -> Option<MediaFile> {
         "webp" => "image/webp",
         _ => return None,
     };
-    let fits = !src.contains('\n') && !feature.contains('\n');
-    fits.then(|| MediaFile { id: format!("{}{feature}\n{src}", CardPicture::MARK), path: src.to_owned(), kind: "image".into(), mime: mime.into() })
+    let fits = !src.contains('\n') && !session.contains('\n');
+    fits.then(|| MediaFile { id: format!("{}{session}\n{src}", CardPicture::MARK), path: src.to_owned(), kind: "image".into(), mime: mime.into() })
 }
 
 /// How far a picture has come, as a view's part can keep it while it is drawn.
@@ -257,7 +257,7 @@ fn request(s: &mut State, file: &MediaFile) {
     let f = file.clone();
     let id = f.id.clone();
     let fetch = move |c: Client| match CardPicture::of(&id) {
-        Some(picture) => c.feature_image(picture.feature, picture.src),
+        Some(picture) => c.session_image(picture.session, picture.src),
         None => c.artifact_content(&id),
     };
     if !s.conn.spawn(move |c: Client| Msg::Bytes { result: fetch(c), file: f }) {
@@ -297,9 +297,9 @@ fn hand_off(s: &mut State, file: &MediaFile, bytes: &[u8]) {
     }
 }
 
-/// Shows one of `feature`'s artifacts from a list: an image over the window, a page or document
+/// Shows one of `session`'s artifacts from a list: an image over the window, a page or document
 /// in the browser's reader, a theme on its card, anything else in its Mac app.
-pub fn show_artifact(s: &mut State, feature: &str, a: &bento_client::RunArtifact, tx: &mut Tx) {
+pub fn show_artifact(s: &mut State, session: &str, a: &bento_client::RunArtifact, tx: &mut Tx) {
     let file = MediaFile { id: a.id.clone(), path: a.path.clone(), kind: a.kind.clone(), mime: a.mime.clone() };
     if file.is_image() {
         request(s, &file);
@@ -308,7 +308,7 @@ pub fn show_artifact(s: &mut State, feature: &str, a: &bento_client::RunArtifact
         let Some(url) = s.conn.client.as_ref().map(|c| c.artifact_preview_url(&a.id)) else { return };
         crate::browser::open_link(s, tx, &url);
     } else if a.kind == "theme" {
-        crate::pages::artifacts::reveal(s, feature, &a.id);
+        crate::pages::artifacts::reveal(s, session, &a.id);
     } else {
         open(s, &file);
     }
@@ -345,8 +345,8 @@ pub fn chip(key: impl rune::IntoMemoKey, mime: &str, name: &str, t: &Tokens) -> 
 }
 
 /// The files a run saved, in its transcript: images as thumbnails that open full size, the rest
-/// as chips that open in their app. A theme opens on its card, under `feature`.
-pub fn strip(s: &State, files: &[MediaFile], feature: Option<&str>, key: &str, t: &Tokens) -> El {
+/// as chips that open in their app. A theme opens on its card, under `session`.
+pub fn strip(s: &State, files: &[MediaFile], session: Option<&str>, key: &str, t: &Tokens) -> El {
     let mut images = col().w_full().gap(8.0).items_start();
     let mut chips = row().w_full().gap(8.0).flex_wrap().items_start();
     for (i, f) in files.iter().enumerate() {
@@ -360,7 +360,7 @@ pub fn strip(s: &State, files: &[MediaFile], feature: Option<&str>, key: &str, t
         };
         let file = f.clone();
         let is_preview = shown.is_some();
-        let offered = feature.filter(|_| f.kind == "theme").map(str::to_owned);
+        let offered = session.filter(|_| f.kind == "theme").map(str::to_owned);
         let el = match shown {
             None if offered.is_some() => chip(k, &f.mime, f.name(), t)
                 .role("button")
@@ -548,7 +548,7 @@ mod tests {
         for src in ["docs/shot.png", "a/b.JPG", " shot.webp ", "x.gif", "x.jpeg"] {
             let file = card_picture("f", src).expect(src);
             let from = CardPicture::of(&file.id).expect("a card's picture");
-            assert_eq!((from.feature, from.src, file.is_image()), ("f", src.trim(), true));
+            assert_eq!((from.session, from.src, file.is_image()), ("f", src.trim(), true));
         }
         // The system opens a file by its name, so a script named as one is never a picture.
         for src in ["run.command", "page.svg", "notes", "shot.png\nx", "a.png.sh"] {
@@ -641,8 +641,8 @@ pub mod scenes {
     }
 
     /// A picture in a card's work that a view names, already loaded.
-    pub fn card_image(s: &mut State, feature: &str, src: &str) {
-        if let Some(file) = card_picture(feature, src) {
+    pub fn card_image(s: &mut State, session: &str, src: &str) {
+        if let Some(file) = card_picture(session, src) {
             image(s, &file.id, file.name());
         }
     }

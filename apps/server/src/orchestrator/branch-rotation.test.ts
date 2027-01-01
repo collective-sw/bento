@@ -58,7 +58,7 @@ const ONE_PR: PrRow[] = [{ number: 7, url: "https://github.com/acme/app/pull/7",
 test("a merged pull request sends the next run to a follow-up branch, and the card stays put", async () => {
   const { db, wrote, deletedRows } = fakeDb(ONE_PR);
   const result = await branchForRun(db, publisherSaying({ 7: true }), {
-    featureId: "card-1",
+    sessionId: "card-1",
     branch: "feature/checkout-flow-a1b2c3d4",
   });
 
@@ -72,13 +72,13 @@ test("a merged pull request sends the next run to a follow-up branch, and the ca
 
 test("a recorded merge is believed without asking GitHub", async () => {
   const { db } = fakeDb([{ ...ONE_PR[0]!, state: "merged" }]);
-  const result = await branchForRun(db, undefined, { featureId: "card-1", branch: "feature/x-a1b2c3d4" });
+  const result = await branchForRun(db, undefined, { sessionId: "card-1", branch: "feature/x-a1b2c3d4" });
   assert.equal(result.branch, "feature/x-a1b2c3d4-2");
 });
 
 test("a follow-up branch already waiting is kept when GitHub cannot be read", async () => {
   const { db } = fakeDb(ONE_PR);
-  const result = await branchForRun(db, publisherSaying({}), { featureId: "card-1", branch: "feature/x-a1b2c3d4", followUpBranch: "feature/x-a1b2c3d4-2" });
+  const result = await branchForRun(db, publisherSaying({}), { sessionId: "card-1", branch: "feature/x-a1b2c3d4", followUpBranch: "feature/x-a1b2c3d4-2" });
   assert.equal(result.branch, "feature/x-a1b2c3d4-2");
   assert.equal(result.replaced.length, 1);
 });
@@ -86,7 +86,7 @@ test("a follow-up branch already waiting is kept when GitHub cannot be read", as
 test("an open pull request keeps the card on its branch", async () => {
   const { db, wrote, deletedRows } = fakeDb(ONE_PR);
   const result = await branchForRun(db, publisherSaying({ 7: false }), {
-    featureId: "card-1",
+    sessionId: "card-1",
     branch: "feature/checkout-flow-a1b2c3d4",
   });
 
@@ -104,7 +104,7 @@ test("one merged repository of two is not enough", async () => {
   ];
   const { db, wrote } = fakeDb(rows);
   const result = await branchForRun(db, publisherSaying({ 7: true, 9: false }), {
-    featureId: "card-1",
+    sessionId: "card-1",
     branch: "feature/checkout-flow-a1b2c3d4",
   });
 
@@ -116,7 +116,7 @@ test("one merged repository of two is not enough", async () => {
 test("a pull request GitHub will not talk about keeps the branch", async () => {
   const { db, wrote } = fakeDb(ONE_PR);
   const result = await branchForRun(db, publisherSaying({}), {
-    featureId: "card-1",
+    sessionId: "card-1",
     branch: "feature/checkout-flow-a1b2c3d4",
   });
 
@@ -133,7 +133,7 @@ test("a slow GitHub does not hold up the run", async () => {
       return { title: "t", body: null, state: "closed", merged: true };
     },
   };
-  const result = await branchForRun(db, slow, { featureId: "card-1", branch: "feature/x-a1b2c3d4" }, { timeoutMs: 20 });
+  const result = await branchForRun(db, slow, { sessionId: "card-1", branch: "feature/x-a1b2c3d4" }, { timeoutMs: 20 });
 
   assert.equal(result.branch, "feature/x-a1b2c3d4");
   assert.deepEqual(wrote, []);
@@ -142,13 +142,13 @@ test("a slow GitHub does not hold up the run", async () => {
 test("a card with no pull request and a card with no GitHub keep their branch", async () => {
   const none = fakeDb([]);
   assert.equal(
-    (await branchForRun(none.db, publisherSaying({}), { featureId: "card-1", branch: "feature/x-a1b2c3d4" })).branch,
+    (await branchForRun(none.db, publisherSaying({}), { sessionId: "card-1", branch: "feature/x-a1b2c3d4" })).branch,
     "feature/x-a1b2c3d4",
   );
 
   const disconnected = fakeDb(ONE_PR);
   assert.equal(
-    (await branchForRun(disconnected.db, undefined, { featureId: "card-1", branch: "feature/x-a1b2c3d4" })).branch,
+    (await branchForRun(disconnected.db, undefined, { sessionId: "card-1", branch: "feature/x-a1b2c3d4" })).branch,
     "feature/x-a1b2c3d4",
   );
 });
@@ -170,7 +170,7 @@ test("the replaced pull requests name their repositories", async () => {
   ];
   const { db } = fakeDb(rows);
   const result = await branchForRun(db, publisherSaying({ 7: true, 9: true }), {
-    featureId: "card-1",
+    sessionId: "card-1",
     branch: "feature/x-a1b2c3d4",
   });
 

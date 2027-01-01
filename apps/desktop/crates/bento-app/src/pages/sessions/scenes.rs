@@ -1,6 +1,6 @@
 //! Headless fixture scenes. Nothing here reaches a server.
 
-use bento_client::{AgentEvent, AgentProfile, FeatureChanges, FeatureDetail, MessageRole, ProjectSession, RunStatus, ToolPhase};
+use bento_client::{AgentEvent, AgentProfile, SessionChanges, SessionDetail, MessageRole, ProjectSession, RunStatus, ToolPhase};
 use rune_kit::diff::DiffState;
 use serde_json::json;
 
@@ -50,7 +50,7 @@ fn iso(ago: i64) -> String {
 fn session(id: &str, title: &str, status: &str, agent: &str, ago: i64, runs: u64, cost: Option<f64>) -> ProjectSession {
     let cli = match id { "contributing" => "codex", "events" => "opencode", "copy" => "pi", "launcher" => "cursor", _ => "claude-code" };
     serde_json::from_value(json!({
-        "featureId": id, "title": title, "runCount": runs, "totalCostUsd": cost,
+        "sessionId": id, "title": title, "runCount": runs, "totalCostUsd": cost,
         "latestRun": {"id": format!("run-{id}"), "status": status, "agentProfileId": "engineer", "queuedAt": iso(ago), "agentName": agent, "agentCli": cli, "agentModel": "claude-sonnet-5"}
     }))
     .unwrap()
@@ -69,18 +69,18 @@ fn sessions() -> Vec<ProjectSession> {
 fn open(s: &mut State, status: &str, live: bool) {
     let msg = |role, text: &str| AgentEvent::Message { role, text: text.into() };
     let tool = |name: &str| AgentEvent::Tool { name: name.into(), phase: ToolPhase::Start, detail: None, raw: None };
-    let mut detail: FeatureDetail = serde_json::from_value(json!({
+    let mut detail: SessionDetail = serde_json::from_value(json!({
         "id": "webhooks", "projectId": "bento", "title": "Retry failed webhook deliveries", "status": "active",
         "currentStageId": "implementation", "branchName": "bento/retry-failed-webhook-deliveries-1f2a",
         "runs": [
-            {"id": "run-webhooks", "featureId": "webhooks", "agentProfileId": "engineer", "status": status, "costUsd": "1.12", "liveSession": false, "role": "stage"},
-            {"id": "run-0", "featureId": "webhooks", "agentProfileId": "engineer", "status": "succeeded", "costUsd": "0.72"}
+            {"id": "run-webhooks", "sessionId": "webhooks", "agentProfileId": "engineer", "status": status, "costUsd": "1.12", "liveSession": false, "role": "stage"},
+            {"id": "run-0", "sessionId": "webhooks", "agentProfileId": "engineer", "status": "succeeded", "costUsd": "0.72"}
         ]
     }))
     .unwrap();
-    detail.feature.description = "Failed deliveries are dropped. Retry them with backoff and stop after a day.".into();
+    detail.session.description = "Failed deliveries are dropped. Retry them with backoff and stop after a day.".into();
     let profiles: Vec<AgentProfile> = serde_json::from_value(json!([{"id": "engineer", "name": "Software Engineer", "cli": "claude-code", "model": "claude-sonnet-5"}])).unwrap();
-    let changes: FeatureChanges = serde_json::from_value(json!({"branch": "bento/retry", "repositories": [{
+    let changes: SessionChanges = serde_json::from_value(json!({"branch": "bento/retry", "repositories": [{
         "name": "bento", "branch": "bento/retry", "diff": DIFF, "truncated": false,
         "files": [{"path": "webhook/sender.ts", "additions": 4, "deletions": 1}, {"path": "webhook/backoff.ts", "additions": 3, "deletions": 0}]
     }]}))
@@ -104,7 +104,7 @@ fn open(s: &mut State, status: &str, live: bool) {
     o.tokens = 64_612;
     o.transcript = if live {
         Transcript {
-            feature: "webhooks".into(),
+            session: "webhooks".into(),
             blocks: vec![first],
             live: Some(Block { agent: "Software Engineer".into(), status: RunStatus::Running, continues: true, entries: follow_up }),
             draft: "Running the webhook tests now. Two of them".into(),
@@ -113,7 +113,7 @@ fn open(s: &mut State, status: &str, live: bool) {
     } else {
         let mut entries = follow_up;
         entries.extend(data::entries(&[msg(MessageRole::Assistant, "Done. Deliveries now retry with exponential backoff and stop after **twelve** attempts; the tests pass.")]));
-        Transcript { feature: "webhooks".into(), blocks: vec![first, Block { agent: "Software Engineer".into(), status: RunStatus::Succeeded, continues: true, entries }], ..Transcript::default() }
+        Transcript { session: "webhooks".into(), blocks: vec![first, Block { agent: "Software Engineer".into(), status: RunStatus::Succeeded, continues: true, entries }], ..Transcript::default() }
     };
     o.streaming = live.then(|| "run-webhooks".into());
     s.sessions.diff = crate::screens::drawer::changes::wrapped(DiffState::new(crate::screens::drawer::changes::parse(DIFF)));
@@ -126,7 +126,7 @@ fn outside_pipeline(s: &mut State) {
     let Some(o) = s.sessions.open.as_mut() else { return };
     o.can_publish = Some(true);
     if let Some(d) = o.detail.as_mut() {
-        d.feature.current_stage_id = None;
+        d.session.current_stage_id = None;
     }
 }
 
@@ -263,7 +263,7 @@ pub const SCENES: &[Scene] = &[
         open(s, "succeeded", false);
         outside_pipeline(s);
         if let Some(d) = s.sessions.open.as_mut().and_then(|o| o.detail.as_mut()) {
-            d.feature.archived_at = Some(iso(3 * 86_400));
+            d.session.archived_at = Some(iso(3 * 86_400));
         }
     }),
     ("sessions", |s| {
@@ -296,8 +296,8 @@ pub const SCENES: &[Scene] = &[
     ("sessions/view-picture", |s| {
         use crate::view::fixtures::{PICTURE_ANSWER, PICTURE_QUESTION, PICTURE_SRC};
         session_answer(s, PICTURE_QUESTION, PICTURE_ANSWER);
-        let feature = s.sessions.open.as_ref().map(|o| o.feature.clone()).unwrap_or_default();
-        crate::media::scenes::card_image(s, &feature, PICTURE_SRC);
+        let session = s.sessions.open.as_ref().map(|o| o.session.clone()).unwrap_or_default();
+        crate::media::scenes::card_image(s, &session, PICTURE_SRC);
     }),
     ("sessions/view-file", |s| {
         session_answer(s, crate::view::fixtures::ACT_QUESTION, crate::view::fixtures::ACT_ANSWER);
@@ -314,7 +314,7 @@ pub const SCENES: &[Scene] = &[
     ("sessions/view-large", |s| {
         use crate::view::fixtures::{DATA_ANSWER, DATA_QUESTION, block};
         session_answer(s, DATA_QUESTION, DATA_ANSWER);
-        let view = crate::reader::LargeView { src: block(DATA_ANSWER).into(), at: crate::view::place(DATA_ANSWER, 0, block(DATA_ANSWER), &[]), feature: None, answered: None };
+        let view = crate::reader::LargeView { src: block(DATA_ANSWER).into(), at: crate::view::place(DATA_ANSWER, 0, block(DATA_ANSWER), &[]), session: None, answered: None };
         crate::reader::open_view(s, view);
     }),
     ("sessions/view-refused", |s| session_view(s, &crate::view::fixtures::refused())),
@@ -398,18 +398,18 @@ pub const SCENES: &[Scene] = &[
         base(s);
         open(s, "succeeded", false);
         s.browsing.supported = true;
-        s.sessions.open.as_mut().unwrap().detail.as_mut().unwrap().feature.browser = Some(bento_client::BrowserChoice::Bento);
+        s.sessions.open.as_mut().unwrap().detail.as_mut().unwrap().session.browser = Some(bento_client::BrowserChoice::Bento);
         s.browser_menu = Some(crate::browser_use::Place::Session);
     }),
     ("sessions/browser-on", |s| {
         base(s);
         open(s, "succeeded", false);
-        s.sessions.open.as_mut().unwrap().detail.as_mut().unwrap().feature.browser = Some(bento_client::BrowserChoice::Own);
+        s.sessions.open.as_mut().unwrap().detail.as_mut().unwrap().session.browser = Some(bento_client::BrowserChoice::Own);
     }),
     ("sessions/browser-not-connected", |s| {
         base(s);
         open(s, "succeeded", false);
-        s.sessions.open.as_mut().unwrap().detail.as_mut().unwrap().feature.browser = Some(bento_client::BrowserChoice::Own);
+        s.sessions.open.as_mut().unwrap().detail.as_mut().unwrap().session.browser = Some(bento_client::BrowserChoice::Own);
         crate::pages::settings::apply(s, crate::pages::settings::Msg::Browser(crate::pages::settings::browser::Msg::Checked { cli: "codex".into(), setup: Ok(Default::default()) }));
     }),
     ("sessions/list", base),

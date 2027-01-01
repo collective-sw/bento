@@ -228,7 +228,7 @@ export async function runSpend(options: CliOptions): Promise<void> {
       );
     }
     console.error(spendCoverageNote());
-    for (const row of usage.byFeature) {
+    for (const row of usage.bySession) {
       const cost =
         row.runs === 0 ? "No runs" : row.costUsd === null ? "Not reported" : `$${row.costUsd.toFixed(2)}${row.runsWithoutCost > 0 ? "+" : ""}`;
       console.log(`${row.title}\t${cost}\t${row.runs}`);

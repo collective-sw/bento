@@ -26,8 +26,8 @@ const TOOLS: [(&str, &str); 4] = [("claude-code", "Claude Code"), ("codex", "Cod
 pub enum Msg {
     Opened(Result<Skill, String>),
     Saved(Result<Skill, String>),
-    Suggested { feature: String, result: Result<Vec<SkillProposal>, String> },
-    Dismissed { feature: String, id: String, result: Result<(), String> },
+    Suggested { session: String, result: Result<Vec<SkillProposal>, String> },
+    Dismissed { session: String, id: String, result: Result<(), String> },
 }
 
 /// The composer a new skill was asked for in, and the text it held.
@@ -39,8 +39,8 @@ struct Asked {
 enum Target {
     New,
     Edit(Skill),
-    /// An agent's suggestion, in the conversation `feature`.
-    Suggested { feature: String, proposal: SkillProposal },
+    /// An agent's suggestion, in the conversation `session`.
+    Suggested { session: String, proposal: SkillProposal },
 }
 
 pub struct Editor {
@@ -121,9 +121,9 @@ impl Editor {
         Editor::holding(Target::Edit(skill), &name, &description, &instructions)
     }
 
-    fn reviewing(feature: String, proposal: SkillProposal) -> Editor {
+    fn reviewing(session: String, proposal: SkillProposal) -> Editor {
         let (name, description, instructions) = (proposal.name.clone(), proposal.description.clone(), proposal.instructions.clone());
-        Editor::holding(Target::Suggested { feature, proposal }, &name, &description, &instructions)
+        Editor::holding(Target::Suggested { session, proposal }, &name, &description, &instructions)
     }
 
     fn holding(target: Target, name: &str, description: &str, instructions: &str) -> Editor {
@@ -169,9 +169,9 @@ fn submit(s: &mut State) {
             let NewSkill { description, instructions, .. } = written;
             s.conn.spawn(move |c| saved(c.update_skill(&at, &SkillEdit { description, instructions, version })))
         }
-        Target::Suggested { feature, proposal } => {
-            let (feature, id) = (feature.clone(), proposal.id.clone());
-            s.conn.spawn(move |c| saved(c.save_skill_proposal(&feature, &id, &written)))
+        Target::Suggested { session, proposal } => {
+            let (session, id) = (session.clone(), proposal.id.clone());
+            s.conn.spawn(move |c| saved(c.save_skill_proposal(&session, &id, &written)))
         }
     };
     if !sent {
@@ -193,8 +193,8 @@ pub fn apply(s: &mut State, m: Msg) {
                 Target::Suggested { .. } => "Skill saved. Agents have it from their next session.",
             });
             load(s);
-            if let Target::Suggested { feature, proposal } = &e.target {
-                forget(s, feature, &proposal.id);
+            if let Target::Suggested { session, proposal } = &e.target {
+                forget(s, session, &proposal.id);
             }
             if let Some(a) = e.asked
                 && (a.field.shown)(s)
@@ -210,46 +210,46 @@ pub fn apply(s: &mut State, m: Msg) {
             }
         }
         // A failed read leaves the cards as they were; the next event asks again.
-        Msg::Suggested { feature, result } => {
-            if let (Some(o), Ok(list)) = (conversation(s, &feature), result) {
+        Msg::Suggested { session, result } => {
+            if let (Some(o), Ok(list)) = (conversation(s, &session), result) {
                 o.suggested = list;
             }
         }
-        Msg::Dismissed { feature, id, result: Ok(()) } => forget(s, &feature, &id),
+        Msg::Dismissed { session, id, result: Ok(()) } => forget(s, &session, &id),
         Msg::Dismissed { result: Err(e), .. } => s.toast(e),
     }
 }
 
-fn conversation<'a>(s: &'a mut State, feature: &str) -> Option<&'a mut crate::pages::sessions::Open> {
-    crate::pages::sessions::page!(s).open.as_mut().filter(|o| o.feature == feature)
+fn conversation<'a>(s: &'a mut State, session: &str) -> Option<&'a mut crate::pages::sessions::Open> {
+    crate::pages::sessions::page!(s).open.as_mut().filter(|o| o.session == session)
 }
 
-fn forget(s: &mut State, feature: &str, id: &str) {
-    if let Some(o) = conversation(s, feature) {
+fn forget(s: &mut State, session: &str, id: &str) {
+    if let Some(o) = conversation(s, session) {
         o.suggested.retain(|p| p.id != id);
     }
 }
 
-pub fn load_suggested(s: &mut State, feature: &str) {
-    let feature = feature.to_owned();
-    s.conn.spawn(move |c| data::Msg::Skill(Msg::Suggested { result: c.skill_proposals(&feature).map_err(data::err), feature }));
+pub fn load_suggested(s: &mut State, session: &str) {
+    let session = session.to_owned();
+    s.conn.spawn(move |c| data::Msg::Skill(Msg::Suggested { result: c.skill_proposals(&session).map_err(data::err), session }));
 }
 
 /// The server marks a suggestion with a system line in the transcript.
-pub fn on_event(s: &mut State, feature: &str, e: &AgentEvent) {
+pub fn on_event(s: &mut State, session: &str, e: &AgentEvent) {
     if matches!(e, AgentEvent::Message { role: MessageRole::System, text, .. } if text.starts_with(SUGGESTED_LINE)) {
-        load_suggested(s, feature);
+        load_suggested(s, session);
     }
 }
 
-fn review(s: &mut State, feature: &str, id: &str) {
-    let Some(proposal) = conversation(s, feature).and_then(|o| o.suggested.iter().find(|p| p.id == id).cloned()) else { return };
-    s.skill = Some(Editor::reviewing(feature.to_owned(), proposal));
+fn review(s: &mut State, session: &str, id: &str) {
+    let Some(proposal) = conversation(s, session).and_then(|o| o.suggested.iter().find(|p| p.id == id).cloned()) else { return };
+    s.skill = Some(Editor::reviewing(session.to_owned(), proposal));
 }
 
-fn dismiss(s: &mut State, feature: &str, id: &str) {
-    let (feature, id) = (feature.to_owned(), id.to_owned());
-    s.conn.spawn(move |c| data::Msg::Skill(Msg::Dismissed { result: c.dismiss_skill_proposal(&feature, &id).map_err(data::err), feature, id }));
+fn dismiss(s: &mut State, session: &str, id: &str) {
+    let (session, id) = (session.to_owned(), id.to_owned());
+    s.conn.spawn(move |c| data::Msg::Skill(Msg::Dismissed { result: c.dismiss_skill_proposal(&session, &id).map_err(data::err), session, id }));
 }
 
 /// Over the composer: the skills this conversation's agent suggested, each waiting for a review.
@@ -257,15 +257,15 @@ pub fn suggestions(o: &crate::pages::sessions::Open, agent: &str, t: &Tokens, k:
     if o.suggested.is_empty() {
         return None;
     }
-    Some(o.suggested.iter().enumerate().fold(col().key("skill-suggestions").w_full().gap(10.0), |c, (n, p)| c.child(suggestion(&o.feature, p, n, agent, t, k))))
+    Some(o.suggested.iter().enumerate().fold(col().key("skill-suggestions").w_full().gap(10.0), |c, (n, p)| c.child(suggestion(&o.session, p, n, agent, t, k))))
 }
 
-fn suggestion(feature: &str, p: &SkillProposal, n: usize, agent: &str, t: &Tokens, k: &Kit) -> El {
+fn suggestion(session: &str, p: &SkillProposal, n: usize, agent: &str, t: &Tokens, k: &Kit) -> El {
     let title = if p.replaces { format!("{agent} suggests a change to {}", p.name) } else { format!("{agent} suggests a skill: {}", p.name) };
-    let (feature, id) = (feature.to_owned(), p.id.clone());
+    let (session, id) = (session.to_owned(), p.id.clone());
     let open = {
-        let (feature, id) = (feature.clone(), id.clone());
-        move |s: &mut State, _: &mut Tx| review(s, &feature, &id)
+        let (session, id) = (session.clone(), id.clone());
+        move |s: &mut State, _: &mut Tx| review(s, &session, &id)
     };
     let words = col()
         .grow(1.0)
@@ -288,7 +288,7 @@ fn suggestion(feature: &str, p: &SkillProposal, n: usize, agent: &str, t: &Token
         .child(ring(metal::GOLD, 2.0, 0.0, 10.0))
         .child(rune::icon(&icons::BOOK, 16.0).color(t.dim))
         .child(words)
-        .child(icons::button(&icons::CLOSE, "Dismiss").on_press(move |s: &mut State| dismiss(s, &feature, &id)).build(k).key(format!("skill-dismiss-{n}")))
+        .child(icons::button(&icons::CLOSE, "Dismiss").on_press(move |s: &mut State| dismiss(s, &session, &id)).build(k).key(format!("skill-dismiss-{n}")))
         .child(key("Review", metal::KEY_GOLD, t, Some(open)).key(format!("skill-review-{n}")))
 }
 
@@ -465,8 +465,8 @@ pub mod scenes {
 
     fn reviewed(s: &mut State, replaces: bool) {
         suggested(s, replaces);
-        let feature = s.sessions.open.as_ref().expect("the scene opens one").feature.clone();
-        review(s, &feature, "p1");
+        let session = s.sessions.open.as_ref().expect("the scene opens one").session.clone();
+        review(s, &session, "p1");
     }
 
     fn page(s: &mut State) {

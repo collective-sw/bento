@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { and, eq } from "drizzle-orm";
-import { agentRuns, createDb, createPool, featureMessages, runEvents, runMigrations, sandboxes } from "@bento/db";
+import { agentRuns, createDb, createPool, sessionMessages, runEvents, runMigrations, sandboxes } from "@bento/db";
 import type { AgentEvent } from "@bento/core";
 import { LocalProcessDriver, WorktreeManager } from "@bento/sandbox";
 import { singleDriver } from "./orchestrator/sandbox-driver.js";
@@ -154,8 +154,8 @@ async function setupCard(name: string) {
       }),
     );
   }
-  const feature = await json<{ id: string }>(
-    await appA.request("/api/features", {
+  const session = await json<{ id: string }>(
+    await appA.request("/api/sessions", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ projectId: project.id, title: `${name} card`, description: "e2e" }),
@@ -168,16 +168,16 @@ async function setupCard(name: string) {
       body: JSON.stringify({ name: `${name}-fake`, cli: "fake", model: "fake-1" }),
     }),
   );
-  await appA.request(`/api/features/${feature.id}/advance`, { method: "POST" });
-  return { project, feature, profile, stageId: pipeline.stages[0]!.id };
+  await appA.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
+  return { project, session, profile, stageId: pipeline.stages[0]!.id };
 }
 
-async function startRun(featureId: string, profileId: string, prompt: string): Promise<string> {
+async function startRun(sessionId: string, profileId: string, prompt: string): Promise<string> {
   const started = await json<{ id: string }>(
     await appA.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId, agentProfileId: profileId, prompt }),
+      body: JSON.stringify({ sessionId, agentProfileId: profileId, prompt }),
     }),
   );
   return started.id;
@@ -199,12 +199,12 @@ async function waitFor<T>(what: string, read: () => Promise<T | null | undefined
   throw new Error(`timed out waiting for ${what}`);
 }
 
-async function insertHeldRun(input: { featureId: string; stageId: string; profileId: string; owner: string; heartbeatAgoMs: number }) {
+async function insertHeldRun(input: { sessionId: string; stageId: string; profileId: string; owner: string; heartbeatAgoMs: number }) {
   const [row] = await ctxA.db
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: input.featureId,
+      sessionId: input.sessionId,
       stageId: input.stageId,
       agentProfileId: input.profileId,
       prompt: "held elsewhere",
@@ -219,8 +219,8 @@ async function insertHeldRun(input: { featureId: string; stageId: string; profil
 }
 
 test("a server adopts only the runs whose lease has lapsed", { timeout: 60_000 }, async () => {
-  const { feature, profile, stageId } = await setupCard("Lease");
-  const live = await insertHeldRun({ featureId: feature.id, stageId, profileId: profile.id, owner: "server-elsewhere", heartbeatAgoMs: 0 });
+  const { session, profile, stageId } = await setupCard("Lease");
+  const live = await insertHeldRun({ sessionId: session.id, stageId, profileId: profile.id, owner: "server-elsewhere", heartbeatAgoMs: 0 });
 
   let adopted = await adoptOrphanedRuns(ctxB);
   assert.deepEqual(adopted, { resumed: 0, closed: 0 }, "a run with a live lease is nobody else's to touch");
@@ -243,8 +243,8 @@ test("a server adopts only the runs whose lease has lapsed", { timeout: 60_000 }
 });
 
 test("two servers sweeping at once split the orphans rather than both taking all", { timeout: 60_000 }, async () => {
-  const { feature, profile, stageId } = await setupCard("Race");
-  const stale = await insertHeldRun({ featureId: feature.id, stageId, profileId: profile.id, owner: "server-gone", heartbeatAgoMs: RUN_LEASE_MS * 2 });
+  const { session, profile, stageId } = await setupCard("Race");
+  const stale = await insertHeldRun({ sessionId: session.id, stageId, profileId: profile.id, owner: "server-gone", heartbeatAgoMs: RUN_LEASE_MS * 2 });
   const [first, second] = await Promise.all([adoptOrphanedRuns(ctxA), adoptOrphanedRuns(ctxB)]);
   assert.equal(first.closed + second.closed, 1, "exactly one server adopted it");
   const row = await runRow(stale.id);
@@ -255,9 +255,9 @@ test("two servers sweeping at once split the orphans rather than both taking all
 });
 
 test("a server whose run was taken stops writing for it", { timeout: 60_000 }, async () => {
-  const { feature, profile, stageId } = await setupCard("Disown");
+  const { session, profile, stageId } = await setupCard("Disown");
   const ownership = ownershipOf(ctxA);
-  const mine = await insertHeldRun({ featureId: feature.id, stageId, profileId: profile.id, owner: ownership.instanceId, heartbeatAgoMs: 0 });
+  const mine = await insertHeldRun({ sessionId: session.id, stageId, profileId: profile.id, owner: ownership.instanceId, heartbeatAgoMs: 0 });
   holdRun(ctxA, mine.id);
   try {
     await appendRunEvent(ctxA, mine.id, { type: "message", role: "system", text: "still mine" });
@@ -288,9 +288,9 @@ test("a server whose run was taken stops writing for it", { timeout: 60_000 }, a
 });
 
 test("a cancel that lands on one server stops the agent running on the other", { timeout: 60_000 }, async () => {
-  const { feature, profile } = await setupCard("Cancel");
+  const { session, profile } = await setupCard("Cancel");
   // SLOW keeps the fake alive for half a minute.
-  const runId = await startRun(feature.id, profile.id, "SLOW keep going");
+  const runId = await startRun(session.id, profile.id, "SLOW keep going");
   await waitFor("the run to execute on A", async () => ctxA.running.has(runId) || null);
   const before = await runRow(runId);
   assert.equal(before.ownerId, ownershipOf(ctxA).instanceId, "A's claim named it as the owner");
@@ -306,14 +306,14 @@ test("a cancel that lands on one server stops the agent running on the other", {
 });
 
 test("a message that lands on one server reaches the live session on the other", { timeout: 90_000 }, async () => {
-  const { feature, profile } = await setupCard("Message");
-  const runId = await startRun(feature.id, profile.id, "LIVE hello");
+  const { session, profile } = await setupCard("Message");
+  const runId = await startRun(session.id, profile.id, "LIVE hello");
   await waitFor("the live session to exist on A", async () => ctxA.liveInputs.has(runId) || null);
   assert.equal(ctxB.liveInputs.has(runId), false, "B holds no session for it");
 
   try {
     const sent = await json<{ queued: boolean; live?: boolean; delivery?: string }>(
-      await appB.request(`/api/features/${feature.id}/message`, {
+      await appB.request(`/api/sessions/${session.id}/message`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ text: "change of plan" }),
@@ -325,7 +325,7 @@ test("a message that lands on one server reaches the live session on the other",
     assert.equal(sent.delivery, "queue", "the delivery mode comes from the run's adapter, not a local handle");
 
     const message = await waitFor("the message to be sent", async () => {
-      const [row] = await ctxB.db.select().from(featureMessages).where(eq(featureMessages.featureId, feature.id));
+      const [row] = await ctxB.db.select().from(sessionMessages).where(eq(sessionMessages.sessionId, session.id));
       return row?.status === "sent" ? row : null;
     });
     assert.equal(message.runId, runId, "sent into the run A was driving");
@@ -350,9 +350,9 @@ test("a message that lands on one server reaches the live session on the other",
 });
 
 test("a shutting down server releases its runs and the other adopts them at once", { timeout: 60_000 }, async () => {
-  const { feature, profile, stageId } = await setupCard("Release");
+  const { session, profile, stageId } = await setupCard("Release");
   const ownership = ownershipOf(ctxA);
-  const mine = await insertHeldRun({ featureId: feature.id, stageId, profileId: profile.id, owner: ownership.instanceId, heartbeatAgoMs: 0 });
+  const mine = await insertHeldRun({ sessionId: session.id, stageId, profileId: profile.id, owner: ownership.instanceId, heartbeatAgoMs: 0 });
   holdRun(ctxA, mine.id);
 
   const heard = new Promise<RunControl>((resolve) => {
@@ -385,16 +385,16 @@ test("a shutting down server releases its runs and the other adopts them at once
 test("a stray sandbox row does not make a live run an orphan", { timeout: 60_000 }, async () => {
   // A run with a fresh lease and a sandbox must not be picked up by the
   // orphan query.
-  const { project, feature, profile, stageId } = await setupCard("Sandboxed");
+  const { project, session, profile, stageId } = await setupCard("Sandboxed");
   const [sandbox] = await ctxA.db
     .insert(sandboxes)
-    .values({ projectId: project.id, featureId: feature.id, provider: "sprite", externalId: `bento-${feature.id}`, status: "busy", workdir: "/workspace" })
+    .values({ projectId: project.id, sessionId: session.id, provider: "sprite", externalId: `bento-${session.id}`, status: "busy", workdir: "/workspace" })
     .returning();
   const [row] = await ctxA.db
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: feature.id,
+      sessionId: session.id,
       stageId,
       agentProfileId: profile.id,
       prompt: "working elsewhere",

@@ -1,11 +1,11 @@
 import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
-import { agentRuns, featureEvents, featurePullRequests, features, projects, repositories, type Db } from "@bento/db";
+import { agentRuns, sessionEvents, sessionPullRequests, sessions, projects, repositories, type Db } from "@bento/db";
 import { parseRepoUrl, type GitHubClient, type GitHubPublisher } from "@bento/github";
 import type { AppContext } from "../context.js";
-import { pullRequestStateOf } from "../feature-prs.js";
+import { pullRequestStateOf } from "../session-prs.js";
 import { githubConnectionFor } from "../github.js";
 import { cardBranch } from "./branch-rotation.js";
-import { finishFeature } from "./feature-lifecycle.js";
+import { finishSession } from "./session-lifecycle.js";
 import { afterRelease, releaseHeldRuns } from "./held-run.js";
 import { NOT_COORDINATOR, isCoordinatorCard } from "./project-chat.js";
 import { ACTIVE_RUN_STATUSES } from "./start-run.js";
@@ -20,7 +20,7 @@ const GITHUB_TIMEOUT_MS = 8000;
 
 export interface ProjectPullRequest {
   id: string;
-  featureId: string;
+  sessionId: string;
   /** The card's title, which is what the pull request was opened as. */
   title: string;
   number: number;
@@ -43,25 +43,25 @@ function repositoryName(name: string | null, repoUrl: string): string {
 export async function listProjectPullRequests(db: Db, projectId: string): Promise<ProjectPullRequest[]> {
   const rows = await db
     .select({
-      pr: featurePullRequests,
-      feature: { title: features.title },
+      pr: sessionPullRequests,
+      session: { title: sessions.title },
       repository: repositories.name,
       // As a thread's state: an agent held open between turns is not working.
       working: sql<boolean>`exists (
-        select 1 from agent_runs r where r.feature_id = ${features.id} and r.status in ('queued', 'starting', 'running')
+        select 1 from agent_runs r where r.session_id = ${sessions.id} and r.status in ('queued', 'starting', 'running')
           and coalesce((select e.type from run_events e where e.run_id = r.id
             and (e.type <> 'message' or e.payload->>'role' <> 'system') order by e.id desc limit 1), '') <> 'result')`,
     })
-    .from(featurePullRequests)
-    .innerJoin(features, eq(features.id, featurePullRequests.featureId))
-    .leftJoin(repositories, eq(repositories.id, featurePullRequests.repositoryId))
-    .where(and(eq(features.projectId, projectId), NOT_COORDINATOR))
-    .orderBy(desc(featurePullRequests.createdAt))
+    .from(sessionPullRequests)
+    .innerJoin(sessions, eq(sessions.id, sessionPullRequests.sessionId))
+    .leftJoin(repositories, eq(repositories.id, sessionPullRequests.repositoryId))
+    .where(and(eq(sessions.projectId, projectId), NOT_COORDINATOR))
+    .orderBy(desc(sessionPullRequests.createdAt))
     .limit(LIST_MAX);
-  return rows.map(({ pr, feature, repository, working }) => ({
+  return rows.map(({ pr, session, repository, working }) => ({
     id: pr.id,
-    featureId: pr.featureId,
-    title: pr.title ?? feature.title,
+    sessionId: pr.sessionId,
+    title: pr.title ?? session.title,
     number: pr.number,
     url: pr.url,
     repository: repositoryName(repository, pr.repoUrl),
@@ -104,18 +104,18 @@ export async function refreshProjectPullRequests(
   const [project] = await ctx.db.select({ organizationId: projects.organizationId }).from(projects).where(eq(projects.id, projectId)).limit(1);
   if (!project) return false;
   const due = await ctx.db
-    .select({ pr: featurePullRequests })
-    .from(featurePullRequests)
-    .innerJoin(features, eq(features.id, featurePullRequests.featureId))
+    .select({ pr: sessionPullRequests })
+    .from(sessionPullRequests)
+    .innerJoin(sessions, eq(sessions.id, sessionPullRequests.sessionId))
     .where(
       and(
-        eq(features.projectId, projectId),
+        eq(sessions.projectId, projectId),
         NOT_COORDINATOR,
-        eq(featurePullRequests.state, "open"),
-        or(isNull(featurePullRequests.stateCheckedAt), lt(featurePullRequests.stateCheckedAt, new Date(Date.now() - REFRESH_EVERY_MS))),
+        eq(sessionPullRequests.state, "open"),
+        or(isNull(sessionPullRequests.stateCheckedAt), lt(sessionPullRequests.stateCheckedAt, new Date(Date.now() - REFRESH_EVERY_MS))),
       ),
     )
-    .orderBy(sql`${featurePullRequests.stateCheckedAt} asc nulls first`)
+    .orderBy(sql`${sessionPullRequests.stateCheckedAt} asc nulls first`)
     .limit(REFRESH_MAX);
   if (due.length === 0) return false;
   const connection = using ?? (await githubConnectionFor(ctx));
@@ -143,27 +143,27 @@ export async function refreshProjectPullRequests(
         }
         const same = state === pr.state && checks === pr.checks && mergeable === pr.mergeable && details.title === pr.title;
         await ctx.db
-          .update(featurePullRequests)
+          .update(sessionPullRequests)
           .set({ state, checks, mergeable, title: details.title, stateCheckedAt: new Date(), ...(same ? {} : { updatedAt: new Date() }) })
-          .where(and(eq(featurePullRequests.id, pr.id), eq(featurePullRequests.number, pr.number)));
+          .where(and(eq(sessionPullRequests.id, pr.id), eq(sessionPullRequests.number, pr.number)));
         if (!same) changed = true;
-        if (state === "merged") merged.add(pr.featureId);
+        if (state === "merged") merged.add(pr.sessionId);
       } catch {
         // Unreadable now: the stored answer stands and the next refresh asks again.
       }
     }),
   );
-  for (const featureId of merged) await finishMergedSession(ctx, featureId, by);
+  for (const sessionId of merged) await finishMergedSession(ctx, sessionId, by);
   return changed;
 }
 
 /** PR numbers are local to a repository. Match the full URL. */
-export async function recordEnded(db: Db, featureId: string, urls: string[], state: "merged" | "closed"): Promise<void> {
+export async function recordEnded(db: Db, sessionId: string, urls: string[], state: "merged" | "closed"): Promise<void> {
   if (urls.length === 0) return;
   await db
-    .update(featurePullRequests)
+    .update(sessionPullRequests)
     .set({ state, checks: null, mergeable: null, stateCheckedAt: new Date(), updatedAt: new Date() })
-    .where(and(eq(featurePullRequests.featureId, featureId), inArray(featurePullRequests.url, urls), ne(featurePullRequests.state, state), ne(featurePullRequests.state, "merged")));
+    .where(and(eq(sessionPullRequests.sessionId, sessionId), inArray(sessionPullRequests.url, urls), ne(sessionPullRequests.state, state), ne(sessionPullRequests.state, "merged")));
 }
 
 /**
@@ -173,14 +173,14 @@ export async function recordEnded(db: Db, featureId: string, urls: string[], sta
  */
 export async function finishMergedSessions(ctx: AppContext): Promise<void> {
   const rows = await ctx.db
-    .selectDistinct({ id: features.id })
-    .from(features)
-    .innerJoin(featurePullRequests, eq(featurePullRequests.featureId, features.id))
+    .selectDistinct({ id: sessions.id })
+    .from(sessions)
+    .innerJoin(sessionPullRequests, eq(sessionPullRequests.sessionId, sessions.id))
     .where(
       and(
         NOT_COORDINATOR,
-        notInArray(features.status, ["done", "cancelled"]),
-        eq(featurePullRequests.state, "merged"),
+        notInArray(sessions.status, ["done", "cancelled"]),
+        eq(sessionPullRequests.state, "merged"),
       ),
     );
   for (const row of rows) {
@@ -193,40 +193,40 @@ export async function finishMergedSessions(ctx: AppContext): Promise<void> {
 }
 
 /** A session whose pull requests all merged, with no agent working, is finished. */
-export async function finishMergedSession(ctx: AppContext, featureId: string, by?: string): Promise<void> {
-  const [feature] = await ctx.db.select().from(features).where(eq(features.id, featureId)).limit(1);
-  if (!feature || feature.status === "done" || feature.status === "cancelled" || isCoordinatorCard(feature)) return;
+export async function finishMergedSession(ctx: AppContext, sessionId: string, by?: string): Promise<void> {
+  const [session] = await ctx.db.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+  if (!session || session.status === "done" || session.status === "cancelled" || isCoordinatorCard(session)) return;
   // The person wrote again after the merge, so the conversation is theirs to end.
-  if (feature.followUpBranch) return;
+  if (session.followUpBranch) return;
   const live = await ctx.db
-    .select({ state: featurePullRequests.state, updatedAt: featurePullRequests.updatedAt })
-    .from(featurePullRequests)
-    .where(and(eq(featurePullRequests.featureId, featureId), eq(featurePullRequests.branch, cardBranch(feature))))
-    .orderBy(asc(featurePullRequests.createdAt));
+    .select({ state: sessionPullRequests.state, updatedAt: sessionPullRequests.updatedAt })
+    .from(sessionPullRequests)
+    .where(and(eq(sessionPullRequests.sessionId, sessionId), eq(sessionPullRequests.branch, cardBranch(session))))
+    .orderBy(asc(sessionPullRequests.createdAt));
   // A pull request closed without merging is not waited for: another repository's may carry the work.
   const waited = live.filter((row) => row.state !== "closed");
   if (waited.length === 0 || waited.some((row) => row.state !== "merged")) return;
   // Reopened after the merge was recorded: it is the person's to finish.
   const mergedAt = new Date(Math.max(...waited.map((row) => row.updatedAt.getTime())));
   const [reopened] = await ctx.db
-    .select({ id: featureEvents.id })
-    .from(featureEvents)
-    .where(and(eq(featureEvents.featureId, featureId), eq(featureEvents.trigger, "manual_back"), gt(featureEvents.at, mergedAt)))
+    .select({ id: sessionEvents.id })
+    .from(sessionEvents)
+    .where(and(eq(sessionEvents.sessionId, sessionId), eq(sessionEvents.trigger, "manual_back"), gt(sessionEvents.at, mergedAt)))
     .limit(1);
   if (reopened) return;
   const [active] = await ctx.db
     .select({ id: agentRuns.id })
     .from(agentRuns)
-    .where(and(eq(agentRuns.featureId, featureId), inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES])))
+    .where(and(eq(agentRuns.sessionId, sessionId), inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES])))
     .limit(1);
   if (active) {
-    const agent = await releaseHeldRuns(ctx, featureId);
+    const agent = await releaseHeldRuns(ctx, sessionId);
     // Mid turn: the reap's sweep asks again once the turn is over.
     if (agent === "working") return;
     if (agent === "releasing") {
-      afterRelease(ctx, featureId, () => finishMergedSession(ctx, featureId, by));
+      afterRelease(ctx, sessionId, () => finishMergedSession(ctx, sessionId, by));
       return;
     }
   }
-  await finishFeature(ctx, featureId, by);
+  await finishSession(ctx, sessionId, by);
 }

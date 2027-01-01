@@ -34,12 +34,12 @@ export interface SandboxProvisioned {
   run?: SandboxRun | null;
 }
 
-export type SandboxOwner = { featureId: string } | { swarmId: string; swarmTaskId?: string | null };
+export type SandboxOwner = { sessionId: string } | { swarmId: string; swarmTaskId?: string | null };
 
 /** The one rule for naming a run's board in a sandbox event or exception. */
 export function runOwnerProperties(owner: SandboxOwner, stageId?: string): Record<string, string> {
-  if ("featureId" in owner) {
-    return { feature_id: owner.featureId, ...(stageId ? { stage_id: stageId } : {}) };
+  if ("sessionId" in owner) {
+    return { feature_id: owner.sessionId, ...(stageId ? { stage_id: stageId } : {}) };
   }
   return { swarm_id: owner.swarmId, ...(owner.swarmTaskId ? { swarm_task_id: owner.swarmTaskId } : {}) };
 }

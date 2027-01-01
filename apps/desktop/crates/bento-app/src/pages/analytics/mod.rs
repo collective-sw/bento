@@ -258,7 +258,7 @@ fn body(d: &ProjectAnalytics, p: &PageState, t: &Tokens) -> El {
         .child(tiles(d, t))
         .child(over_time(d, p, t))
         .child(stage_flow(&d.by_stage, t))
-        .child(spend_by_card(&d.by_feature, p.sort, t));
+        .child(spend_by_card(&d.by_session, p.sort, t));
     if !d.by_swarm.is_empty() {
         body = body.child(swarm_table(&d.by_swarm, t));
     }
@@ -476,12 +476,12 @@ fn spend_by_card(rows: &[CardActivity], sort: SpendSort, t: &Tokens) -> El {
     let by_title = matches!(sort, SpendSort::TitleAsc | SpendSort::TitleDesc);
     let head = table_row("cards-head".into(), t)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.dim.alpha(0.5))
-        .child(row().grow(1.0).w(0.0).child(sort_header("Card", by_title, sort == SpendSort::TitleDesc, t, |s| s.analytics.sort = s.analytics.sort.next_title())))
+        .child(row().grow(1.0).w(0.0).child(sort_header("Session", by_title, sort == SpendSort::TitleDesc, t, |s| s.analytics.sort = s.analytics.sort.next_title())))
         .child(row().w(NUM_W).justify_end().child(sort_header("Spend", !by_title, sort == SpendSort::SpendDesc, t, |s| s.analytics.sort = s.analytics.sort.next_spend())))
         .child(row().w(NUM_W).justify_end().child(header_cell("Stage moves", t)));
     let mut table = col().w_full().child(head);
     for r in sorted {
-        let id = r.feature_id.clone();
+        let id = r.session_id.clone();
         let title = label(r.title.clone(), 13.5, 450.0, t.text)
             .truncate()
             .role("link")
@@ -493,7 +493,7 @@ fn spend_by_card(rows: &[CardActivity], sort: SpendSort, t: &Tokens) -> El {
             spend = spend.help(SPEND_FLOOR);
         }
         table = table.child(
-            table_row(format!("card-row-{}", r.feature_id), t)
+            table_row(format!("card-row-{}", r.session_id), t)
                 .child(row().grow(1.0).w(0.0).min_w(0.0).child(title))
                 .child(spend)
                 .child(num_cell(r.stage_moves.to_string(), t)),

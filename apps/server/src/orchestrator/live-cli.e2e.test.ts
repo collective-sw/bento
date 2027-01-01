@@ -373,7 +373,7 @@ test("claude code: a question is answered through the store, and an interrupt ke
 
     const answeredCall = calls.find((c) => c.toolResult?.includes("Postgres"));
     assert.ok(answeredCall, "the model read the person's answer");
-    assert.match(answeredCall!.toolResult!, /Search, Export/, "both features, as one multiple choice answer");
+    assert.match(answeredCall!.toolResult!, /Search, Export/, "both sessions, as one multiple choice answer");
     const lastCall = calls.at(-1)!;
     assert.ok(lastCall.users.some((t) => t.includes("Actually, just summarise.")), "the message after the interrupt reached the same session");
     assert.ok(lastCall.users.some((t) => t.includes("ASK about the stack")), "with the whole conversation before it");
@@ -554,7 +554,7 @@ test("pi rpc: Bento's ask_user extension is answered through the store, one choi
     assert.deepEqual(ask.questions.map((q) => q.multiSelect), [false, true]);
     assert.equal(toolResults.length, 1);
     assert.match(toolResults[0]!, /"Which database should we use\?"=\\?"SQLite/);
-    assert.match(toolResults[0]!, /Search, Export/, "both features, as one multiple choice answer");
+    assert.match(toolResults[0]!, /Search, Export/, "both sessions, as one multiple choice answer");
     assert.deepEqual(withdrawn, [ask.id], "the end of the turn withdrew what the agent had asked");
   } finally {
     server.close();

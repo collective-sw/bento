@@ -24,7 +24,7 @@ pub struct CheckDetail {
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct FeatureEvent {
+pub struct SessionEvent {
     pub id: String,
     /// "stage_moved" or "status_changed".
     pub kind: String,
@@ -76,8 +76,8 @@ impl From<RawEventsPage> for EventsPage {
 
 impl Client {
     /// Everything that has happened to the card, oldest first.
-    pub fn feature_history(&self, feature_id: &str) -> Result<Vec<FeatureEvent>> {
-        self.get(&format!("/api/features/{}/history", encode(feature_id)))
+    pub fn session_history(&self, session_id: &str) -> Result<Vec<SessionEvent>> {
+        self.get(&format!("/api/sessions/{}/history", encode(session_id)))
     }
 
     pub fn run_events_before(&self, run_id: &str, seq: u64, limit: u32) -> Result<EventsPage> {
@@ -91,8 +91,8 @@ mod tests {
 
     #[test]
     fn decodes_the_servers_shapes() {
-        let history: Vec<FeatureEvent> = serde_json::from_str(
-            r#"[{"id":"e1","featureId":"f","kind":"stage_moved","fromStageId":null,"toStageId":"s1","fromStatus":null,"toStatus":null,
+        let history: Vec<SessionEvent> = serde_json::from_str(
+            r#"[{"id":"e1","sessionId":"f","kind":"stage_moved","fromStageId":null,"toStageId":"s1","fromStatus":null,"toStatus":null,
                 "trigger":"manual","actorUserId":null,"actorName":null,"actorEmail":null,"runId":null,"detail":null,"at":"2026-11-27T06:30:54.000Z"}]"#,
         )
         .unwrap();

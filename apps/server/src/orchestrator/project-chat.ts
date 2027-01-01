@@ -4,8 +4,8 @@ import { modelGuidanceFor } from "@bento/core";
 import {
   agentProfiles,
   agentRuns,
-  featureMessages,
-  features,
+  sessionMessages,
+  sessions,
   pipelines,
   projectCoordinators,
   projectSessions,
@@ -19,7 +19,7 @@ import type { AppContext } from "../context.js";
 import { missingAgentTool, missingToolMessage } from "../tool-availability.js";
 import { stashRunInputs, type MessageAttachment } from "../message-attachments.js";
 import { keepsSession } from "./agent-switch.js";
-import { defaultFeatureBranch } from "./feature-lifecycle.js";
+import { defaultSessionBranch } from "./session-lifecycle.js";
 import { enqueueRun } from "./queue.js";
 import { deliverQueuedMessage } from "./run-executor.js";
 import { nudgeRun } from "./run-ownership.js";
@@ -35,9 +35,9 @@ import { ACTIVE_RUN_STATUSES, NO_REPOSITORIES, projectHasRepositories, startRunI
  * `project_coordinators` row.
  */
 
-type Feature = typeof features.$inferSelect;
+type Session = typeof sessions.$inferSelect;
 type Coordinator = typeof projectCoordinators.$inferSelect;
-type Session = typeof projectSessions.$inferSelect;
+type Chat = typeof projectSessions.$inferSelect;
 type Run = typeof agentRuns.$inferSelect;
 
 /** Coordinator turns with no word from a person before reports wait for one. */
@@ -55,12 +55,12 @@ export const PROJECT_SUMMARY_MAX = 8000;
 /** Opens the coordinator transcript line for a thread it started; the Mac app links it to the thread. */
 export const THREAD_STARTED_PREFIX = "Started a thread: ";
 
-export function isCoordinatorCard(feature: Pick<Feature, "kind">): boolean {
-  return feature.kind === "coordinator";
+export function isCoordinatorCard(session: Pick<Session, "kind">): boolean {
+  return session.kind === "coordinator";
 }
 
 /** For every query that lists a project's cards: the chat is never one. */
-export const NOT_COORDINATOR = ne(features.kind, "coordinator");
+export const NOT_COORDINATOR = ne(sessions.kind, "coordinator");
 
 export async function coordinatorOf(db: Db, projectId: string): Promise<Coordinator | null> {
   const [row] = await db.select().from(projectCoordinators).where(eq(projectCoordinators.projectId, projectId)).limit(1);
@@ -75,8 +75,8 @@ export async function ensureCoordinator(db: Db, projectId: string): Promise<Coor
 }
 
 /** The chat whose card this is. */
-export async function sessionOf(db: Db, featureId: string): Promise<Session | null> {
-  const [row] = await db.select().from(projectSessions).where(eq(projectSessions.featureId, featureId)).limit(1);
+export async function chatOf(db: Db, sessionId: string): Promise<Chat | null> {
+  const [row] = await db.select().from(projectSessions).where(eq(projectSessions.sessionId, sessionId)).limit(1);
   return row ?? null;
 }
 
@@ -132,7 +132,7 @@ export interface ThreadSummary {
   asking: boolean;
   startedByCoordinator: boolean;
   /** The chat that started it. */
-  sessionId: string | null;
+  chatId: string | null;
   branch: string | null;
   prNumber: number | null;
   agent: { name: string; cli: string; model: string } | null;
@@ -146,7 +146,7 @@ export interface ThreadSummary {
 }
 
 interface ThreadFacts {
-  featureStatus: string;
+  sessionStatus: string;
   prNumber: number | null;
   runStatus: string | null;
   /** The newest run's last agent event is a result: its turn is over. */
@@ -155,7 +155,7 @@ interface ThreadFacts {
 }
 
 export function threadState(facts: ThreadFacts): ThreadState {
-  if (facts.featureStatus === "done" || facts.featureStatus === "cancelled") return "done";
+  if (facts.sessionStatus === "done" || facts.sessionStatus === "cancelled") return "done";
   const active = facts.runStatus !== null && (ACTIVE_RUN_STATUSES as readonly string[]).includes(facts.runStatus);
   if (active && facts.question) return "needs_you";
   if (active) return facts.turnEnded ? "waiting" : "working";
@@ -167,23 +167,23 @@ export function threadState(facts: ThreadFacts): ThreadState {
 /** The project's sessions as threads, newest activity first. The coordinator's own card is never one. */
 export async function listThreads(db: Db, projectId: string): Promise<ThreadSummary[]> {
   const result = await db.execute(sql`
-    select f.id, f.title, f.status as feature_status, f.branch_name, f.pr_number, f.coordinator_id, f.project_session_id,
+    select f.id, f.title, f.status as session_status, f.branch_name, f.pr_number, f.coordinator_id, f.project_session_id,
            f.updated_at, r.id as run_id, r.status as run_status, r.error as run_error,
            coalesce(r.ended_at, r.started_at, r.queued_at) as run_at,
            p.name as agent_name, p.cli as agent_cli, p.model as agent_model,
-           (select count(*)::int from agent_runs c where c.feature_id = f.id and c.role <> 'judge') as run_count,
-           (select sum(c.cost_usd) from agent_runs c where c.feature_id = f.id) as cost_usd,
+           (select count(*)::int from agent_runs c where c.session_id = f.id and c.role <> 'judge') as run_count,
+           (select sum(c.cost_usd) from agent_runs c where c.session_id = f.id) as cost_usd,
            (select coalesce(sum(extract(epoch from (coalesce(c.ended_at, now()) - c.started_at))), 0)::float8
-              from agent_runs c where c.feature_id = f.id and c.started_at is not null) as agent_seconds,
+              from agent_runs c where c.session_id = f.id and c.started_at is not null) as agent_seconds,
            (select e.type from run_events e where e.run_id = r.id
               and e.type <> 'thread_todos'
               and (e.type <> 'message' or e.payload->>'role' <> 'system')
               order by e.id desc limit 1) as last_event,
            (select q.questions from run_questions q where q.run_id = r.id and q.status = 'pending'
               order by q.created_at limit 1) as question
-      from features f
+      from sessions f
       left join lateral (
-        select * from agent_runs a where a.feature_id = f.id and a.role <> 'judge'
+        select * from agent_runs a where a.session_id = f.id and a.role <> 'judge'
         order by a.queued_at desc limit 1
       ) r on true
       left join agent_profiles p on p.id = r.agent_profile_id
@@ -194,7 +194,7 @@ export async function listThreads(db: Db, projectId: string): Promise<ThreadSumm
   return rows.map((row) => {
     const question = Array.isArray(row.question) ? (row.question as { question?: string }[])[0]?.question ?? null : null;
     const state = threadState({
-      featureStatus: String(row.feature_status),
+      sessionStatus: String(row.session_status),
       prNumber: (row.pr_number as number | null) ?? null,
       runStatus: (row.run_status as string | null) ?? null,
       turnEnded: row.last_event === "result",
@@ -208,7 +208,7 @@ export async function listThreads(db: Db, projectId: string): Promise<ThreadSumm
       detail: state === "needs_you" ? question ?? failure : null,
       asking: state === "needs_you" && question !== null,
       startedByCoordinator: row.coordinator_id !== null,
-      sessionId: (row.project_session_id as string | null) ?? null,
+      chatId: (row.project_session_id as string | null) ?? null,
       branch: (row.branch_name as string | null) ?? null,
       prNumber: (row.pr_number as number | null) ?? null,
       agent: row.agent_cli
@@ -243,7 +243,7 @@ export async function projectUsage(db: Db, projectId: string): Promise<ProjectUs
            coalesce(sum(r.output_tokens), 0)::bigint as output_tokens,
            count(*)::int as runs,
            (count(*) filter (where r.cost_usd is null and r.ended_at is not null))::int as runs_without_cost
-      from agent_runs r join features f on f.id = r.feature_id
+      from agent_runs r join sessions f on f.id = r.session_id
      where f.project_id = ${projectId}
   `);
   const row = ((result as unknown as { rows: Record<string, unknown>[] }).rows ?? [])[0] ?? {};
@@ -268,7 +268,7 @@ function firstLine(text: string): string {
 }
 
 export type StartThreadResult =
-  | { ok: true; feature: Feature; run: Run; agent: string }
+  | { ok: true; session: Session; run: Run; agent: string }
   | { ok: false; reason: string };
 
 /** Who asks for a thread: the coordinator's run, or a person naming an agent with `/agent-<name>` in the chat. */
@@ -281,9 +281,9 @@ export type ThreadAsker = { callerRun: Run } | { person: string; profileId: stri
  */
 export async function startThread(
   ctx: AppContext,
-  input: { coordinator: Coordinator; session: Session; title: string; brief: string } & ThreadAsker,
+  input: { coordinator: Coordinator; chat: Chat; title: string; brief: string } & ThreadAsker,
 ): Promise<StartThreadResult> {
-  const { coordinator, session } = input;
+  const { coordinator, chat } = input;
   const startedBy = "person" in input ? input.person : input.callerRun.startedBy;
   const db = ctx.db;
   const [project] = await db.select().from(projects).where(eq(projects.id, coordinator.projectId)).limit(1);
@@ -291,12 +291,12 @@ export async function startThread(
   if (!(await projectHasRepositories(db, project.id))) return { ok: false, reason: NO_REPOSITORIES };
 
   const active = await db
-    .select({ featureId: features.id, runId: agentRuns.id })
-    .from(features)
-    .innerJoin(agentRuns, eq(agentRuns.featureId, features.id))
-    .where(and(eq(features.coordinatorId, coordinator.id), inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES])));
+    .select({ sessionId: sessions.id, runId: agentRuns.id })
+    .from(sessions)
+    .innerJoin(agentRuns, eq(agentRuns.sessionId, sessions.id))
+    .where(and(eq(sessions.coordinatorId, coordinator.id), inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES])));
   // A thread held open between turns is not working.
-  const working = new Set(active.filter((row) => ctx.bus.runTurn(row.runId) !== "waiting").map((row) => row.featureId));
+  const working = new Set(active.filter((row) => ctx.bus.runTurn(row.runId) !== "waiting").map((row) => row.sessionId));
   if (working.size >= coordinator.maxThreads) {
     return {
       ok: false,
@@ -304,7 +304,7 @@ export async function startThread(
     };
   }
 
-  const profileId = "person" in input ? input.profileId : threadProfileId(coordinator, session.coordinatorProfileId ?? input.callerRun.agentProfileId);
+  const profileId = "person" in input ? input.profileId : threadProfileId(coordinator, chat.coordinatorProfileId ?? input.callerRun.agentProfileId);
   const [profile] = profileId ? await db.select().from(agentProfiles).where(eq(agentProfiles.id, profileId)).limit(1) : [];
   if (!profile || profile.organizationId !== project.organizationId) {
     return {
@@ -325,33 +325,33 @@ export async function startThread(
     : [];
   if (!pipeline || !firstStage) return { ok: false, reason: "this project's pipeline has no stage, so no session can start" };
 
-  const [chat] = await db.select({ browser: features.browser }).from(features).where(eq(features.id, session.featureId)).limit(1);
-  const shownPrompt = "person" in input ? input.brief.trim() : ((await personsLatestWords(db, session.featureId)) ?? input.brief.trim());
-  const featureId = crypto.randomUUID();
+  const [ownChat] = await db.select({ browser: sessions.browser }).from(sessions).where(eq(sessions.id, chat.sessionId)).limit(1);
+  const shownPrompt = "person" in input ? input.brief.trim() : ((await personsLatestWords(db, chat.sessionId)) ?? input.brief.trim());
+  const sessionId = crypto.randomUUID();
   const afterCommit: (() => void)[] = [];
   // One transaction, so a thread never exists without its run.
   const made = await db
     .transaction(async (tx) => {
-      const [feature] = await tx
-        .insert(features)
+      const [session] = await tx
+        .insert(sessions)
         .values({
-          id: featureId,
+          id: sessionId,
           projectId: project.id,
           pipelineId: pipeline.id,
           title: input.title,
           description: input.brief,
           coordinatorId: coordinator.id,
-          projectSessionId: session.id,
-          browser: chat?.browser ?? null,
-          branchName: defaultFeatureBranch({ id: featureId, title: input.title }),
+          projectSessionId: chat.id,
+          browser: ownChat?.browser ?? null,
+          branchName: defaultSessionBranch({ id: sessionId, title: input.title }),
         })
         .returning();
-      if (!feature) throw new ThreadRefused("the thread could not be saved; try once more");
+      if (!session) throw new ThreadRefused("the thread could not be saved; try once more");
       const run = await startRunIfIdle(
         tx,
         {
           type: "pipeline" as const,
-          featureId: feature.id,
+          sessionId: session.id,
           stageId: firstStage.id,
           agentProfileId: profile.id,
           prompt: threadPrompt(input.brief, coordinator.instructions, "person" in input ? "person" : "coordinator"),
@@ -369,41 +369,41 @@ export async function startThread(
         const inputFiles = await stashRunInputs(ctx, run.id, input.attachments);
         await tx.update(agentRuns).set({ inputFiles }).where(eq(agentRuns.id, run.id));
       }
-      return { feature, run };
+      return { session, run };
     })
     .catch((err) => {
       if (err instanceof ThreadRefused) return err;
       throw err;
     });
   if (made instanceof ThreadRefused) return { ok: false, reason: made.message };
-  const { feature, run } = made;
+  const { session, run } = made;
   for (const task of afterCommit) task();
   ctx.analytics?.capture({
     event: "feature card created",
     userId: startedBy,
-    organizationId: feature.organizationId,
-    properties: { feature_id: feature.id, project_id: project.id, source: "person" in input ? "agent_command" : "coordinator" },
+    organizationId: session.organizationId,
+    properties: { feature_id: session.id, project_id: project.id, source: "person" in input ? "agent_command" : "coordinator" },
   });
-  ctx.bus.emitBoardEvent({ type: "feature_updated", projectId: project.id, featureId: feature.id });
+  ctx.bus.emitBoardEvent({ type: "session_updated", projectId: project.id, sessionId: session.id });
   if (executor === "server") await enqueueRun(ctx, run.id);
-  return { ok: true, feature, run, agent: `${profile.name} (${profile.cli}, ${profile.model})` };
+  return { ok: true, session, run, agent: `${profile.name} (${profile.cli}, ${profile.model})` };
 }
 
 /**
  * What a person last wrote in a chat, which is what a thread its coordinator
  * starts opens with. Null when nobody has written yet.
  */
-export async function personsLatestWords(db: Db, coordinatorFeatureId: string): Promise<string | null> {
+export async function personsLatestWords(db: Db, coordinatorSessionId: string): Promise<string | null> {
   // A run made from delivered messages is left out: its prompt can join a report to the person's words, and the messages are read on their own.
   const result = await db.execute(sql`
     select text from (
-      select m.text, m.created_at as at from feature_messages m
-       where m.feature_id = ${coordinatorFeatureId} and m.source = 'person' and m.status <> 'queued'
+      select m.text, m.created_at as at from session_messages m
+       where m.session_id = ${coordinatorSessionId} and m.source = 'person' and m.status <> 'queued'
       union all
       select r.prompt as text, r.queued_at as at from agent_runs r
-       where r.feature_id = ${coordinatorFeatureId} and r.role = 'stage' and r.started_by is not null
+       where r.session_id = ${coordinatorSessionId} and r.role = 'stage' and r.started_by is not null
          and left(r.prompt, ${THREAD_REPORT_LEAD.length}) <> ${THREAD_REPORT_LEAD}
-         and not exists (select 1 from feature_messages m where m.run_id = r.id)
+         and not exists (select 1 from session_messages m where m.run_id = r.id)
     ) said
     where btrim(text) <> ''
     order by at desc
@@ -434,19 +434,19 @@ function threadPrompt(brief: string, instructions: string | null, from: "coordin
  */
 export async function sendToCard(
   ctx: AppContext,
-  input: { featureId: string; text: string; userId: string | null; sourceFeatureId: string },
+  input: { sessionId: string; text: string; userId: string | null; sourceSessionId: string },
 ): Promise<void> {
-  await ctx.db.insert(featureMessages).values({
-    featureId: input.featureId,
+  await ctx.db.insert(sessionMessages).values({
+    sessionId: input.sessionId,
     text: input.text,
     userId: input.userId,
     source: "thread",
-    sourceFeatureId: input.sourceFeatureId,
+    sourceSessionId: input.sourceSessionId,
   });
   const [last] = await ctx.db
     .select({ id: agentRuns.id, status: agentRuns.status })
     .from(agentRuns)
-    .where(eq(agentRuns.featureId, input.featureId))
+    .where(eq(agentRuns.sessionId, input.sessionId))
     .orderBy(desc(agentRuns.queuedAt))
     .limit(1);
   if (!last) return;
@@ -459,8 +459,8 @@ export async function sendToCard(
 }
 
 interface Untold {
-  feature: Feature;
-  told: Feature["coordinatorTold"];
+  session: Session;
+  told: Session["coordinatorTold"];
   lines: string[];
   /** Whether this alone should start a coordinator turn. */
   wakes: boolean;
@@ -471,12 +471,12 @@ interface Untold {
  * What a thread has to say that its coordinator has not heard: a finished
  * turn, a failed run, an open question. Null when there is nothing new.
  */
-async function untoldReport(db: Db, feature: Feature): Promise<Untold | null> {
-  const told = feature.coordinatorTold ?? {};
+async function untoldReport(db: Db, session: Session): Promise<Untold | null> {
+  const told = session.coordinatorTold ?? {};
   const [run] = await db
     .select()
     .from(agentRuns)
-    .where(and(eq(agentRuns.featureId, feature.id), ne(agentRuns.role, "judge")))
+    .where(and(eq(agentRuns.sessionId, session.id), ne(agentRuns.role, "judge")))
     .orderBy(desc(agentRuns.queuedAt))
     .limit(1);
   if (!run) return null;
@@ -485,7 +485,7 @@ async function untoldReport(db: Db, feature: Feature): Promise<Untold | null> {
     .select({ id: runEvents.id, runId: runEvents.runId, payload: runEvents.payload })
     .from(runEvents)
     .innerJoin(agentRuns, eq(agentRuns.id, runEvents.runId))
-    .where(and(eq(agentRuns.featureId, feature.id), ne(agentRuns.role, "judge"), eq(runEvents.type, "result")))
+    .where(and(eq(agentRuns.sessionId, session.id), ne(agentRuns.role, "judge"), eq(runEvents.type, "result")))
     .orderBy(desc(runEvents.id))
     .limit(1);
   const [question] = await db
@@ -498,7 +498,7 @@ async function untoldReport(db: Db, feature: Feature): Promise<Untold | null> {
   const next = { ...told };
   const lines: string[] = [];
   let wakes = false;
-  const name = `Thread "${feature.title}" (${feature.id})`;
+  const name = `Thread "${session.title}" (${session.id})`;
 
   if (turn && turn.id > (told.eventId ?? 0)) {
     next.eventId = turn.id;
@@ -517,7 +517,7 @@ async function untoldReport(db: Db, feature: Feature): Promise<Untold | null> {
       .orderBy(desc(runEvents.id))
       .limit(1);
     const text = clip(String((said?.payload as { text?: string } | undefined)?.text ?? "").trim());
-    const pr = feature.prNumber !== null ? ` It has pull request #${feature.prNumber}.` : "";
+    const pr = session.prNumber !== null ? ` It has pull request #${session.prNumber}.` : "";
     if (payload.interrupted) {
       lines.push(`${name} was stopped by a person in the middle of a turn.${pr}`);
     } else {
@@ -526,7 +526,7 @@ async function untoldReport(db: Db, feature: Feature): Promise<Untold | null> {
         text || "(it said nothing)",
       );
       // A turn a person drove in the thread is theirs to read.
-      wakes = !(await personDroveLatestTurn(db, feature.id));
+      wakes = !(await personDroveLatestTurn(db, session.id));
     }
   }
   if (run.status === "failed" && told.runId !== run.id) {
@@ -543,7 +543,7 @@ async function untoldReport(db: Db, feature: Feature): Promise<Untold | null> {
     wakes = true;
   }
   if (lines.length === 0) return null;
-  return { feature, told: next, lines, wakes, startedBy: run.startedBy };
+  return { session, told: next, lines, wakes, startedBy: run.startedBy };
 }
 
 function clip(text: string): string {
@@ -551,12 +551,12 @@ function clip(text: string): string {
 }
 
 /** Whether the newest input to a thread came from a person writing in it. */
-async function personDroveLatestTurn(db: Db, featureId: string): Promise<boolean> {
+async function personDroveLatestTurn(db: Db, sessionId: string): Promise<boolean> {
   const [latest] = await db
-    .select({ source: featureMessages.source })
-    .from(featureMessages)
-    .where(and(eq(featureMessages.featureId, featureId), ne(featureMessages.status, "queued")))
-    .orderBy(desc(featureMessages.createdAt))
+    .select({ source: sessionMessages.source })
+    .from(sessionMessages)
+    .where(and(eq(sessionMessages.sessionId, sessionId), ne(sessionMessages.status, "queued")))
+    .orderBy(desc(sessionMessages.createdAt))
     .limit(1);
   return latest?.source === "person";
 }
@@ -564,15 +564,15 @@ async function personDroveLatestTurn(db: Db, featureId: string): Promise<boolean
 /** A thread whose newest turn, failure or question is past what its coordinator was told. */
 const HAS_NEWS = sql`(
   exists (select 1 from run_events e join agent_runs r on r.id = e.run_id
-           where r.feature_id = ${features.id} and r.role <> 'judge' and e.type = 'result'
-             and e.id > coalesce((${features.coordinatorTold}->>'eventId')::bigint, 0))
+           where r.session_id = ${sessions.id} and r.role <> 'judge' and e.type = 'result'
+             and e.id > coalesce((${sessions.coordinatorTold}->>'eventId')::bigint, 0))
   or exists (select 1 from agent_runs r
-              where r.id = (select l.id from agent_runs l where l.feature_id = ${features.id} and l.role <> 'judge'
+              where r.id = (select l.id from agent_runs l where l.session_id = ${sessions.id} and l.role <> 'judge'
                              order by l.queued_at desc limit 1)
                 and (
-                  (r.status = 'failed' and r.id::text is distinct from ${features.coordinatorTold}->>'runId')
+                  (r.status = 'failed' and r.id::text is distinct from ${sessions.coordinatorTold}->>'runId')
                   or exists (select 1 from run_questions q where q.run_id = r.id and q.status = 'pending'
-                              and q.id::text is distinct from ${features.coordinatorTold}->>'questionId')))
+                              and q.id::text is distinct from ${sessions.coordinatorTold}->>'questionId')))
 )`;
 
 /**
@@ -581,11 +581,11 @@ const HAS_NEWS = sql`(
  * report a turn. Past the unattended ceiling nothing is sent and nothing is
  * latched, so the reports go out when a person next writes.
  */
-export async function tellCoordinator(ctx: AppContext, sessionId: string): Promise<void> {
-  const [session] = await ctx.db.select().from(projectSessions).where(eq(projectSessions.id, sessionId)).limit(1);
-  if (!session) return;
-  if (session.unattendedTurns >= MAX_UNATTENDED_TURNS) return;
-  const threads = await ctx.db.select().from(features).where(and(eq(features.projectSessionId, session.id), HAS_NEWS));
+export async function tellCoordinator(ctx: AppContext, chatId: string): Promise<void> {
+  const [chat] = await ctx.db.select().from(projectSessions).where(eq(projectSessions.id, chatId)).limit(1);
+  if (!chat) return;
+  if (chat.unattendedTurns >= MAX_UNATTENDED_TURNS) return;
+  const threads = await ctx.db.select().from(sessions).where(and(eq(sessions.projectSessionId, chat.id), HAS_NEWS));
   const reports: Untold[] = [];
   for (const thread of threads) {
     const report = await untoldReport(ctx.db, thread);
@@ -596,28 +596,28 @@ export async function tellCoordinator(ctx: AppContext, sessionId: string): Promi
   const sent: Untold[] = [];
   for (const report of reports) {
     const latched = await ctx.db
-      .update(features)
+      .update(sessions)
       .set({ coordinatorTold: report.told })
-      .where(and(eq(features.id, report.feature.id), sql`${features.coordinatorTold} = ${JSON.stringify(report.feature.coordinatorTold ?? {})}::jsonb`))
-      .returning({ id: features.id });
+      .where(and(eq(sessions.id, report.session.id), sql`${sessions.coordinatorTold} = ${JSON.stringify(report.session.coordinatorTold ?? {})}::jsonb`))
+      .returning({ id: sessions.id });
     if (latched.length > 0) sent.push(report);
   }
   if (!sent.some((r) => r.wakes)) return;
   await ctx.db
     .update(projectSessions)
     .set({ unattendedTurns: sql`${projectSessions.unattendedTurns} + 1` })
-    .where(eq(projectSessions.id, session.id));
+    .where(eq(projectSessions.id, chat.id));
   const text = [
     THREAD_REPORT_LEAD,
     ...sent.flatMap((r) => ["", ...r.lines]),
   ].join("\n");
   await sendToCard(ctx, {
-    featureId: session.featureId,
+    sessionId: chat.sessionId,
     text,
     userId: sent.find((r) => r.startedBy)?.startedBy ?? null,
-    sourceFeatureId: sent[0]!.feature.id,
+    sourceSessionId: sent[0]!.session.id,
   });
-  ctx.bus.emitBoardEvent({ type: "feature_updated", projectId: session.projectId, featureId: session.featureId });
+  ctx.bus.emitBoardEvent({ type: "session_updated", projectId: chat.projectId, sessionId: chat.sessionId });
 }
 
 /**
@@ -625,21 +625,21 @@ export async function tellCoordinator(ctx: AppContext, sessionId: string): Promi
  * now, beside whatever else its threads have to report, rather than at the end
  * of its turn. Answers in words for the thread's agent.
  */
-export async function threadUpdate(ctx: AppContext, thread: Feature, raw: string, startedBy: string | null): Promise<string> {
+export async function threadUpdate(ctx: AppContext, thread: Session, raw: string, startedBy: string | null): Promise<string> {
   const text = raw.trim();
   if (!text) return "Nothing was sent: the update is empty. Pass it as text=YOUR UPDATE.";
   if (text.length > THREAD_UPDATE_MAX) return `Nothing was sent: an update is at most ${THREAD_UPDATE_MAX} characters. Say what matters in a few sentences.`;
   if (!thread.projectSessionId) return "Nothing was sent: no project chat started this thread, so there is no coordinator to tell.";
-  const [session] = await ctx.db
+  const [chat] = await ctx.db
     .update(projectSessions)
     .set({ unattendedTurns: sql`${projectSessions.unattendedTurns} + 1` })
     .where(and(eq(projectSessions.id, thread.projectSessionId), sql`${projectSessions.unattendedTurns} < ${MAX_UNATTENDED_TURNS}`))
-    .returning({ featureId: projectSessions.featureId, projectId: projectSessions.projectId });
-  if (!session) {
+    .returning({ sessionId: projectSessions.sessionId, projectId: projectSessions.projectId });
+  if (!chat) {
     return "Not sent now: the coordinator is waiting for a person to write before it is woken again. Put this in the report that ends your turn instead.";
   }
   await sendToCard(ctx, {
-    featureId: session.featureId,
+    sessionId: chat.sessionId,
     text: [
       THREAD_REPORT_LEAD,
       "",
@@ -647,24 +647,24 @@ export async function threadUpdate(ctx: AppContext, thread: Feature, raw: string
       text,
     ].join("\n"),
     userId: startedBy,
-    sourceFeatureId: thread.id,
+    sourceSessionId: thread.id,
   });
-  ctx.bus.emitBoardEvent({ type: "feature_updated", projectId: session.projectId, featureId: session.featureId });
+  ctx.bus.emitBoardEvent({ type: "session_updated", projectId: chat.projectId, sessionId: chat.sessionId });
   return "Sent. The coordinator has it now and tells the person. Carry on with your task.";
 }
 
 /** A thread's turn ended, its run ended, or it asked: its coordinator may need telling. Never throws. */
-export async function threadChanged(ctx: AppContext, featureId: string): Promise<void> {
+export async function threadChanged(ctx: AppContext, sessionId: string): Promise<void> {
   try {
-    const [feature] = await ctx.db
-      .select({ sessionId: features.projectSessionId })
-      .from(features)
-      .where(eq(features.id, featureId))
+    const [session] = await ctx.db
+      .select({ chatId: sessions.projectSessionId })
+      .from(sessions)
+      .where(eq(sessions.id, sessionId))
       .limit(1);
-    if (feature?.sessionId) await tellCoordinator(ctx, feature.sessionId);
+    if (session?.chatId) await tellCoordinator(ctx, session.chatId);
   } catch (err) {
-    console.warn(`could not report thread ${featureId} to its coordinator:`, err);
-    ctx.analytics?.captureException(err, null, null, { feature_id: featureId, source: "project_chat_report" });
+    console.warn(`could not report thread ${sessionId} to its coordinator:`, err);
+    ctx.analytics?.captureException(err, null, null, { feature_id: sessionId, source: "project_chat_report" });
   }
 }
 
@@ -673,7 +673,7 @@ export async function tellAllCoordinators(ctx: AppContext): Promise<void> {
   const rows = await ctx.db
     .select({ id: projectSessions.id })
     .from(projectSessions)
-    .where(sql`exists (select 1 from features t where t.project_session_id = ${projectSessions.id})`);
+    .where(sql`exists (select 1 from sessions t where t.project_session_id = ${projectSessions.id})`);
   for (const row of rows) {
     try {
       await tellCoordinator(ctx, row.id);
@@ -684,11 +684,11 @@ export async function tellAllCoordinators(ctx: AppContext): Promise<void> {
 }
 
 /** A person wrote in the project chat: the unattended count starts over and held reports go out. */
-export async function personWroteToCoordinator(ctx: AppContext, db: Db, featureId: string): Promise<string | null> {
+export async function personWroteToCoordinator(ctx: AppContext, db: Db, sessionId: string): Promise<string | null> {
   const [row] = await db
     .update(projectSessions)
     .set({ unattendedTurns: 0 })
-    .where(eq(projectSessions.featureId, featureId))
+    .where(eq(projectSessions.sessionId, sessionId))
     .returning({ id: projectSessions.id });
   return row?.id ?? null;
 }
@@ -704,11 +704,11 @@ export const COORDINATOR_ROLLOVER_TOKENS = 150_000;
  * from the transcript at four characters each. No harness reports its context
  * size the same way, and several report none.
  */
-export async function coordinatorSessionTokens(db: Db, featureId: string, since: Date | null): Promise<number> {
+export async function coordinatorSessionTokens(db: Db, sessionId: string, since: Date | null): Promise<number> {
   const result = await db.execute(sql`
     select coalesce(sum(length(e.payload::text)), 0)::bigint as chars
       from run_events e join agent_runs r on r.id = e.run_id
-     where r.feature_id = ${featureId} and r.role <> 'judge'
+     where r.session_id = ${sessionId} and r.role <> 'judge'
        and (${since ? sql`r.queued_at >= ${since.toISOString()}::timestamptz` : sql`true`})
   `);
   const rows = (result as unknown as { rows: { chars: string | number }[] }).rows ?? [];
@@ -719,26 +719,26 @@ export async function coordinatorSessionTokens(db: Db, featureId: string, since:
 export const COORDINATOR_SUMMARY_AT = 0.8;
 
 /** How full the coordinator's session is, as a share of its ceiling. 0 when rollover is off. */
-export async function coordinatorSessionFill(db: Db, featureId: string, limit: number | undefined): Promise<number> {
+export async function coordinatorSessionFill(db: Db, sessionId: string, limit: number | undefined): Promise<number> {
   const ceiling = limit ?? COORDINATOR_ROLLOVER_TOKENS;
   if (ceiling === 0) return 0;
   const [row] = await db
     .select({ since: projectSessions.sessionSince })
     .from(projectSessions)
-    .where(eq(projectSessions.featureId, featureId))
+    .where(eq(projectSessions.sessionId, sessionId))
     .limit(1);
   if (!row) return 0;
-  return (await coordinatorSessionTokens(db, featureId, row.since)) / ceiling;
+  return (await coordinatorSessionTokens(db, sessionId, row.since)) / ceiling;
 }
 
-export async function coordinatorSessionFull(db: Db, featureId: string, limit: number | undefined): Promise<boolean> {
-  return (await coordinatorSessionFill(db, featureId, limit)) >= 1;
+export async function coordinatorSessionFull(db: Db, sessionId: string, limit: number | undefined): Promise<boolean> {
+  return (await coordinatorSessionFill(db, sessionId, limit)) >= 1;
 }
 
 /** Whether this session has yet to write the summary its replacement starts from. */
-export function summaryOwed(session: Pick<Session, "summaryAt" | "sessionSince">): boolean {
-  if (!session.summaryAt) return true;
-  return session.sessionSince !== null && session.summaryAt < session.sessionSince;
+export function summaryOwed(chat: Pick<Chat, "summaryAt" | "sessionSince">): boolean {
+  if (!chat.summaryAt) return true;
+  return chat.sessionSince !== null && chat.summaryAt < chat.sessionSince;
 }
 
 /** Names one text of the memory, so a rewrite can be refused when it was read from another. */
@@ -758,8 +758,8 @@ export async function rememberNote(db: Db, coordinatorId: string, note: string):
 }
 
 /** The run that opens a coordinator session marks where its size is counted from. */
-export async function coordinatorSessionStarted(db: Db, featureId: string, run: Pick<Run, "queuedAt">): Promise<void> {
-  await db.update(projectSessions).set({ sessionSince: run.queuedAt }).where(eq(projectSessions.featureId, featureId));
+export async function coordinatorSessionStarted(db: Db, sessionId: string, run: Pick<Run, "queuedAt">): Promise<void> {
+  await db.update(projectSessions).set({ sessionSince: run.queuedAt }).where(eq(projectSessions.sessionId, sessionId));
 }
 
 /**
@@ -776,19 +776,19 @@ async function sessionSurvivesSwitch(db: Db, fromId: string, toId: string): Prom
 
 export async function coordinatorFollowUp<T extends { agentProfileId: string; cliSessionId: string | null }>(
   db: Db,
-  feature: Pick<Feature, "id" | "kind">,
+  session: Pick<Session, "id" | "kind">,
   source: T,
   rolloverTokens?: number,
 ): Promise<T> {
-  if (!isCoordinatorCard(feature)) return source;
+  if (!isCoordinatorCard(session)) return source;
   const [row] = await db
     .select({ profileId: projectSessions.coordinatorProfileId })
     .from(projectSessions)
-    .where(eq(projectSessions.featureId, feature.id))
+    .where(eq(projectSessions.sessionId, session.id))
     .limit(1);
   if (!row) return source;
   const changed = row.profileId !== null && row.profileId !== source.agentProfileId;
-  const full = source.cliSessionId !== null && (await coordinatorSessionFull(db, feature.id, rolloverTokens));
+  const full = source.cliSessionId !== null && (await coordinatorSessionFull(db, session.id, rolloverTokens));
   if (!changed && !full) return source;
   const keep = changed && !full && (await sessionSurvivesSwitch(db, source.agentProfileId, row.profileId!));
   return { ...source, agentProfileId: row.profileId ?? source.agentProfileId, cliSessionId: keep ? source.cliSessionId : null };

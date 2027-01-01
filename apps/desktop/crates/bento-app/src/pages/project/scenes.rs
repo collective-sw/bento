@@ -1,6 +1,6 @@
 //! Headless fixture scenes. Nothing here reaches a server.
 
-use bento_client::{AgentEvent, AgentProfile, FeatureDetail, MessageRole, ProjectChat, RunStatus, ToolPhase};
+use bento_client::{AgentEvent, AgentProfile, SessionDetail, MessageRole, ProjectChat, RunStatus, ToolPhase};
 use serde_json::json;
 
 use super::Form;
@@ -29,7 +29,7 @@ fn chat(started: bool) -> ProjectChat {
     let agent = |cli: &str, model: &str| json!({"name": cli, "cli": cli, "model": model});
     let thread = |id: &str, title: &str, state: &str, cli: &str, ago: i64, pr: Option<u64>, detail: Option<&str>, mine: bool| {
         json!({"id": id, "title": title, "state": state, "detail": detail, "startedByCoordinator": !mine, "prNumber": pr,
-            "sessionId": if mine { json!(null) } else { json!("s1") },
+            "chatId": if mine { json!(null) } else { json!("s1") },
             "asking": state == "needs_you", "runId": format!("run-{id}"),
             "agentSeconds": ago / 4 + 95, "costUsd": if cli == "codex" { json!(null) } else { json!(0.42) },
             "agent": agent(cli, if cli == "codex" { "gpt-5-codex" } else { "claude-sonnet-5" }), "lastActivityAt": at(ago)})
@@ -42,7 +42,7 @@ fn chat(started: bool) -> ProjectChat {
             thread("t4", "Fix the double redirect after login", "review_ready", "codex", 3600, Some(418), None, false),
             thread("t5", "Where does the login flow live?", "idle", "claude-code", 7200, None, None, true),
             json!({"id": "t8", "title": "Drop the legacy invoice table", "state": "review_ready", "startedByCoordinator": true, "prNumber": 421,
-                "sessionId": "s2", "asking": false, "runId": "run-t8", "agentSeconds": 900, "costUsd": 0.31,
+                "chatId": "s2", "asking": false, "runId": "run-t8", "agentSeconds": 900, "costUsd": 0.31,
                 "agent": agent("codex", "gpt-5-codex"), "lastActivityAt": at(5400)}),
             thread("t6", "Rename stage gate copy", "done", "codex", 90_000, Some(411), None, false),
             thread("t7", "Add the webhook signing secret", "done", "codex", 180_000, Some(402), None, false),
@@ -52,11 +52,11 @@ fn chat(started: bool) -> ProjectChat {
     };
     serde_json::from_value(json!({
         "sessions": if started { json!([
-            {"id": "s1", "featureId": "coordinator", "title": "Public API launch", "agent": agent("claude-code", "claude-fable-5-2"),
+            {"id": "s1", "sessionId": "coordinator", "title": "Public API launch", "agent": agent("claude-code", "claude-fable-5-2"),
              "run": {"id": "run-c", "status": "running"}, "lastActivityAt": at(20)},
-            {"id": "s2", "featureId": "chat-billing", "title": "Billing cleanup", "agent": agent("claude-code", "claude-fable-5-2"),
+            {"id": "s2", "sessionId": "chat-billing", "title": "Billing cleanup", "agent": agent("claude-code", "claude-fable-5-2"),
              "run": {"id": "run-b", "status": "succeeded"}, "lastActivityAt": at(5400)},
-            {"id": "s3", "featureId": "chat-docs", "title": "Docs for the CLI", "agent": agent("codex", "gpt-5-codex"),
+            {"id": "s3", "sessionId": "chat-docs", "title": "Docs for the CLI", "agent": agent("codex", "gpt-5-codex"),
              "run": {"id": "run-d", "status": "succeeded"}, "lastActivityAt": at(200_000)},
         ]) } else { json!([]) },
         "maxThreads": 10,
@@ -76,9 +76,9 @@ fn chat(started: bool) -> ProjectChat {
 fn conversation(s: &mut State) {
     let msg = |role, text: &str| AgentEvent::Message { role, text: text.into() };
     let tool = |name: &str| AgentEvent::Tool { name: name.into(), phase: ToolPhase::Start, detail: None, raw: None };
-    let detail: FeatureDetail = serde_json::from_value(json!({
+    let detail: SessionDetail = serde_json::from_value(json!({
         "id": "coordinator", "projectId": "bento", "title": "Public API launch", "status": "backlog",
-        "runs": [{"id": "run-c", "featureId": "coordinator", "agentProfileId": "lead", "status": "running", "liveSession": true, "role": "stage"}]
+        "runs": [{"id": "run-c", "sessionId": "coordinator", "agentProfileId": "lead", "status": "running", "liveSession": true, "role": "stage"}]
     }))
     .unwrap();
     let profiles: Vec<AgentProfile> = serde_json::from_value(json!([{"id": "lead", "name": "Claude Code (claude-fable-5-2)", "cli": "claude-code", "model": "claude-fable-5-2"}])).unwrap();
@@ -100,7 +100,7 @@ fn conversation(s: &mut State) {
     o.detail = Some(detail);
     o.profiles = profiles;
     o.transcript = Transcript {
-        feature: "coordinator".into(),
+        session: "coordinator".into(),
         blocks: vec![Block { agent: "Claude Code (claude-fable-5-2)".into(), status: RunStatus::Running, continues: false, entries }],
         ..Transcript::default()
     };
@@ -170,7 +170,7 @@ fn open_thread(s: &mut State) {
         tool("Bash"),
     ]);
     s.transcript = Transcript {
-        feature: "t2".into(),
+        session: "t2".into(),
         blocks: vec![Block { agent: "Codex CLI (gpt-5-codex)".into(), status: RunStatus::Running, continues: false, entries }],
         ..Transcript::default()
     };
@@ -374,7 +374,7 @@ pub const SCENES: &[Scene] = &[
             format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z", secs / 3600, secs / 60 % 60, secs % 60)
         };
         let pr = |n: u64, thread: &str, title: &str, repo: &str, state: &str, checks: Option<&str>, merge: Option<&str>, working: bool, ago: i64| {
-            json!({"id": format!("p{n}"), "featureId": thread, "title": title, "number": n, "url": format!("https://github.com/acme/{repo}/pull/{n}"),
+            json!({"id": format!("p{n}"), "sessionId": thread, "title": title, "number": n, "url": format!("https://github.com/acme/{repo}/pull/{n}"),
                 "repository": repo, "state": state, "checks": checks, "mergeable": merge, "working": working, "updatedAt": at(ago)})
         };
         s.chat.pulls_open = true;
@@ -394,7 +394,7 @@ pub const SCENES: &[Scene] = &[
     ("project/pulls-confirm", |s| {
         base(s, true);
         s.chat.pulls_open = true;
-        s.chat.pulls = serde_json::from_value(json!([{"id": "p418", "featureId": "t4", "title": "Fix the double redirect after login", "number": 418,
+        s.chat.pulls = serde_json::from_value(json!([{"id": "p418", "sessionId": "t4", "title": "Fix the double redirect after login", "number": 418,
             "url": "https://github.com/acme/api/pull/418", "repository": "api", "state": "open", "checks": "passed", "mergeable": "clean"}]))
         .ok();
         s.chat.pull_confirm = Some("p418".into());
@@ -425,7 +425,7 @@ pub const SCENES: &[Scene] = &[
             "options": [{"label": "Per key", "description": "Each API key gets its own budget."},
                         {"label": "Per team", "description": "Every key of a team shares one budget."}]}]}))
         .unwrap();
-        s.chat.asked.feature = "t1".into();
+        s.chat.asked.session = "t1".into();
         s.chat.asked.run = Some("run-t1".into());
         s.chat.asked.list = vec![crate::screens::card::questions::Asked::new(q)];
     }),

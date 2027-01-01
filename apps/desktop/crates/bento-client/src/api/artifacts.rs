@@ -11,7 +11,7 @@ pub const ARTIFACT_PREVIEW_MAX_BYTES: u64 = 25 * 1024 * 1024;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectArtifactCard {
-    pub feature_id: String,
+    pub session_id: String,
     pub title: String,
     pub artifact_count: u32,
     /// "markdown", "mermaid", "image", "html", "theme" or "file", in that order.
@@ -48,8 +48,8 @@ impl Client {
     }
 
     /// The card's artifacts, newest first, at most 200.
-    pub fn feature_artifacts(&self, feature_id: &str) -> Result<Vec<RunArtifact>> {
-        self.get(&format!("/api/features/{}/artifacts", encode(feature_id)))
+    pub fn session_artifacts(&self, session_id: &str) -> Result<Vec<RunArtifact>> {
+        self.get(&format!("/api/sessions/{}/artifacts", encode(session_id)))
     }
 
     /// Where the server serves an artifact's bytes (as a download for anything that could run).
@@ -77,7 +77,7 @@ mod tests {
     #[test]
     fn decodes_the_servers_shapes() {
         let cards: Vec<ProjectArtifactCard> = serde_json::from_str(
-            r#"[{"featureId":"f1","title":"Plan","artifactCount":2,"kinds":["markdown","image"],"latestCreatedAt":"2026-11-27T06:30:54.000Z",
+            r#"[{"sessionId":"f1","title":"Plan","artifactCount":2,"kinds":["markdown","image"],"latestCreatedAt":"2026-11-27T06:30:54.000Z",
                 "paths":["artifacts/a.png","docs/bento/plan.md"],"preview":{"artifactId":"a1","kind":"image"}}]"#,
         )
         .unwrap();

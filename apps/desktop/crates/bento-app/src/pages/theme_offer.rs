@@ -105,12 +105,12 @@ fn problem_row(why: &str, t: &Tokens) -> El {
 }
 
 /// The card: the theme drawn in both variants, what is wrong with it if anything, and what
-/// to do with it. `feature` is the card whose agent wrote it.
-pub fn panel(a: &RunArtifact, text: &str, feature: Option<&str>, s: &State, t: &Tokens, k: &Kit) -> El {
+/// to do with it. `session` is the card whose agent wrote it.
+pub fn panel(a: &RunArtifact, text: &str, session: Option<&str>, s: &State, t: &Tokens, k: &Kit) -> El {
     let card = col().key("theme-offer").w_full().max_w(440.0).padding(16.0).gap(12.0).radius(12.0).fill(t.raised).border(1.0, t.line);
     let frame = |inner: El| col().w_full().padding(24.0).center().child(inner);
     let send = |problem: &str| {
-        let (words, card, id) = (ask_for_a_fix(&a.path, problem), feature?.to_owned(), a.id.clone());
+        let (words, card, id) = (ask_for_a_fix(&a.path, problem), session?.to_owned(), a.id.clone());
         let sent = super::artifacts::asked_fix(s, &a.id);
         let (glyph, name) = if sent { (&icons::CHECK, "Sent to the agent") } else { (&icons::SEND, "Send the problems to the agent") };
         Some(icons::button(glyph, name).variant(IconButtonVariant::Neutral).disabled(sent).on_press(move |s: &mut State| super::artifacts::ask_fix(s, &card, &id, words.clone())).build(k).key("theme-offer-fix"))

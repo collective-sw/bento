@@ -19,7 +19,7 @@ import {
   type BuildCommandInput,
 } from "@bento/agents";
 import { MODEL_PROVIDERS, modelProviderForKey, type ModelProxyRoute } from "@bento/core";
-import { agentAccounts, agentProfiles, agentRuns, createDb, createPool, features, pipelines, projects, runMigrations, secrets, stages } from "@bento/db";
+import { agentAccounts, agentProfiles, agentRuns, createDb, createPool, sessions, pipelines, projects, runMigrations, secrets, stages } from "@bento/db";
 import { LocalProcessDriver } from "@bento/sandbox";
 import { createApp } from "./app.js";
 import type { AppContext } from "./context.js";
@@ -128,13 +128,13 @@ before(async () => {
   const [project] = await db.insert(projects).values({ ownerId: userId, name: "p", defaultBranch: "main" }).returning();
   const [pipeline] = await db.insert(pipelines).values({ projectId: project!.id, name: "p" }).returning();
   const [stage] = await db.insert(stages).values({ pipelineId: pipeline!.id, slug: "s", name: "S", position: 0 }).returning();
-  const [feature] = await db.insert(features).values({ projectId: project!.id, pipelineId: pipeline!.id, title: "f" }).returning();
+  const [session] = await db.insert(sessions).values({ projectId: project!.id, pipelineId: pipeline!.id, title: "f" }).returning();
   const [profile] = await db.insert(agentProfiles).values({ ownerId: userId, name: "a", cli: "fake", model: "m" }).returning();
   runIds = [];
   for (let i = 0; i < 32; i++) {
     const [run] = await db
       .insert(agentRuns)
-      .values({ type: "pipeline", featureId: feature!.id, stageId: stage!.id, agentProfileId: profile!.id, status: "running", prompt: "" })
+      .values({ type: "pipeline", sessionId: session!.id, stageId: stage!.id, agentProfileId: profile!.id, status: "running", prompt: "" })
       .returning();
     runIds.push(run!.id);
   }

@@ -625,7 +625,7 @@ test("the design note is one note, replaced rather than added to", async () => {
   await call(token, "write_design", { content: "# Plan\n\nTwo branches after all." });
   const rows = await db.select().from(runArtifacts).where(eq(runArtifacts.swarmId, swarmId));
   assert.equal(rows.length, 1, "one note, not a pile of them");
-  assert.equal(rows[0]!.featureId, null, "a swarm's artifact is not a card's");
+  assert.equal(rows[0]!.sessionId, null, "a swarm's artifact is not a card's");
   assert.equal(rows[0]!.kind, "markdown");
   assert.equal(rows[0]!.path, "docs/bento/swarm/design.md");
   assert.ok(

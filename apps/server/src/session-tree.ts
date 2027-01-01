@@ -1,9 +1,9 @@
 import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
-import { agentRuns, featurePullRequests, features, stages, type Db } from "@bento/db";
+import { agentRuns, sessionPullRequests, sessions, stages, type Db } from "@bento/db";
 import { ACTIVE_RUN_STATUSES } from "./orchestrator/start-run.js";
 
 /**
- * Cards that spawned other cards, modelled by `features.parent_id`. Holds the
+ * Cards that spawned other cards, modelled by `sessions.parent_id`. Holds the
  * rules the column cannot state, so the HTTP route and the MCP tool refuse
  * the same things. The edge is not a dependency or an ordering: every child
  * is an ordinary card.
@@ -41,9 +41,9 @@ export async function parentRefusal(
     // Compared against the depth the new row would take.
     if (depth >= MAX_PARENT_DEPTH) return PARENT_TOO_DEEP;
     const [row]: { parentId: string | null; projectId: string }[] = await db
-      .select({ parentId: features.parentId, projectId: features.projectId })
-      .from(features)
-      .where(eq(features.id, currentId))
+      .select({ parentId: sessions.parentId, projectId: sessions.projectId })
+      .from(sessions)
+      .where(eq(sessions.id, currentId))
       .limit(1);
     if (!row) return PARENT_NOT_FOUND;
     if (row.projectId !== input.projectId) return PARENT_NOT_FOUND;
@@ -53,11 +53,11 @@ export async function parentRefusal(
   return null;
 }
 
-export async function childCount(db: Pick<Db, "select">, featureId: string): Promise<number> {
+export async function childCount(db: Pick<Db, "select">, sessionId: string): Promise<number> {
   const [row] = await db
     .select({ count: sql<number>`count(*)::int` })
-    .from(features)
-    .where(eq(features.parentId, featureId));
+    .from(sessions)
+    .where(eq(sessions.parentId, sessionId));
   return row?.count ?? 0;
 }
 
@@ -83,48 +83,48 @@ export interface RelatedCard {
  */
 export async function relatedGroup(
   db: Db,
-  feature: { id: string; parentId: string | null },
+  session: { id: string; parentId: string | null },
 ): Promise<{ parent: RelatedCard; children: RelatedCard[]; partOf: RelatedCard | null } | null> {
-  const spawned = await childCount(db, feature.id);
-  const rootId = spawned > 0 ? feature.id : (feature.parentId ?? feature.id);
+  const spawned = await childCount(db, session.id);
+  const rootId = spawned > 0 ? session.id : (session.parentId ?? session.id);
   // When this card is itself a parent, its own parent is not in the group.
   // Read here so the drawer can name it.
-  const ancestorId = spawned > 0 ? feature.parentId : null;
+  const ancestorId = spawned > 0 ? session.parentId : null;
   const rows = await db
-    .select({ feature: features, stageName: stages.name })
-    .from(features)
-    .leftJoin(stages, eq(stages.id, features.currentStageId))
+    .select({ session: sessions, stageName: stages.name })
+    .from(sessions)
+    .leftJoin(stages, eq(stages.id, sessions.currentStageId))
     .where(
       or(
-        eq(features.id, rootId),
-        eq(features.parentId, rootId),
-        ...(ancestorId ? [eq(features.id, ancestorId)] : []),
+        eq(sessions.id, rootId),
+        eq(sessions.parentId, rootId),
+        ...(ancestorId ? [eq(sessions.id, ancestorId)] : []),
       ),
     )
     // Creation order, so the view is stable between visits.
-    .orderBy(asc(features.createdAt));
-  const parentRow = rows.find((r) => r.feature.id === rootId);
-  const childRows = rows.filter((r) => r.feature.parentId === rootId);
+    .orderBy(asc(sessions.createdAt));
+  const parentRow = rows.find((r) => r.session.id === rootId);
+  const childRows = rows.filter((r) => r.session.parentId === rootId);
   // A child whose parent was deleted, or a card with no children: no group.
   if (!parentRow || childRows.length === 0) return null;
 
-  const ids = rows.map((r) => r.feature.id);
+  const ids = rows.map((r) => r.session.id);
   const [runRows, prRows] = await Promise.all([
     db
       .select({
-        featureId: agentRuns.featureId,
+        sessionId: agentRuns.sessionId,
         status: agentRuns.status,
         costUsd: agentRuns.costUsd,
         queuedAt: agentRuns.queuedAt,
       })
       .from(agentRuns)
-      .where(inArray(agentRuns.featureId, ids))
+      .where(inArray(agentRuns.sessionId, ids))
       .orderBy(desc(agentRuns.queuedAt)),
     db
       .select()
-      .from(featurePullRequests)
-      .where(inArray(featurePullRequests.featureId, ids))
-      .orderBy(asc(featurePullRequests.createdAt)),
+      .from(sessionPullRequests)
+      .where(inArray(sessionPullRequests.sessionId, ids))
+      .orderBy(asc(sessionPullRequests.createdAt)),
   ]);
 
   // Keyed by the number the card mirrors, since a card has a row per
@@ -133,32 +133,32 @@ export async function relatedGroup(
   const prByNumber = new Map<string, string>();
   const oldestPr = new Map<string, string>();
   for (const pr of prRows) {
-    const owner = rows.find((r) => r.feature.id === pr.featureId);
+    const owner = rows.find((r) => r.session.id === pr.sessionId);
     if (!owner) continue;
-    if (!oldestPr.has(pr.featureId)) oldestPr.set(pr.featureId, pr.url);
-    if (owner.feature.prNumber === pr.number && !prByNumber.has(pr.featureId)) {
-      prByNumber.set(pr.featureId, pr.url);
+    if (!oldestPr.has(pr.sessionId)) oldestPr.set(pr.sessionId, pr.url);
+    if (owner.session.prNumber === pr.number && !prByNumber.has(pr.sessionId)) {
+      prByNumber.set(pr.sessionId, pr.url);
     }
   }
-  const prByFeature = new Map([...oldestPr, ...prByNumber]);
+  const prBySession = new Map([...oldestPr, ...prByNumber]);
 
   const draw = (row: (typeof rows)[number]): RelatedCard => {
-    const runs = runRows.filter((r) => r.featureId === row.feature.id);
+    const runs = runRows.filter((r) => r.sessionId === row.session.id);
     const reported = runs.filter((r) => r.costUsd !== null);
     return {
-      id: row.feature.id,
-      title: row.feature.title,
-      status: row.feature.status,
-      currentStageId: row.feature.currentStageId,
+      id: row.session.id,
+      title: row.session.title,
+      status: row.session.status,
+      currentStageId: row.session.currentStageId,
       stageName: row.stageName ?? null,
       runStatus: runs[0]?.status ?? null,
       costUsd: reported.length > 0 ? reported.reduce((sum, r) => sum + Number(r.costUsd), 0) : null,
-      prNumber: row.feature.prNumber,
-      prUrl: prByFeature.get(row.feature.id) ?? null,
+      prNumber: row.session.prNumber,
+      prUrl: prBySession.get(row.session.id) ?? null,
     };
   };
 
-  const ancestorRow = ancestorId ? rows.find((r) => r.feature.id === ancestorId) : undefined;
+  const ancestorRow = ancestorId ? rows.find((r) => r.session.id === ancestorId) : undefined;
   return {
     parent: draw(parentRow),
     children: childRows.map(draw),
@@ -175,30 +175,30 @@ export async function childCardsFor(
   parentId: string,
 ): Promise<{ id: string; title: string; status: string; stage: string | null; agentWorking: boolean }[]> {
   const rows = await db
-    .select({ feature: features, stageName: stages.name })
-    .from(features)
-    .leftJoin(stages, eq(stages.id, features.currentStageId))
-    .where(eq(features.parentId, parentId))
-    .orderBy(asc(features.createdAt));
+    .select({ session: sessions, stageName: stages.name })
+    .from(sessions)
+    .leftJoin(stages, eq(stages.id, sessions.currentStageId))
+    .where(eq(sessions.parentId, parentId))
+    .orderBy(asc(sessions.createdAt));
   if (rows.length === 0) return [];
   const active = await db
-    .select({ featureId: agentRuns.featureId })
+    .select({ sessionId: agentRuns.sessionId })
     .from(agentRuns)
     .where(
       and(
         inArray(
-          agentRuns.featureId,
-          rows.map((r) => r.feature.id),
+          agentRuns.sessionId,
+          rows.map((r) => r.session.id),
         ),
         inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES]),
       ),
     );
-  const working = new Set(active.map((r) => r.featureId));
+  const working = new Set(active.map((r) => r.sessionId));
   return rows.map((r) => ({
-    id: r.feature.id,
-    title: r.feature.title,
-    status: r.feature.status,
+    id: r.session.id,
+    title: r.session.title,
+    status: r.session.status,
     stage: r.stageName ?? null,
-    agentWorking: working.has(r.feature.id),
+    agentWorking: working.has(r.session.id),
   }));
 }

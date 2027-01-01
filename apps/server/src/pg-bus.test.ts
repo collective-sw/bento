@@ -137,7 +137,7 @@ test("run controls cross processes", async () => {
 test("board events cross processes", async () => {
   const projectId = crypto.randomUUID();
   const received = waitFor<unknown>((resolve) => busB.onBoardEvent(projectId, resolve));
-  busA.emitBoardEvent({ type: "run_updated", projectId, featureId: "f1", status: "running" });
+  busA.emitBoardEvent({ type: "run_updated", projectId, sessionId: "f1", status: "running" });
   const event = (await received) as { type: string; status?: string };
   assert.equal(event.type, "run_updated");
   assert.equal(event.status, "running");

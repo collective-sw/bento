@@ -44,7 +44,7 @@ pub struct ChatThread {
     pub started_by_coordinator: bool,
     /// The chat that started it.
     #[serde(default)]
-    pub session_id: Option<String>,
+    pub chat_id: Option<String>,
     #[serde(default)]
     pub pr_number: Option<u64>,
     #[serde(default)]
@@ -88,7 +88,7 @@ pub struct ChatRun {
 pub struct ChatSession {
     pub id: String,
     /// The chat's conversation.
-    pub feature_id: String,
+    pub session_id: String,
     pub title: String,
     #[serde(default)]
     pub agent: Option<ChatAgent>,
@@ -183,7 +183,7 @@ pub struct ChatSettings {
     pub memory_base: Option<Option<String>>,
 }
 
-/// One pull request of `POST /api/features/:id/merge`.
+/// One pull request of `POST /api/sessions/:id/merge`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct MergeResult {
     pub number: u64,
@@ -206,7 +206,7 @@ pub struct Merged {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectPull {
     pub id: String,
-    pub feature_id: String,
+    pub session_id: String,
     pub title: String,
     pub number: u64,
     pub url: String,
@@ -289,8 +289,8 @@ impl Client {
     }
 
     /// Merges the card's open pull requests on GitHub.
-    pub fn merge_feature(&self, feature_id: &str) -> Result<Merged> {
-        self.post(&format!("/api/features/{}/merge", encode(feature_id)), None::<&()>)
+    pub fn merge_session(&self, session_id: &str) -> Result<Merged> {
+        self.post(&format!("/api/sessions/{}/merge", encode(session_id)), None::<&()>)
     }
 
     /// Adds a reference file to the project; one of the same name is replaced.
@@ -385,19 +385,19 @@ mod tests {
         let chat: ProjectChat = serde_json::from_value(serde_json::json!({
             "maxThreads": 2,
             "sessions": [
-                {"id": "s1", "featureId": "c1", "title": "Ship the API", "waitingForPerson": true,
+                {"id": "s1", "sessionId": "c1", "title": "Ship the API", "waitingForPerson": true,
                  "run": {"id": "r", "status": "running", "liveSession": true}, "lastActivityAt": "2026-12-14T05:00:00.000Z",
                  "agent": {"id": "a", "name": "Claude Code (m)", "cli": "claude-code", "model": "m"}},
-                {"id": "s2", "featureId": "c2", "title": "Billing", "run": null}
+                {"id": "s2", "sessionId": "c2", "title": "Billing", "run": null}
             ],
             "coordinatorAgent": {"id": "a", "name": "Claude Code (m)", "cli": "claude-code", "model": "m"},
-            "threads": [{"id": "t", "title": "T", "state": "needs_you", "detail": "Which one?", "startedByCoordinator": true, "sessionId": "s1",
+            "threads": [{"id": "t", "title": "T", "state": "needs_you", "detail": "Which one?", "startedByCoordinator": true, "chatId": "s1",
                 "branch": "b", "prNumber": null, "agent": null, "runId": "r2", "runCount": 1, "lastActivityAt": "2026-12-14T05:00:00.000Z"},
                 {"id": "u", "title": "U", "state": "something new", "lastActivityAt": "2026-12-14T05:00:00.000Z"}]
         }))
         .unwrap();
         assert_eq!(chat.threads[0].state, ThreadState::NeedsYou);
-        assert_eq!(chat.threads[0].session_id.as_deref(), Some("s1"));
+        assert_eq!(chat.threads[0].chat_id.as_deref(), Some("s1"));
         assert_eq!(chat.threads[1].state, ThreadState::Idle);
         assert!(chat.sessions[0].waiting_for_person && chat.sessions[1].run.is_none());
         assert_eq!(chat.sessions[0].run.as_ref().unwrap().status, crate::types::RunStatus::Running);

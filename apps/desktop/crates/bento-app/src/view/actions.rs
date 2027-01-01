@@ -70,9 +70,9 @@ pub fn copy(name: Option<&str>, text: &str, at: u64, s_copied: Option<&str>, t: 
         .child(col().w_full().padding(12.0).child(mono(text.trim(), 12.0, t.text).wrap_anywhere().selectable(true)))
 }
 
-/// A file to read beside the conversation, from the card `feature`. With no card to read it
+/// A file to read beside the conversation, from the card `session`. With no card to read it
 /// from, the name is left as words.
-pub fn open(file: &str, line: Option<usize>, words: Option<&str>, feature: Option<String>, t: &Tokens) -> El {
+pub fn open(file: &str, line: Option<usize>, words: Option<&str>, session: Option<String>, t: &Tokens) -> El {
     let place = match line {
         Some(line) => format!("{file}:{line}"),
         None => file.to_owned(),
@@ -85,10 +85,10 @@ pub fn open(file: &str, line: Option<usize>, words: Option<&str>, feature: Optio
     name = name.child(mono(place.clone(), 12.0, if named.is_some() { t.dim } else { t.text }).wrap_anywhere());
     let chip = row().gap(9.0).px(10.0).py(7.0).radius(RADIUS).shrink().min_w(0.0).center_y().fill(t.raised).border(1.0, t.line);
     let chip = chip.child(rune::icon(&icons::ARTIFACTS, 13.0).color(t.dim)).child(name);
-    let Some(feature) = feature else { return row().w_full().child(chip) };
+    let Some(session) = session else { return row().w_full().child(chip) };
     let file = file.to_owned();
     let chip = chip.child(rune::icon(&icons::CHEVRON, 11.0).color(t.faint)).role("button").label(format!("Open {place}")).focusable(true).touch(t);
-    row().w_full().child(chip.on_press(move |s: &mut State| act::open(s, feature.clone(), file.clone(), line)).key("open"))
+    row().w_full().child(chip.on_press(move |s: &mut State| act::open(s, session.clone(), file.clone(), line)).key("open"))
 }
 
 /// The button that opens a whole view in the reader, shown when the pointer is over the view.

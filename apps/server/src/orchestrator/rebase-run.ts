@@ -10,7 +10,7 @@ import { enqueueRun } from "./queue.js";
 import { latestConversationRun } from "./conversation-run.js";
 import { refreshBaseBranches } from "./repo-remote.js";
 import { releaseHeldRuns } from "./held-run.js";
-import { isAncestryPublishFailure, publishFeatureBranches, type PublishedPullRequest, type PublishableRepository } from "./publish.js";
+import { isAncestryPublishFailure, publishSessionBranches, type PublishedPullRequest, type PublishableRepository } from "./publish.js";
 import { buildRebaseForPublishPrompt } from "./prompt.js";
 
 export interface RebaseTarget {
@@ -28,10 +28,10 @@ export type StartRebaseResult =
  * Starts a follow-up run (rebase, CI fixes) on the card's work agent. The
  * server publishes when it finishes.
  */
-export async function startFeatureFollowUpRun(
+export async function startSessionFollowUpRun(
   ctx: AppContext,
   db: Db,
-  feature: {
+  session: {
     id: string;
     projectId: string;
     branchName: string | null;
@@ -43,23 +43,23 @@ export async function startFeatureFollowUpRun(
   role: "rebase" | "stage",
   defer?: (task: () => void) => void,
 ): Promise<StartRebaseResult> {
-  if (feature.status === "done" || feature.status === "cancelled") {
-    return { ok: false, status: 409, error: `feature is ${feature.status}; reopen it first` };
+  if (session.status === "done" || session.status === "cancelled") {
+    return { ok: false, status: 409, error: `session is ${session.status}; reopen it first` };
   }
-  if (!feature.branchName) {
+  if (!session.branchName) {
     return { ok: false, status: 409, error: "this session has no branch yet; send it a message to start an agent first" };
   }
-  if (!(await projectHasRepositories(db, feature.projectId))) {
+  if (!(await projectHasRepositories(db, session.projectId))) {
     return { ok: false, status: 409, error: NO_REPOSITORIES };
   }
 
-  const conversation = await latestConversationRun(db, feature.id);
+  const conversation = await latestConversationRun(db, session.id);
   const [latest] = conversation
     ? [conversation]
     : await db
         .select()
         .from(agentRuns)
-        .where(and(eq(agentRuns.featureId, feature.id), eq(agentRuns.type, "pipeline")))
+        .where(and(eq(agentRuns.sessionId, session.id), eq(agentRuns.type, "pipeline")))
         .orderBy(desc(agentRuns.queuedAt))
         .limit(1);
   if (!latest) {
@@ -80,7 +80,7 @@ export async function startFeatureFollowUpRun(
   // drivers clone the base branch themselves.
   let driver: SandboxDriver;
   try {
-    driver = await driverForProvision(db, ctx, feature.id, startedBy);
+    driver = await driverForProvision(db, ctx, session.id, startedBy);
   } catch (err) {
     return {
       ok: false,
@@ -92,18 +92,18 @@ export async function startFeatureFollowUpRun(
     const repos = await db
       .select({ localPath: repositories.localPath, defaultBranch: repositories.defaultBranch })
       .from(repositories)
-      .where(eq(repositories.projectId, feature.projectId));
+      .where(eq(repositories.projectId, session.projectId));
     await refreshBaseBranches(repos);
   }
 
   // A rebase is not a message to the agent held open on this card, so that
   // agent is released first and the rebase run continues its session.
-  await releaseHeldRuns(ctx, feature.id);
+  await releaseHeldRuns(ctx, session.id);
   const run = await startRunIfIdle(
     db,
     {
       type: "pipeline" as const,
-      featureId: feature.id,
+      sessionId: session.id,
       stageId: resumeFrom.stageId,
       agentProfileId: resumeFrom.agentProfileId,
       prompt,
@@ -123,10 +123,10 @@ export async function startFeatureFollowUpRun(
   return { ok: true, run };
 }
 
-export async function startFeatureRebaseRun(
+export async function startSessionRebaseRun(
   ctx: AppContext,
   db: Db,
-  feature: {
+  session: {
     id: string;
     projectId: string;
     branchName: string | null;
@@ -137,7 +137,7 @@ export async function startFeatureRebaseRun(
   startedBy: string,
   defer?: (task: () => void) => void,
 ): Promise<StartRebaseResult> {
-  return startFeatureFollowUpRun(ctx, db, feature, prompt, startedBy, "rebase", defer);
+  return startSessionFollowUpRun(ctx, db, session, prompt, startedBy, "rebase", defer);
 }
 
 /**
@@ -147,7 +147,7 @@ export async function startFeatureRebaseRun(
 export async function tryRebaseAfterAncestryPublishFailures(
   ctx: AppContext,
   db: Db,
-  feature: {
+  session: {
     id: string;
     projectId: string;
     branchName: string | null;
@@ -160,11 +160,11 @@ export async function tryRebaseAfterAncestryPublishFailures(
   defer?: (task: () => void) => void,
 ): Promise<AgentRun | undefined> {
   if (failures.length === 0 || !failures.every((f) => isAncestryPublishFailure(f.reason))) return undefined;
-  const result = await startFeatureRebaseRun(
+  const result = await startSessionRebaseRun(
     ctx,
     db,
-    feature,
-    buildRebaseForPublishPrompt(feature.branchName!, targets),
+    session,
+    buildRebaseForPublishPrompt(session.branchName!, targets),
     startedBy,
     defer,
   );
@@ -184,7 +184,7 @@ export interface RecoverAncestryPublishResult {
 export async function recoverAncestryPublishFailures(
   ctx: AppContext,
   db: Db,
-  feature: {
+  session: {
     id: string;
     projectId: string;
     branchName: string | null;
@@ -212,7 +212,7 @@ export async function recoverAncestryPublishFailures(
   const rebaseRun = await tryRebaseAfterAncestryPublishFailures(
     ctx,
     db,
-    feature,
+    session,
     failures,
     targets,
     startedBy,
@@ -220,12 +220,12 @@ export async function recoverAncestryPublishFailures(
   );
   if (rebaseRun) return { rebaseRun, draftPublished: [], draftFailures: [] };
 
-  const { published, failures: draftFailures } = await publishFeatureBranches(
+  const { published, failures: draftFailures } = await publishSessionBranches(
     db,
     publish.publisher,
     {
-      featureId: feature.id,
-      featureTitle: feature.title,
+      sessionId: session.id,
+      sessionName: session.title,
       branch: publish.branch,
       repositories: publish.repositories,
       template: publish.template ?? null,

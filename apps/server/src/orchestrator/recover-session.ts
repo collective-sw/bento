@@ -21,10 +21,11 @@ export interface RecoverArgs {
   driver: SandboxDriver;
   handle: SandboxHandle;
   adapter: AgentAdapter;
-  /** Card session scope. Swarm runs use their run id. */
-  featureId?: string;
+  /** The session whose whole transcript is searched. Swarm runs use their run id. */
+  ownerSessionId?: string;
   runId: string;
-  sessionId: string;
+  /** The CLI's own session id. */
+  cliSessionId: string;
   /** Where the agent runs, for CLIs that key storage on the directory. */
   cwd: string;
   /** What the run set to say where its tool keeps sessions. */
@@ -53,10 +54,10 @@ async function recover(ctx: AppContext, args: RecoverArgs): Promise<void> {
    * The session id comes from output the agent controls, and an adapter
    * interpolates it into a shell command.
    */
-  if (!/^[A-Za-z0-9_.-]+$/.test(args.sessionId)) return;
+  if (!/^[A-Za-z0-9_.-]+$/.test(args.cliSessionId)) return;
 
   const read = await collectExec(
-    args.driver.exec(args.handle, recovery.readLogCommand(args.sessionId, args.cwd), {
+    args.driver.exec(args.handle, recovery.readLogCommand(args.cliSessionId, args.cwd), {
       cwd: args.cwd,
       ...(args.env ? { env: args.env } : {}),
       timeoutMs: READ_TIMEOUT_MS,
@@ -70,7 +71,7 @@ async function recover(ctx: AppContext, args: RecoverArgs): Promise<void> {
   if (held.length === 0) return;
 
   const seen = args.seen ?? (await loadPersistedIds(
-    ctx, recovery, args.featureId ?? args.runId, args.featureId ? "feature" : "run",
+    ctx, recovery, args.ownerSessionId ?? args.runId, args.ownerSessionId ? "session" : "run",
   ));
 
   const missed = held.filter((message) => {
@@ -116,14 +117,14 @@ export async function loadPersistedIds(
   ctx: AppContext,
   recovery: Pick<SessionRecovery, "persistedIds">,
   ownerId: string,
-  scope: "feature" | "run" = "feature",
+  scope: "session" | "run" = "session",
 ): Promise<Set<string>> {
   const cardRuns = scope === "run"
     ? [{ id: ownerId }]
     : await ctx.db
         .select({ id: agentRuns.id })
         .from(agentRuns)
-        .where(eq(agentRuns.featureId, ownerId));
+        .where(eq(agentRuns.sessionId, ownerId));
   const persisted = cardRuns.length
     ? await ctx.db
         .select({ payload: runEvents.payload })

@@ -158,8 +158,8 @@ impl Client {
         self.get(&format!("/api/projects/{}/pipeline", encode(project_id)))
     }
 
-    pub fn list_features(&self, project_id: &str) -> Result<Vec<Feature>> {
-        self.get(&format!("/api/features?projectId={}", encode(project_id)))
+    pub fn board_sessions(&self, project_id: &str) -> Result<Vec<Session>> {
+        self.get(&format!("/api/sessions?projectId={}", encode(project_id)))
     }
 
     /// Each card's newest run status, cost and latest line, in one request.
@@ -172,61 +172,61 @@ impl Client {
     pub fn board(&self, project_id: &str) -> Result<Board> {
         Ok(Board {
             pipeline: self.pipeline(project_id)?,
-            features: self.list_features(project_id)?,
+            sessions: self.board_sessions(project_id)?,
             runs: self.board_runs(project_id)?,
         })
     }
 
-    pub fn get_feature(&self, feature_id: &str) -> Result<FeatureDetail> {
-        self.get(&format!("/api/features/{}", encode(feature_id)))
+    pub fn get_session(&self, session_id: &str) -> Result<SessionDetail> {
+        self.get(&format!("/api/sessions/{}", encode(session_id)))
     }
 
     /// The new card lands in the backlog. The server emits no board event for
     /// a create, so refetch or insert it.
-    pub fn create_feature(&self, input: &NewFeature) -> Result<Feature> {
-        self.post("/api/features", Some(input))
+    pub fn file_session(&self, input: &FiledSession) -> Result<Session> {
+        self.post("/api/sessions", Some(input))
     }
 
     /// Files the card under a board lane, or the backlog with None. A label only.
-    pub fn set_lane(&self, feature_id: &str, stage_id: Option<&str>) -> Result<Feature> {
+    pub fn set_lane(&self, session_id: &str, stage_id: Option<&str>) -> Result<Session> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Body<'a> {
             stage_id: Option<&'a str>,
         }
-        self.post(&format!("/api/features/{}/lane", encode(feature_id)), Some(&Body { stage_id }))
+        self.post(&format!("/api/sessions/{}/lane", encode(session_id)), Some(&Body { stage_id }))
     }
 
     /// Reopens a done card.
-    pub fn reopen_feature(&self, feature_id: &str) -> Result<Feature> {
-        self.post_empty(&format!("/api/features/{}/back", encode(feature_id)))
+    pub fn reopen_session(&self, session_id: &str) -> Result<Session> {
+        self.post_empty(&format!("/api/sessions/{}/back", encode(session_id)))
     }
 
     /// Marks the card done from any lane.
-    pub fn finish_feature(&self, feature_id: &str) -> Result<Feature> {
-        self.post_empty(&format!("/api/features/{}/finish", encode(feature_id)))
+    pub fn finish_session(&self, session_id: &str) -> Result<Session> {
+        self.post_empty(&format!("/api/sessions/{}/finish", encode(session_id)))
     }
 
-    pub fn conversation(&self, feature_id: &str) -> Result<Conversation> {
-        self.get(&format!("/api/features/{}/conversation", encode(feature_id)))
+    pub fn conversation(&self, session_id: &str) -> Result<Conversation> {
+        self.get(&format!("/api/sessions/{}/conversation", encode(session_id)))
     }
 
     /// A text file of the card's work, by the path an agent wrote for it. 404 for anything
     /// outside the card's repositories.
-    pub fn feature_file(&self, feature_id: &str, path: &str) -> Result<CardFile> {
-        self.get(&format!("/api/features/{}/file?path={}", encode(feature_id), encode(path)))
+    pub fn session_file(&self, session_id: &str, path: &str) -> Result<CardFile> {
+        self.get(&format!("/api/sessions/{}/file?path={}", encode(session_id), encode(path)))
     }
 
     /// A picture in the card's work, by the path an agent wrote for it. 404 for anything that
     /// is not a PNG, JPEG, GIF or WebP inside the card's repositories.
-    pub fn feature_image(&self, feature_id: &str, path: &str) -> Result<Vec<u8>> {
-        self.bytes(&format!("/api/features/{}/image?path={}", encode(feature_id), encode(path)), CARD_IMAGE_MAX_BYTES)
+    pub fn session_image(&self, session_id: &str, path: &str) -> Result<Vec<u8>> {
+        self.bytes(&format!("/api/sessions/{}/image?path={}", encode(session_id), encode(path)), CARD_IMAGE_MAX_BYTES)
     }
 
     /// Says something to the card's agent: resumes an idle session, or is
     /// delivered to or queued behind a working one.
     /// `agent` hands the conversation to that saved agent from this message on.
-    pub fn message_feature(&self, feature_id: &str, text: &str, attachments: &[Attachment], agent: Option<&str>) -> Result<MessageResult> {
+    pub fn message_session(&self, session_id: &str, text: &str, attachments: &[Attachment], agent: Option<&str>) -> Result<MessageResult> {
         #[derive(Serialize)]
         struct Body<'a> {
             text: &'a str,
@@ -235,7 +235,7 @@ impl Client {
             #[serde(rename = "agentProfileId", skip_serializing_if = "Option::is_none")]
             agent: Option<&'a str>,
         }
-        self.post(&format!("/api/features/{}/message", encode(feature_id)), Some(&Body { text, attachments, agent }))
+        self.post(&format!("/api/sessions/{}/message", encode(session_id)), Some(&Body { text, attachments, agent }))
     }
 
     /// Starts an agent on a card's stage. 409 when the card already has an

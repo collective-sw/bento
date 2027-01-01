@@ -1,6 +1,6 @@
 import { shouldHoldLiveSession, type TurnState } from "@bento/core";
 import type { LiveAsk, LiveWire } from "@bento/agents";
-import { featureMessages } from "@bento/db";
+import { sessionMessages } from "@bento/db";
 import { and, eq } from "drizzle-orm";
 import type { LineChannel } from "@bento/sandbox";
 import type { AppContext } from "../context.js";
@@ -350,11 +350,11 @@ export function attachLiveConversation(input: {
   };
 }
 
-/** A card's conversation: messages park on the feature, and the gate decides the hold. */
+/** A card's conversation: messages park on the session, and the gate decides the hold. */
 export function cardConversation(
   ctx: Pick<AppContext, "db">,
   input: {
-    featureId: string;
+    sessionId: string;
     runId: string;
     role: string;
     idleSec: number;
@@ -364,7 +364,7 @@ export function cardConversation(
 ): LiveConversation {
   return {
     claim: async () => {
-      const claimed = await claimQueuedMessages(ctx.db, input.featureId, { runId: input.runId });
+      const claimed = await claimQueuedMessages(ctx.db, input.sessionId, { runId: input.runId });
       if (!claimed.some((m) => m.inputFiles?.length)) return claimed.map(({ id, text }) => ({ id, text }));
       const files = claimed.flatMap((m) => m.inputFiles ?? []);
       if (!input.placeInputs) {
@@ -375,7 +375,7 @@ export function cardConversation(
       try {
         placed = await input.placeInputs(files);
       } catch (err) {
-        console.warn(`could not place parked message files for feature ${input.featureId}:`, err);
+        console.warn(`could not place parked message files for session ${input.sessionId}:`, err);
         await requeueMessages(ctx.db, claimed.map((m) => m.id));
         return [];
       }
@@ -390,9 +390,9 @@ export function cardConversation(
         const text = withAttachedFiles(message.text, placed.slice(at, at + mine.length));
         at += mine.length;
         await ctx.db
-          .update(featureMessages)
+          .update(sessionMessages)
           .set({ text, inputFiles: null })
-          .where(and(eq(featureMessages.id, message.id), eq(featureMessages.status, "sent")));
+          .where(and(eq(sessionMessages.id, message.id), eq(sessionMessages.status, "sent")));
         out.push({ id: message.id, text });
       }
       return out;

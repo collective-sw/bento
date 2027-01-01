@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::client::{Client, encode};
 use crate::error::Result;
-use crate::types::{AgentRun, Feature, PullRequest, RunStatus};
+use crate::types::{AgentRun, Session, PullRequest, RunStatus};
 
 fn lenient_f64<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<f64>, D::Error> {
     Ok(match Option::<Value>::deserialize(d)? {
@@ -48,12 +48,12 @@ pub struct CardPullRequest {
     pub current: bool,
 }
 
-/// `GET /api/features/:id`, read for the drawer's actions.
+/// `GET /api/sessions/:id`, read for the drawer's actions.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardDetail {
     #[serde(flatten)]
-    pub feature: Feature,
+    pub session: Session,
     /// Newest first.
     #[serde(default)]
     pub runs: Vec<CardRunRow>,
@@ -159,8 +159,8 @@ pub struct QuestionChoice {
 }
 
 impl Client {
-    pub fn card_detail(&self, feature_id: &str) -> Result<CardDetail> {
-        self.get(&format!("/api/features/{}", encode(feature_id)))
+    pub fn card_detail(&self, session_id: &str) -> Result<CardDetail> {
+        self.get(&format!("/api/sessions/{}", encode(session_id)))
     }
 
     pub fn github_status(&self) -> Result<GithubStatus> {
@@ -171,36 +171,36 @@ impl Client {
         self.get(&format!("/api/projects/{}/repositories", encode(project_id)))
     }
 
-    pub fn merge_status(&self, feature_id: &str) -> Result<Vec<PullRequestState>> {
-        self.get(&format!("/api/features/{}/merge-status", encode(feature_id)))
+    pub fn merge_status(&self, session_id: &str) -> Result<Vec<PullRequestState>> {
+        self.get(&format!("/api/sessions/{}/merge-status", encode(session_id)))
     }
 
-    pub fn check_status(&self, feature_id: &str) -> Result<Vec<PullRequestState>> {
-        self.get(&format!("/api/features/{}/check-status", encode(feature_id)))
+    pub fn check_status(&self, session_id: &str) -> Result<Vec<PullRequestState>> {
+        self.get(&format!("/api/sessions/{}/check-status", encode(session_id)))
     }
 
-    pub fn pull_request_status(&self, feature_id: &str) -> Result<Vec<PullRequestState>> {
-        self.get(&format!("/api/features/{}/pull-request-status", encode(feature_id)))
+    pub fn pull_request_status(&self, session_id: &str) -> Result<Vec<PullRequestState>> {
+        self.get(&format!("/api/sessions/{}/pull-request-status", encode(session_id)))
     }
 
     /// Pushes the branch and opens or updates its pull requests. 409 with the
     /// server's sentence when there is no branch, GitHub connection or
     /// repository.
-    pub fn publish_feature(&self, feature_id: &str) -> Result<Published> {
-        self.post_empty(&format!("/api/features/{}/publish", encode(feature_id)))
+    pub fn publish_session(&self, session_id: &str) -> Result<Published> {
+        self.post_empty(&format!("/api/sessions/{}/publish", encode(session_id)))
     }
 
-    pub fn resolve_conflicts(&self, feature_id: &str) -> Result<AgentRun> {
-        self.post_empty(&format!("/api/features/{}/resolve-conflicts", encode(feature_id)))
+    pub fn resolve_conflicts(&self, session_id: &str) -> Result<AgentRun> {
+        self.post_empty(&format!("/api/sessions/{}/resolve-conflicts", encode(session_id)))
     }
 
-    pub fn fix_ci_tests(&self, feature_id: &str) -> Result<AgentRun> {
-        self.post_empty(&format!("/api/features/{}/fix-ci-tests", encode(feature_id)))
+    pub fn fix_ci_tests(&self, session_id: &str) -> Result<AgentRun> {
+        self.post_empty(&format!("/api/sessions/{}/fix-ci-tests", encode(session_id)))
     }
 
     /// Removes the card, its runs and its sandbox. 409 while an agent works it.
-    pub fn delete_feature(&self, feature_id: &str) -> Result<()> {
-        self.send(self.request("DELETE", &format!("/api/features/{}", encode(feature_id))), None).map(drop)
+    pub fn delete_session(&self, session_id: &str) -> Result<()> {
+        self.send(self.request("DELETE", &format!("/api/sessions/{}", encode(session_id))), None).map(drop)
     }
 
     pub fn rollback_run(&self, run_id: &str) -> Result<()> {
@@ -247,7 +247,7 @@ mod tests {
     fn card_detail_keeps_checkpoints_and_history() {
         let d: CardDetail = serde_json::from_value(serde_json::json!({
             "id": "f", "projectId": "p", "title": "T", "status": "active", "branchName": "bento/t",
-            "runs": [{"id": "r", "featureId": "f", "agentProfileId": "a", "status": "succeeded", "checkpointId": "c1", "costUsd": "0.25"}],
+            "runs": [{"id": "r", "sessionId": "f", "agentProfileId": "a", "status": "succeeded", "checkpointId": "c1", "costUsd": "0.25"}],
             "pullRequests": [{"name": "bento", "number": 7, "url": "https://github.com/o/r/pull/7"}],
             "pullRequestHistory": [{"name": "bento", "number": 7, "url": "https://github.com/o/r/pull/7", "branch": "bento/t", "current": true}]
         }))

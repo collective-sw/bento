@@ -23,7 +23,7 @@ export const SANDBOX_STOPPED_MESSAGE = "The sandbox stopped while the command wa
 export const HOST_GATEWAY_ALIAS = "host.docker.internal:host-gateway";
 
 /**
- * One long-lived container per feature, its worktree mounted at /workspace.
+ * One long-lived container per session, its worktree mounted at /workspace.
  * Each run is a docker exec, so deps and caches persist across stages.
  */
 export class DockerDriver implements SandboxDriver {

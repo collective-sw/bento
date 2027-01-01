@@ -28,7 +28,7 @@ pub enum Reading {
 }
 
 pub struct FileRead {
-    feature: String,
+    session: String,
     /// The path as the agent wrote it.
     asked: String,
     line: Option<usize>,
@@ -60,13 +60,13 @@ pub struct LargeView {
     pub src: String,
     pub at: u64,
     /// The card its files are read from.
-    pub feature: Option<String>,
+    pub session: Option<String>,
     /// What the person answered the message with, as it stood when the view was opened.
     pub answered: Option<String>,
 }
 
 pub enum Msg {
-    File { feature: String, asked: String, result: Result<CardFile, bento_client::Error> },
+    File { session: String, asked: String, result: Result<CardFile, bento_client::Error> },
 }
 
 impl Default for Reader {
@@ -99,10 +99,10 @@ impl Reader {
 }
 
 /// Opens `path` of the card's work, at `line` when one is given.
-pub fn open_file(s: &mut State, feature: String, path: String, line: Option<usize>) {
-    let (f, asked) = (feature.clone(), path.clone());
-    let load = if s.conn.spawn(move |c| Msg::File { result: c.feature_file(&f, &asked), feature: f, asked }) { Load::Loading } else { Load::Failed("Bento is not connected.".into()) };
-    s.reader.show(Reading::File(FileRead { feature, asked: path, line, load }));
+pub fn open_file(s: &mut State, session: String, path: String, line: Option<usize>) {
+    let (f, asked) = (session.clone(), path.clone());
+    let load = if s.conn.spawn(move |c| Msg::File { result: c.session_file(&f, &asked), session: f, asked }) { Load::Loading } else { Load::Failed("Bento is not connected.".into()) };
+    s.reader.show(Reading::File(FileRead { session, asked: path, line, load }));
 }
 
 pub fn open_view(s: &mut State, view: LargeView) {
@@ -110,8 +110,8 @@ pub fn open_view(s: &mut State, view: LargeView) {
 }
 
 pub fn apply(s: &mut State, m: Msg) {
-    let Msg::File { feature, asked, result } = m;
-    let Some(Reading::File(file)) = s.reader.shown.as_mut().filter(|r| matches!(r, Reading::File(f) if f.feature == feature && f.asked == asked)) else { return };
+    let Msg::File { session, asked, result } = m;
+    let Some(Reading::File(file)) = s.reader.shown.as_mut().filter(|r| matches!(r, Reading::File(f) if f.session == session && f.asked == asked)) else { return };
     file.load = match result {
         Ok(found) => {
             let mut edit = TextEdit::new(found.text);
@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn the_reader_gives_its_place_back_when_something_else_is_opened() {
-        let reading = |s: &mut State| open_view(s, LargeView { src: "<Card>x</Card>".into(), at: 1, feature: None, answered: None });
+        let reading = |s: &mut State| open_view(s, LargeView { src: "<Card>x</Card>".into(), at: 1, session: None, answered: None });
         let mut s = State::new();
         reading(&mut s);
         assert!(s.reader.is_open() && s.covered());
@@ -189,11 +189,11 @@ mod tests {
     #[test]
     fn an_answer_for_a_file_no_longer_asked_for_is_dropped() {
         let mut s = State::new();
-        s.reader.shown = Some(Reading::File(FileRead { feature: "f".into(), asked: "b.rs".into(), line: Some(2), load: Load::Loading }));
+        s.reader.shown = Some(Reading::File(FileRead { session: "f".into(), asked: "b.rs".into(), line: Some(2), load: Load::Loading }));
         let file = |text: &str| CardFile { repository: "app".into(), path: "src/b.rs".into(), text: text.into(), host_path: None };
-        apply(&mut s, Msg::File { feature: "f".into(), asked: "a.rs".into(), result: Ok(file("old")) });
+        apply(&mut s, Msg::File { session: "f".into(), asked: "a.rs".into(), result: Ok(file("old")) });
         assert!(s.reader.edit_mut().is_none());
-        apply(&mut s, Msg::File { feature: "f".into(), asked: "b.rs".into(), result: Ok(file("one\ntwo\n")) });
+        apply(&mut s, Msg::File { session: "f".into(), asked: "b.rs".into(), result: Ok(file("one\ntwo\n")) });
         let edit = s.reader.edit_mut().expect("the file opened");
         assert_eq!((edit.text.as_str(), edit.range()), ("one\ntwo\n", (4, 4)));
     }

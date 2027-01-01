@@ -128,7 +128,7 @@ test("prepareRunMcp keeps going when writing the config throws", async () => {
     actingUserId: null,
     driver,
     adapter,
-    handle: { externalId: "bento-feature", provider: "sprite", workdir: "/workspace" },
+    handle: { externalId: "bento-session", provider: "sprite", workdir: "/workspace" },
     restrictNetwork: false,
     mountedConfigPaths: [],
     // Bento's own server, as the explicit list this run attaches. Without one

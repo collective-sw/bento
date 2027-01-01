@@ -28,10 +28,10 @@ fn open(d: fn() -> Dialog) -> impl Fn(&mut State, &mut Tx) + 'static {
 /// Runs `work` like any card action: the board refetches and the conversation
 /// reloads when it answers.
 fn act(s: &mut State, work: impl FnOnce(&Client) -> bento_client::Result<()> + Send + 'static) {
-    let Some(feature) = s.card.feature.clone() else { return };
+    let Some(session) = s.card.session.clone() else { return };
     s.busy = true;
     s.card.dialog = None;
-    if !s.conn.spawn(move |c| data::Msg::Acted { result: work(&c).map_err(err), feature }) {
+    if !s.conn.spawn(move |c| data::Msg::Acted { result: work(&c).map_err(err), session }) {
         s.busy = false;
     }
 }
@@ -42,7 +42,7 @@ const LANE_SELECT: &str = "card-lane";
 fn file_under(s: &mut State, name: &str) {
     s.card.lane_open = false;
     let Some(dest) = s.lanes.iter().find(|l| l.name == name).map(|l| l.kind.clone()) else { return };
-    let Some(id) = s.card.feature.clone() else { return };
+    let Some(id) = s.card.session.clone() else { return };
     data::move_to_lane(s, &id, &dest);
 }
 
@@ -66,7 +66,7 @@ pub fn actions(s: &State, c: &Card, k: &Kit, layer: &mut Vec<El>) -> El {
             .build(k, layer);
         group = group.child(picker);
     }
-    if s.card.feature.as_deref() == Some(&c.id)
+    if s.card.session.as_deref() == Some(&c.id)
         && let Some(pr) = pulls::create_pr_action(s, k)
     {
         group = group.child(pr);
@@ -107,7 +107,7 @@ fn more_actions(s: &State, c: &Card, lane: &Lane) -> Vec<menu::Action> {
     } else {
         None
     };
-    let loaded = s.card.detail.as_ref().is_some_and(|d| d.feature.id == c.id);
+    let loaded = s.card.detail.as_ref().is_some_and(|d| d.session.id == c.id);
     more.push(menu::Action::new("delete", "Delete session…", open(|| Dialog::Delete)).danger().disabled(busy || !loaded || blocked.is_some()).note(blocked));
     more
 }
@@ -115,7 +115,7 @@ fn more_actions(s: &State, c: &Card, lane: &Lane) -> Vec<menu::Action> {
 /// Ends the card's active run, then deletes the card, because the server
 /// refuses to delete a card with an active run. A run that ended meanwhile
 /// answers 409, which is fine.
-fn delete_card(c: &Client, feature: &str, active: Option<&str>) -> bento_client::Result<()> {
+fn delete_card(c: &Client, session: &str, active: Option<&str>) -> bento_client::Result<()> {
     if let Some(run) = active {
         match c.cancel_run(run) {
             Ok(_) => {}
@@ -123,7 +123,7 @@ fn delete_card(c: &Client, feature: &str, active: Option<&str>) -> bento_client:
             Err(e) => return Err(e),
         }
     }
-    c.delete_feature(feature)
+    c.delete_session(session)
 }
 
 pub fn delete_consequences(branch: Option<&str>, runs: &[CardRunRow], prs: &[u64]) -> String {
@@ -166,41 +166,41 @@ fn buttons(k: &Kit, busy: bool, confirm: El) -> El {
 }
 
 pub fn dialogs(s: &State, k: &Kit, layer: &mut Vec<El>) {
-    let (Some(d), Some(feature)) = (&s.card.dialog, &s.card.detail) else { return };
-    if !super::shows_drawer(s) || s.selected.as_deref() != Some(&feature.feature.id) {
+    let (Some(d), Some(session)) = (&s.card.dialog, &s.card.detail) else { return };
+    if !super::shows_drawer(s) || s.selected.as_deref() != Some(&session.session.id) {
         return;
     }
     let busy = s.busy;
     let dialog = |key: &str, title: String| KitDialog::new(key.to_owned(), title).width(crate::theme::dialog::CONFIRM).fit().open(true).close_disabled(busy).on_close(close);
     match d {
         Dialog::Delete => {
-            let prs: Vec<u64> = feature.pull_requests.iter().map(|p| p.number).collect();
-            let mut text = delete_consequences(feature.feature.branch_name.as_deref(), &feature.runs, &prs);
+            let prs: Vec<u64> = session.pull_requests.iter().map(|p| p.number).collect();
+            let mut text = delete_consequences(session.session.branch_name.as_deref(), &session.runs, &prs);
             // The board may know of a run the drawer's read predates.
-            let on_board = s.card(&feature.feature.id).filter(|c| c.run_status.is_some_and(RunStatus::is_active)).and_then(|c| c.run_id.clone());
-            let active = feature.runs.iter().find(|r| r.status.is_active()).map(|r| r.id.clone()).or(on_board);
+            let on_board = s.card(&session.session.id).filter(|c| c.run_status.is_some_and(RunStatus::is_active)).and_then(|c| c.run_id.clone());
+            let active = session.runs.iter().find(|r| r.status.is_active()).map(|r| r.id.clone()).or(on_board);
             if active.is_some() {
                 text = format!("Stops the agent working this session. {text}");
             }
-            let (id, title) = (feature.feature.id.clone(), feature.feature.title.clone());
+            let (id, title) = (session.session.id.clone(), session.session.title.clone());
             let confirm = Button::new("Delete")
                 .variant(ButtonVariant::Danger)
                 .disabled(busy)
                 .on_press(move |s: &mut State| {
                     s.busy = true;
                     s.card.dialog = None;
-                    let (feature, title, active) = (id.clone(), title.clone(), active.clone());
-                    s.conn.spawn(move |c| Msg::Deleted { result: delete_card(&c, &feature, active.as_deref()), feature, title });
+                    let (session, title, active) = (id.clone(), title.clone(), active.clone());
+                    s.conn.spawn(move |c| Msg::Deleted { result: delete_card(&c, &session, active.as_deref()), session, title });
                 })
                 .build(k)
                 .key("delete-confirm");
-            dialog("delete-dialog", format!("Delete “{}”?", super::clip_title(&feature.feature.title)))
+            dialog("delete-dialog", format!("Delete “{}”?", super::clip_title(&session.session.title)))
                 .description(text)
                 .child(buttons(k, busy, confirm))
                 .build(k, layer);
         }
         Dialog::Rollback => {
-            let Some(run) = feature.runs.first().map(|r| r.id.clone()) else { return };
+            let Some(run) = session.runs.first().map(|r| r.id.clone()) else { return };
             let confirm = Button::new("Undo")
                 .variant(ButtonVariant::Danger)
                 .disabled(busy)

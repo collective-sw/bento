@@ -123,7 +123,7 @@ pub fn board(s: &mut State) {
     let msg = |role, text: &str| AgentEvent::Message { role, text: text.into() };
     let tool = |name: &str| AgentEvent::Tool { name: name.into(), phase: ToolPhase::Start, detail: None, raw: None };
     s.transcript = Transcript {
-        feature: "webhooks".into(),
+        session: "webhooks".into(),
         blocks: vec![Block {
             agent: "Software Engineer".into(),
             status: RunStatus::Succeeded,
@@ -181,8 +181,8 @@ pub fn new_card_typed(s: &mut State) {
 pub fn gated(s: &mut State) {
     board(s);
     s.selected = Some("contributing".into());
-    s.transcript = Transcript { feature: "contributing".into(), ..Transcript::default() };
-    s.toast("feature is not in a stage");
+    s.transcript = Transcript { session: "contributing".into(), ..Transcript::default() };
+    s.toast("session is not in a stage");
 }
 
 /// The new card chat starting pi on a computer that does not have it: said before sending.

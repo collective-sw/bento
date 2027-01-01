@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pullRequestStateOf } from "./feature-prs.js";
+import { pullRequestStateOf } from "./session-prs.js";
 
 /**
  * GitHub reports a merged pull request as closed, so state alone cannot tell

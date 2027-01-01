@@ -1,7 +1,7 @@
 //! The drawer's Details tab: the branch, cost and
 //! history, in the console's words.
 
-use bento_client::{AgentRun, FeatureEvent};
+use bento_client::{AgentRun, SessionEvent};
 use rune::{El, ScrollSpec, col, row};
 
 use crate::model::LaneKind;
@@ -11,7 +11,7 @@ use crate::state::State;
 use crate::theme::{Tokens, label, mono};
 
 /// Who or what moved the card, as `historyTriggerLabel` says it.
-fn trigger_label(e: &FeatureEvent) -> String {
+fn trigger_label(e: &SessionEvent) -> String {
     let name = e.actor_name.as_deref().map(str::trim).unwrap_or("");
     let mail = e.actor_email.as_deref().map(str::trim).unwrap_or("");
     let actor = if !name.is_empty() && name != mail { Some(name) } else { Some(mail).filter(|m| !m.is_empty()) };
@@ -47,7 +47,7 @@ fn stage_name<'a>(id: Option<&str>, stages: &[(&str, &'a str)]) -> &'a str {
 }
 
 /// A history row's sentence, as the console's `describeEvent`.
-fn describe(e: &FeatureEvent, stages: &[(&str, &str)]) -> String {
+fn describe(e: &SessionEvent, stages: &[(&str, &str)]) -> String {
     if e.kind == "stage_moved" {
         if e.to_stage_id.is_none() && e.from_stage_id.is_some() && !e.trigger.ends_with("_back") {
             let last = stages.last().map(|(id, _)| *id);
@@ -100,7 +100,7 @@ pub fn tab(s: &State, card: &str, t: &Tokens) -> El {
     let Some(r) = s.review.of(card) else { return frame(faint("Loading the conversation.", t)) };
     let mut c = col().w_full().gap(20.0).pr(4.0).pb(12.0);
     let detail = r.detail.as_ref();
-    if let Some(branch) = detail.and_then(|d| d.feature.branch_name.clone()) {
+    if let Some(branch) = detail.and_then(|d| d.session.branch_name.clone()) {
         c = c.child(section("branch", "Branch", t).child(mono(branch, 12.0, t.text).wrap().selectable(true)));
     }
     let runs = detail.map_or(&[][..], |d| &d.runs[..]);
@@ -132,8 +132,8 @@ pub fn tab(s: &State, card: &str, t: &Tokens) -> El {
 mod tests {
     use super::*;
 
-    fn event(kind: &str, from: Option<&str>, to: Option<&str>, trigger: &str) -> FeatureEvent {
-        FeatureEvent {
+    fn event(kind: &str, from: Option<&str>, to: Option<&str>, trigger: &str) -> SessionEvent {
+        SessionEvent {
             id: "e".into(),
             kind: kind.into(),
             from_stage_id: from.map(Into::into),
@@ -163,7 +163,7 @@ mod tests {
     #[test]
     fn spend_is_a_floor_when_an_agent_reports_nothing() {
         let run = |status: &str, cost: Option<f64>, role: Option<&str>| -> AgentRun {
-            serde_json::from_value(serde_json::json!({"id": "r", "featureId": "f", "agentProfileId": "a", "status": status, "costUsd": cost, "role": role})).unwrap()
+            serde_json::from_value(serde_json::json!({"id": "r", "sessionId": "f", "agentProfileId": "a", "status": status, "costUsd": cost, "role": role})).unwrap()
         };
         assert_eq!(spend(&[run("running", None, None)]), None);
         assert_eq!(spend(&[run("failed", None, None)]).as_deref(), Some("Cost not reported."));

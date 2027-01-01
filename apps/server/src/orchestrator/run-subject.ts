@@ -2,7 +2,7 @@ import { asc, eq } from "drizzle-orm";
 import {
   agentProfiles,
   agentRuns,
-  features,
+  sessions,
   projects,
   repositories,
   stages,
@@ -23,7 +23,7 @@ import { workerBranchName } from "./swarm/branches.js";
 import { enqueueSwarmTick } from "./swarm/coordinator.js";
 import { enqueueSwarmPush } from "./swarm/remote-branches.js";
 import type { PipelineRun } from "./pipeline-run.js";
-import { reapIfFinished } from "./feature-lifecycle.js";
+import { reapIfFinished } from "./session-lifecycle.js";
 
 /**
  * What a run is working on, resolved once at the top of the executor. Every
@@ -42,7 +42,7 @@ interface CommonSubject {
   branch: string;
   /** Names the workspace directory and the machine. See provisionWorkspace. */
   workspaceKey: string;
-  sandboxOwner: { featureId: string } | { swarmId: string; swarmTaskId?: string | null };
+  sandboxOwner: { sessionId: string } | { swarmId: string; swarmTaskId?: string | null };
   snapshotLabel: string;
   ownMcpServers: { id: string; slug: string }[];
   emitBoard(status: string): void;
@@ -53,7 +53,7 @@ interface CommonSubject {
 export interface PipelineSubject extends CommonSubject {
   kind: "pipeline";
   run: PipelineRun;
-  feature: typeof features.$inferSelect;
+  session: typeof sessions.$inferSelect;
   stage: typeof stages.$inferSelect;
 }
 
@@ -86,20 +86,20 @@ async function pipelineSubject(
   run: Run,
   profile: typeof agentProfiles.$inferSelect,
 ): Promise<PipelineSubject> {
-  if (!run.featureId || !run.stageId) throw new Error(`run ${run.id} names no card`);
-  const [feature] = await ctx.db.select().from(features).where(eq(features.id, run.featureId));
+  if (!run.sessionId || !run.stageId) throw new Error(`run ${run.id} names no card`);
+  const [session] = await ctx.db.select().from(sessions).where(eq(sessions.id, run.sessionId));
   const [stage] = await ctx.db.select().from(stages).where(eq(stages.id, run.stageId));
-  if (!feature || !stage) throw new Error(`run ${run.id} has dangling references`);
+  if (!session || !stage) throw new Error(`run ${run.id} has dangling references`);
   if (
-    stage.pipelineId !== feature.pipelineId
-    || stage.organizationId !== feature.organizationId
-    || profile.organizationId !== feature.organizationId
+    stage.pipelineId !== session.pipelineId
+    || stage.organizationId !== session.organizationId
+    || profile.organizationId !== session.organizationId
   ) {
     throw new Error(`run ${run.id} crosses a project or organization boundary`);
   }
-  const project = await requireProject(ctx, feature.projectId);
-  if (project.organizationId !== feature.organizationId) {
-    throw new Error(`run ${run.id} has a feature outside its project organization`);
+  const project = await requireProject(ctx, session.projectId);
+  if (project.organizationId !== session.organizationId) {
+    throw new Error(`run ${run.id} has a session outside its project organization`);
   }
   const repoRows = await repositoriesFor(ctx, project.id);
 
@@ -107,37 +107,37 @@ async function pipelineSubject(
     kind: "pipeline",
     run: run as PipelineRun,
     profile,
-    feature,
+    session,
     stage,
     project,
-    organizationId: feature.organizationId,
+    organizationId: session.organizationId,
     repoRows,
-    branch: workBranch(feature),
-    workspaceKey: feature.id,
-    sandboxOwner: { featureId: feature.id },
+    branch: workBranch(session),
+    workspaceKey: session.id,
+    sandboxOwner: { sessionId: session.id },
     snapshotLabel: `before ${stage.name}`,
     // A card's agent gets the team's servers and none of Bento's.
     ownMcpServers: [],
     emitBoard: (status) =>
       ctx.bus.emitBoardEvent({
         type: "run_updated",
-        projectId: feature.projectId,
-        featureId: feature.id,
+        projectId: session.projectId,
+        sessionId: session.id,
         runId: run.id,
         status,
       }),
     emitOutput: (text) =>
       ctx.bus.emitBoardEvent({
         type: "run_output",
-        projectId: feature.projectId,
-        featureId: feature.id,
+        projectId: session.projectId,
+        sessionId: session.id,
         runId: run.id,
         text,
       }),
     // A person may have finished the card while the run was provisioning,
     // when the reap could not yet see the machine.
     settle: async (context) => {
-      await reapIfFinished(context, feature.id);
+      await reapIfFinished(context, session.id);
     },
   };
 }

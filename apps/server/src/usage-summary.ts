@@ -1,7 +1,7 @@
 import { and, count, eq, gte, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import type { Db } from "@bento/db";
-import { agentProfiles, agentRuns, features, projects, projectSessions, swarms } from "@bento/db";
+import { agentProfiles, agentRuns, sessions, projects, projectSessions, swarms } from "@bento/db";
 
 /**
  * What a person started in a window, counted, with no titles, prompts, paths
@@ -30,17 +30,17 @@ export interface UsageRuns {
 }
 
 /** A conversation a workstream started. */
-export const IS_THREAD = or(isNotNull(features.coordinatorId), isNotNull(features.projectSessionId))!;
+export const IS_THREAD = or(isNotNull(sessions.coordinatorId), isNotNull(sessions.projectSessionId))!;
 /** A conversation a person started on its own, not a thread. One no agent has worked, such as an imported Linear issue, was not started. */
 export const IS_SESSION = and(
-  ne(features.kind, "coordinator"),
-  isNull(features.coordinatorId),
-  isNull(features.projectSessionId),
-  sql`exists (select 1 from agent_runs r where r.feature_id = ${features.id})`,
+  ne(sessions.kind, "coordinator"),
+  isNull(sessions.coordinatorId),
+  isNull(sessions.projectSessionId),
+  sql`exists (select 1 from agent_runs r where r.session_id = ${sessions.id})`,
 )!;
 
 /** When a session started: its first run, because one filed earlier waits for it. */
-export const SESSION_STARTED_AT = sql`(select min(r.queued_at) from agent_runs r where r.feature_id = ${features.id})`;
+export const SESSION_STARTED_AT = sql`(select min(r.queued_at) from agent_runs r where r.session_id = ${sessions.id})`;
 
 /** The longest window one request may count, so a stale client cannot ask for everything at once. */
 export const MAX_USAGE_DAYS = 31;
@@ -74,13 +74,13 @@ export async function usageSummary(db: Db, visible: SQL | undefined, from: Date,
   if (projectIds.length === 0) return empty;
 
   const created = (at: PgColumn | SQL) => sql`${at} >= ${from} and ${at} < ${to}`;
-  const ofCards = and(inArray(features.projectId, projectIds), ne(features.kind, "coordinator"));
+  const ofCards = and(inArray(sessions.projectId, projectIds), ne(sessions.kind, "coordinator"));
   const countWhere = async (...where: (SQL | undefined)[]) =>
-    Number((await db.select({ n: count() }).from(features).where(and(ofCards, ...where)))[0]?.n ?? 0);
+    Number((await db.select({ n: count() }).from(sessions).where(and(ofCards, ...where)))[0]?.n ?? 0);
 
-  const [sessions, threads, workstreams, swarmCount, runRows] = await Promise.all([
+  const [sessionCount, threads, workstreams, swarmCount, runRows] = await Promise.all([
     countWhere(IS_SESSION, created(SESSION_STARTED_AT)),
-    countWhere(IS_THREAD, created(features.createdAt)),
+    countWhere(IS_THREAD, created(sessions.createdAt)),
     db
       .select({ n: count() })
       .from(projectSessions)
@@ -103,11 +103,11 @@ export async function usageSummary(db: Db, visible: SQL | undefined, from: Date,
       })
       .from(agentRuns)
       .innerJoin(agentProfiles, eq(agentProfiles.id, agentRuns.agentProfileId))
-      .leftJoin(features, eq(features.id, agentRuns.featureId))
+      .leftJoin(sessions, eq(sessions.id, agentRuns.sessionId))
       .leftJoin(swarms, eq(swarms.id, agentRuns.swarmId))
       .where(
         and(
-          inArray(sql`coalesce(${features.projectId}, ${swarms.projectId})`, projectIds),
+          inArray(sql`coalesce(${sessions.projectId}, ${swarms.projectId})`, projectIds),
           gte(agentRuns.queuedAt, from),
           lt(agentRuns.queuedAt, to),
         ),
@@ -117,7 +117,7 @@ export async function usageSummary(db: Db, visible: SQL | undefined, from: Date,
 
   return {
     ...empty,
-    sessions,
+    sessions: sessionCount,
     threads,
     workstreams,
     swarms: swarmCount,

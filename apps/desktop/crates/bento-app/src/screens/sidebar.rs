@@ -110,7 +110,7 @@ fn open_live(s: &mut State, id: &str) {
 }
 
 fn live_selected(s: &State, card: &Card) -> bool {
-    s.screen == Screen::Sessions && s.sessions.open.as_ref().is_some_and(|o| o.feature == card.id)
+    s.screen == Screen::Sessions && s.sessions.open.as_ref().is_some_and(|o| o.session == card.id)
 }
 
 type Live<'a> = Vec<(&'a Lane, &'a Card)>;
@@ -225,13 +225,13 @@ mod tests {
         pages::show(&mut s, Screen::Sessions);
         pages::sessions::compose(&mut s);
         open_live(&mut s, "selected-session");
-        assert_eq!(s.sessions.open.as_ref().unwrap().feature, "selected-session");
+        assert_eq!(s.sessions.open.as_ref().unwrap().session, "selected-session");
         assert!(s.sessions.compose.is_none());
 
         pages::show(&mut s, Screen::Board);
 
         open_live(&mut s, "another-session");
         assert_eq!(s.screen, Screen::Sessions);
-        assert_eq!(s.sessions.open.as_ref().unwrap().feature, "another-session");
+        assert_eq!(s.sessions.open.as_ref().unwrap().session, "another-session");
     }
 }

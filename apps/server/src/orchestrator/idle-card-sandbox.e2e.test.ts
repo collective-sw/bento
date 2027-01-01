@@ -8,7 +8,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import pg from "pg";
 import { eq } from "drizzle-orm";
-import { agentProfiles, agentRuns, createDb, createPool, features, repositories, runMigrations, sandboxes, type Db } from "@bento/db";
+import { agentProfiles, agentRuns, createDb, createPool, sessions, repositories, runMigrations, sandboxes, type Db } from "@bento/db";
 import { WorktreeManager, type ExecChunk, type SandboxDriver } from "@bento/sandbox";
 import type { AppContext } from "../context.js";
 import { EventBus } from "../events.js";
@@ -149,11 +149,11 @@ function cloneMachine() {
 
 /** A card whose checkout holds a commit, a write-up and an uncommitted file. */
 async function idleCard(slug: string, idleFor: number) {
-  const featureId = randomUUID();
+  const sessionId = randomUUID();
   const branch = `bento/${slug}`;
   const then = new Date(Date.now() - idleFor);
-  await db.insert(features).values({
-    id: featureId,
+  await db.insert(sessions).values({
+    id: sessionId,
     projectId: PROJECT,
     pipelineId: PIPELINE,
     title: slug,
@@ -164,7 +164,7 @@ async function idleCard(slug: string, idleFor: number) {
   });
   await db.insert(agentRuns).values({
     type: "pipeline",
-    featureId,
+    sessionId,
     stageId: STAGE,
     agentProfileId: profileId,
     prompt: "do the work",
@@ -177,7 +177,7 @@ async function idleCard(slug: string, idleFor: number) {
   const checkout = path.join(workdir, "app");
   await exec("git", ["clone", "--quiet", remotePath, checkout]);
   await git(checkout, ["checkout", "--quiet", "-b", branch]);
-  await writeFile(path.join(checkout, "feature.ts"), "export const done = true;\n");
+  await writeFile(path.join(checkout, "session.ts"), "export const done = true;\n");
   await mkdir(path.join(checkout, "docs", "bento"), { recursive: true });
   await writeFile(path.join(checkout, "docs", "bento", "plan.md"), "# Plan\n");
   await git(checkout, ["add", "."]);
@@ -185,9 +185,9 @@ async function idleCard(slug: string, idleFor: number) {
   await writeFile(path.join(checkout, "half-done.ts"), "// not committed yet\n");
   const [row] = await db
     .insert(sandboxes)
-    .values({ projectId: PROJECT, featureId, provider: "modal", externalId: `box-${slug}`, status: "ready", workdir, lastUsedAt: then, updatedAt: then })
+    .values({ projectId: PROJECT, sessionId, provider: "modal", externalId: `box-${slug}`, status: "ready", workdir, lastUsedAt: then, updatedAt: then })
     .returning();
-  return { featureId, branch, checkout, sandboxId: row!.id };
+  return { sessionId, branch, checkout, sandboxId: row!.id };
 }
 
 const remoteHas = async (branch: string) => (await git(remotePath, ["branch", "--list", branch])).length > 0;
@@ -197,21 +197,21 @@ test("an idle card's work, uncommitted files and stage notes included, reaches G
   const card = await idleCard("idle-saved", CARD_SANDBOX_IDLE_MS + DAY);
   const machine = cloneMachine();
 
-  assert.equal(await reapIdleCardSandbox(machine.ctx, card.featureId, { push }), true);
+  assert.equal(await reapIdleCardSandbox(machine.ctx, card.sessionId, { push }), true);
 
   const pushed = await git(remotePath, ["rev-parse", `refs/heads/${card.branch}`]);
   assert.equal(await git(remotePath, ["log", "-1", "--format=%s", pushed]), IDLE_WORK_COMMIT_MESSAGE, "the leftover file was committed");
   const files = (await git(remotePath, ["ls-tree", "-r", "--name-only", pushed])).split("\n");
-  for (const file of ["feature.ts", "half-done.ts", "docs/bento/plan.md"]) assert.ok(files.includes(file), `${file} is on GitHub`);
+  for (const file of ["session.ts", "half-done.ts", "docs/bento/plan.md"]) assert.ok(files.includes(file), `${file} is on GitHub`);
   assert.deepEqual(machine.destroyed, ["box-idle-saved"]);
   assert.equal((await readSandbox(card.sandboxId)).status, "destroyed");
 
-  const [feature] = await db.select().from(features).where(eq(features.id, card.featureId));
-  assert.equal(feature!.pushedHeads[card.branch]?.[REPO_URL], pushed, "the push is the next push's lease");
+  const [session] = await db.select().from(sessions).where(eq(sessions.id, card.sessionId));
+  assert.equal(session!.pushedHeads[card.branch]?.[REPO_URL], pushed, "the push is the next push's lease");
   const [repo] = await db.select().from(repositories);
   const bundles = await remoteBranchBundles(
     machine.ctx,
-    { organizationId: null, branch: card.branch, pushedHeads: feature!.pushedHeads[card.branch], repoRows: [repo!] },
+    { organizationId: null, branch: card.branch, pushedHeads: session!.pushedHeads[card.branch], repoRows: [repo!] },
     push,
   );
   assert.equal(bundles.get("app")?.headSha, pushed, "the next run restores exactly what was saved");
@@ -232,7 +232,7 @@ test("an idle card whose branch cannot reach GitHub keeps its sandbox", async ()
   const card = await idleCard("idle-offline", CARD_SANDBOX_IDLE_MS + DAY);
   const machine = cloneMachine();
 
-  assert.equal(await reapIdleCardSandbox(machine.ctx, card.featureId, { push: offline }), false);
+  assert.equal(await reapIdleCardSandbox(machine.ctx, card.sessionId, { push: offline }), false);
 
   assert.deepEqual(machine.destroyed, [], "the machine, the only copy of the work, is still there");
   assert.equal((await readSandbox(card.sandboxId)).status, "ready");
@@ -244,14 +244,14 @@ test("a card a run started on while it was being saved keeps its sandbox", async
   const racing = {
     publisher: {
       async pushToken() {
-        await db.insert(agentRuns).values({ type: "pipeline", featureId: card.featureId, stageId: STAGE, agentProfileId: profileId, prompt: "again", status: "queued" });
+        await db.insert(agentRuns).values({ type: "pipeline", sessionId: card.sessionId, stageId: STAGE, agentProfileId: profileId, prompt: "again", status: "queued" });
         return "unused";
       },
     } as unknown as typeof publisher,
     remoteUrl: () => remotePath,
   };
 
-  assert.equal(await reapIdleCardSandbox(machine.ctx, card.featureId, { push: racing }), false);
+  assert.equal(await reapIdleCardSandbox(machine.ctx, card.sessionId, { push: racing }), false);
   assert.deepEqual(machine.destroyed, []);
 });
 
@@ -273,7 +273,7 @@ test("an idle card on a host driver loses its container and keeps its checkout",
     } as unknown as SandboxDriver),
   } as AppContext;
 
-  assert.equal(await reapIdleCardSandbox(host, card.featureId, { push: offline }), true, "nothing has to reach GitHub");
+  assert.equal(await reapIdleCardSandbox(host, card.sessionId, { push: offline }), true, "nothing has to reach GitHub");
   assert.deepEqual(destroyed, ["box-idle-host"]);
   await stat(path.join(card.checkout, "half-done.ts"));
   assert.equal(await remoteHas(card.branch), false);
@@ -281,7 +281,7 @@ test("an idle card on a host driver loses its container and keeps its checkout",
 
 test("a finished card is left to the finished card reaper", async () => {
   const card = await idleCard("idle-done", CARD_SANDBOX_IDLE_MS + DAY);
-  await db.update(features).set({ status: "done" }).where(eq(features.id, card.featureId));
+  await db.update(sessions).set({ status: "done" }).where(eq(sessions.id, card.sessionId));
   const machine = cloneMachine();
 
   await reapIdleCardSandboxes(machine.ctx, { push });
@@ -311,23 +311,23 @@ test("an idle card whose branch has nothing past GitHub's base saves nothing and
   assert.notEqual(await git(card.checkout, ["rev-parse", "origin/main"]), await git(card.checkout, ["rev-parse", "HEAD"]));
   const machine = cloneMachine();
 
-  assert.equal(await reapIdleCardSandbox(machine.ctx, card.featureId, { push }), true);
+  assert.equal(await reapIdleCardSandbox(machine.ctx, card.sessionId, { push }), true);
   assert.equal(await remoteHas(card.branch), false);
-  const [feature] = await db.select().from(features).where(eq(features.id, card.featureId));
-  assert.equal(feature!.pushedHeads[card.branch], undefined);
+  const [session] = await db.select().from(sessions).where(eq(sessions.id, card.sessionId));
+  assert.equal(session!.pushedHeads[card.branch], undefined);
   assert.deepEqual(machine.destroyed, ["box-idle-in-base"]);
 });
 
 test("files left on a follow-up branch are saved to it, not to the merged branch", async () => {
   const card = await idleCard("idle-follow-up", CARD_SANDBOX_IDLE_MS + DAY);
   const followUp = `${card.branch}-2`;
-  await db.update(features).set({ followUpBranch: followUp }).where(eq(features.id, card.featureId));
+  await db.update(sessions).set({ followUpBranch: followUp }).where(eq(sessions.id, card.sessionId));
   await git(card.checkout, ["checkout", "--quiet", "-b", followUp, "origin/main"]);
   const machine = cloneMachine();
 
-  assert.equal(await reapIdleCardSandbox(machine.ctx, card.featureId, { push }), true);
+  assert.equal(await reapIdleCardSandbox(machine.ctx, card.sessionId, { push }), true);
   assert.equal(await remoteHas(card.branch), false);
-  const [feature] = await db.select().from(features).where(eq(features.id, card.featureId));
-  assert.deepEqual([feature!.branchName, feature!.followUpBranch], [followUp, null]);
-  assert.equal(feature!.pushedHeads[followUp]?.[REPO_URL], await git(remotePath, ["rev-parse", `refs/heads/${followUp}`]));
+  const [session] = await db.select().from(sessions).where(eq(sessions.id, card.sessionId));
+  assert.deepEqual([session!.branchName, session!.followUpBranch], [followUp, null]);
+  assert.equal(session!.pushedHeads[followUp]?.[REPO_URL], await git(remotePath, ["rev-parse", `refs/heads/${followUp}`]));
 });

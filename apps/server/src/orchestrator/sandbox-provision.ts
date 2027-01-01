@@ -42,7 +42,7 @@ export interface ProvisionWorkspaceInput {
   projectId: string;
   organizationId: string | null;
   /**
-   * Names the worktrees' host directory and the machine: a card's feature id
+   * Names the worktrees' host directory and the machine: a card's session id
    * or a swarm's key.
    */
   workspaceKey: string;
@@ -55,7 +55,7 @@ export interface ProvisionWorkspaceInput {
   /** Where the caller promised its agents work. Only a swarm sets it. */
   workerIsolation?: WorkerIsolation;
   /** Which rows this machine belongs to. */
-  owner: { featureId: string } | { swarmId: string; swarmTaskId?: string | null };
+  owner: { sessionId: string } | { swarmId: string; swarmTaskId?: string | null };
   /**
    * Repository urls whose work has landed (the card's pull request merged).
    * They restart from the base branch. A repository with unlanded commits
@@ -116,9 +116,9 @@ export interface ProvisionTimings {
   toolsInstalled?: boolean;
 }
 
-function ownerWhere(owner: { featureId: string } | { swarmId: string; swarmTaskId?: string | null }) {
-  return "featureId" in owner
-    ? eq(sandboxes.featureId, owner.featureId)
+function ownerWhere(owner: { sessionId: string } | { swarmId: string; swarmTaskId?: string | null }) {
+  return "sessionId" in owner
+    ? eq(sandboxes.sessionId, owner.sessionId)
     : and(
         eq(sandboxes.swarmId, owner.swarmId),
         owner.swarmTaskId ? eq(sandboxes.swarmTaskId, owner.swarmTaskId) : isNull(sandboxes.swarmTaskId),
@@ -388,8 +388,8 @@ export async function provisionWorkspace(
         ...(tagged ? { phase: tagged.phase, blame: tagged.blame } : {}),
         ...provisionFailureContext(err),
         project_id: input.projectId,
-        ...("featureId" in input.owner
-          ? { feature_id: input.owner.featureId }
+        ...("sessionId" in input.owner
+          ? { feature_id: input.owner.sessionId }
           : { swarm_id: input.owner.swarmId, swarm_task_id: input.owner.swarmTaskId ?? null }),
       });
       await input.say("Failed to provision sandbox, retrying.").catch((sayErr) => {
@@ -598,7 +598,7 @@ export async function verifyCloneUrls(repoRows: { name: string; repoUrl: string 
  */
 export function sandboxProvisionConflict(input: {
   createdSandbox?: boolean;
-  featureId?: string;
+  sessionId?: string;
   swarmId?: string;
   swarmTaskId?: string | null;
   provider: "docker";
@@ -607,7 +607,7 @@ export function sandboxProvisionConflict(input: {
   recordedImageRef?: string | null;
 }) {
   return {
-    ...(input.featureId !== undefined ? { featureId: input.featureId } : {}),
+    ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
     ...(input.swarmId !== undefined
       ? { swarmId: input.swarmId, swarmTaskId: input.swarmTaskId ?? null }
       : {}),
@@ -626,7 +626,7 @@ export function sandboxProvisionConflict(input: {
 
 async function ownerHasMachine(
   ctx: AppContext,
-  owner: { featureId: string } | { swarmId: string; swarmTaskId?: string | null },
+  owner: { sessionId: string } | { swarmId: string; swarmTaskId?: string | null },
 ): Promise<boolean> {
   const [row] = await ctx.db
     .select({ id: sandboxes.id })

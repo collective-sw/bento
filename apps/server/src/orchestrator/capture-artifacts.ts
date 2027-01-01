@@ -74,7 +74,7 @@ export function classifyArtifact(path: string): Classified {
 
 /** The artifact's owner: a card, or a swarm and its plan node. Exactly one. */
 export type ArtifactOwner =
-  | { featureId: string }
+  | { sessionId: string }
   | { swarmId: string; swarmTaskId?: string | null };
 
 /** The store key for one artifact. The org prefix is bookkeeping, not authority. */
@@ -84,7 +84,7 @@ export function artifactStorageKey(
   runId: string,
   artifactId: string,
 ): string {
-  const scope = "featureId" in owner ? `feature/${owner.featureId}` : `swarm/${owner.swarmId}`;
+  const scope = "sessionId" in owner ? `feature/${owner.sessionId}` : `swarm/${owner.swarmId}`;
   return `org/${organizationId ?? "local"}/${scope}/run/${runId}/${artifactId}`;
 }
 
@@ -116,8 +116,8 @@ export async function captureRunArtifacts(ctx: AppContext, args: CaptureArgs): P
     console.error(`artifact capture failed for run ${args.runId}:`, err);
     ctx.analytics?.captureException(err, null, args.organizationId, {
       run_id: args.runId,
-      ...("featureId" in args.owner
-        ? { feature_id: args.owner.featureId }
+      ...("sessionId" in args.owner
+        ? { feature_id: args.owner.sessionId }
         : { swarm_id: args.owner.swarmId }),
       source: "artifact_capture",
     });
@@ -257,7 +257,7 @@ async function capture(ctx: AppContext, args: CaptureArgs): Promise<void> {
       id,
       runId: args.runId,
       // States which board the artifact belongs to.
-      type: "featureId" in args.owner ? "pipeline" : "swarm",
+      type: "sessionId" in args.owner ? "pipeline" : "swarm",
       ...args.owner,
       stageSlug: args.stageSlug,
       stageName: args.stageName,
@@ -295,7 +295,7 @@ async function capture(ctx: AppContext, args: CaptureArgs): Promise<void> {
  * task-less runs.
  */
 function ownerFilter(owner: ArtifactOwner) {
-  if ("featureId" in owner) return eq(runArtifacts.featureId, owner.featureId);
+  if ("sessionId" in owner) return eq(runArtifacts.sessionId, owner.sessionId);
   return and(
     eq(runArtifacts.swarmId, owner.swarmId),
     owner.swarmTaskId

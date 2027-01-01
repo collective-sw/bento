@@ -1,12 +1,12 @@
 import { and, asc, desc, eq, ne } from "drizzle-orm";
-import { features, repositories, sandboxes, type Db } from "@bento/db";
+import { sessions, repositories, sandboxes, type Db } from "@bento/db";
 import { uncommittedChanges, type SandboxDriver, type SandboxHandle } from "@bento/sandbox";
 import type { AppContext } from "../context.js";
 import { githubConnectionFor } from "../github.js";
 import { pullRequestTemplateFor } from "../settings.js";
 import { driverForSandbox } from "./sandbox-driver.js";
 import { takeFollowUpBranch } from "./follow-up-branch.js";
-import { publishFeatureBranches, type PublishableRepository } from "./publish.js";
+import { publishSessionBranches, type PublishableRepository } from "./publish.js";
 import { applyPendingPullRequestUpdates } from "./pull-request-updates.js";
 import { recoverAncestryPublishFailures, type RebaseTarget } from "./rebase-run.js";
 import { linkGitHubRemotes } from "./repo-remote.js";
@@ -15,16 +15,16 @@ import { linkGitHubRemotes } from "./repo-remote.js";
 export const GITHUB_NOT_CONNECTED =
   "no GitHub connection is configured. Save a GitHub token under Settings, GitHub, or install the GitHub App, then try again.";
 
-type Feature = typeof features.$inferSelect;
+type Session = typeof sessions.$inferSelect;
 
 /**
  * Publishes a card's branch and opens or updates its pull requests. The
  * server pushes, never the agent: a push credential must not enter a sandbox.
  * A host driver reads worktrees and a clone driver exports bundles.
  */
-export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: string, defer: (task: () => void) => void) {
-  let feature = card;
-  if (!feature.branchName) {
+export async function publishCard(ctx: AppContext, tx: Db, card: Session, by: string, defer: (task: () => void) => void) {
+  let session = card;
+  if (!session.branchName) {
     return { refused: "this session has no branch yet; send it a message to start an agent first" };
   }
   const publisher = await githubConnectionFor(ctx);
@@ -34,7 +34,7 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
   const selected = await tx
     .select()
     .from(repositories)
-    .where(eq(repositories.projectId, feature.projectId))
+    .where(eq(repositories.projectId, session.projectId))
     .orderBy(asc(repositories.position));
   if (selected.length === 0) {
     return { refused: "the project has no repositories, so there is nothing to publish" };
@@ -49,7 +49,7 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
   const [sandbox] = await tx
     .select()
     .from(sandboxes)
-    .where(and(eq(sandboxes.featureId, feature.id), ne(sandboxes.status, "destroyed")))
+    .where(and(eq(sandboxes.sessionId, session.id), ne(sandboxes.status, "destroyed")))
     .orderBy(desc(sandboxes.createdAt))
     .limit(1);
   let publishDriver: SandboxDriver;
@@ -58,22 +58,22 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
   } catch (err) {
     return { refused: err instanceof Error ? err.message : "no driver configured on this server" };
   }
-  if (feature.followUpBranch) {
+  if (session.followUpBranch) {
     // Not on `tx`: the push below records itself on this row over another
     // connection, and would wait on a transaction that is waiting on it.
     const taken = await takeFollowUpBranch(ctx, ctx.db, {
-      featureId: feature.id,
+      sessionId: session.id,
       driver: publishDriver,
       handle: sandbox ? { externalId: sandbox.externalId, provider: publishDriver.provider, workdir: sandbox.workdir } : undefined,
       repositories: repoRows,
     });
-    const [fresh] = await ctx.db.select().from(features).where(eq(features.id, feature.id)).limit(1);
-    if (fresh) feature = fresh;
-    if (!taken && feature.followUpBranch) {
+    const [fresh] = await ctx.db.select().from(sessions).where(eq(sessions.id, session.id)).limit(1);
+    if (fresh) session = fresh;
+    if (!taken && session.followUpBranch) {
       return { refused: "this session's pull request was already merged and nothing has been committed since, so there is nothing to publish" };
     }
   }
-  const branch = feature.branchName!;
+  const branch = session.branchName!;
   const exportRepository = publishDriver.exportRepository?.bind(publishDriver);
   let publishable: PublishableRepository[];
   if (exportRepository) {
@@ -103,7 +103,7 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
     // fresh one at the branch still answers correctly.
     const prepared = await ctx.worktrees.ensureAll(
       repoRows.map((r) => ({ name: r.name, localPath: r.localPath, defaultBranch: r.defaultBranch })),
-      feature.id,
+      session.id,
       branch,
     );
     publishable = repoRows.map((row) => {
@@ -119,9 +119,9 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
       };
     });
   }
-  const { published, failures } = await publishFeatureBranches(ctx.db, publisher, {
-    featureId: feature.id,
-    featureTitle: feature.title,
+  const { published, failures } = await publishSessionBranches(ctx.db, publisher, {
+    sessionId: session.id,
+    sessionName: session.title,
     branch,
     repositories: publishable,
     template,
@@ -133,7 +133,7 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
   const recovery = await recoverAncestryPublishFailures(
     ctx,
     tx,
-    feature,
+    session,
     failures,
     rebaseTargets,
     {
@@ -153,7 +153,7 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
   // and no publish applied yet, lands now.
   if (allPublished.length > 0) {
     await applyPendingPullRequestUpdates(ctx.db, publisher, {
-      featureId: feature.id,
+      sessionId: session.id,
       branch,
       targets: allPublished,
     });
@@ -165,18 +165,18 @@ export async function publishCard(ctx: AppContext, tx: Db, card: Feature, by: st
   const rebaseRun = recovery.rebaseRun;
   if (allPublished.length > 0) {
     ctx.bus.emitBoardEvent({
-      type: "feature_updated",
-      projectId: feature.projectId,
-      featureId: feature.id,
-      status: feature.status,
-      currentStageId: feature.currentStageId,
+      type: "session_updated",
+      projectId: session.projectId,
+      sessionId: session.id,
+      status: session.status,
+      currentStageId: session.currentStageId,
     });
   }
   if (rebaseRun) {
     ctx.bus.emitBoardEvent({
       type: "run_updated",
-      projectId: feature.projectId,
-      featureId: feature.id,
+      projectId: session.projectId,
+      sessionId: session.id,
       runId: rebaseRun.id,
       status: "queued",
     });

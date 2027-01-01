@@ -23,7 +23,7 @@ import {
   agentRuns,
   createDb,
   createPool,
-  features,
+  sessions,
   mcpRunGrants,
   pipelines,
   projects,
@@ -93,7 +93,7 @@ const seen: Seen[] = [];
 let releaseSecondChunk: () => void = () => {};
 
 /** Every run row hangs off a project in org-a, org-b, or no organization. */
-const projectsByOrg: Record<string, { feature: string; stage: string; profile: string }> = {};
+const projectsByOrg: Record<string, { session: string; stage: string; profile: string }> = {};
 
 before(async () => {
   const admin = new pg.Client({ connectionString: baseUrl });
@@ -189,15 +189,15 @@ before(async () => {
       .insert(stages)
       .values({ pipelineId: pipeline!.id, slug: "s", name: "S", position: 0 })
       .returning({ id: stages.id });
-    const [feature] = await db
-      .insert(features)
+    const [session] = await db
+      .insert(sessions)
       .values({ projectId: project!.id, pipelineId: pipeline!.id, title: "f" })
-      .returning({ id: features.id });
+      .returning({ id: sessions.id });
     const [profile] = await db
       .insert(agentProfiles)
       .values({ ownerId: userId, organizationId: org, name: "a", cli: "claude-code", model: "claude-sonnet-5" })
       .returning({ id: agentProfiles.id });
-    projectsByOrg[org ?? "none"] = { feature: feature!.id, stage: stage!.id, profile: profile!.id };
+    projectsByOrg[org ?? "none"] = { session: session!.id, stage: stage!.id, profile: profile!.id };
   }
 
   await saveSecret("org-a", "ANTHROPIC_API_KEY", "sk-ant-real-a");
@@ -244,7 +244,7 @@ async function newRun(org: Org | "none" = "org-a", status = "running"): Promise<
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: ids.feature,
+      sessionId: ids.session,
       stageId: ids.stage,
       agentProfileId: ids.profile,
       status: status as "running",

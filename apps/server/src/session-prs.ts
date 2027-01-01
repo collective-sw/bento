@@ -1,9 +1,9 @@
 import { and, asc, desc, eq } from "drizzle-orm";
-import { featurePullRequests, projects, repositories, type Db } from "@bento/db";
+import { sessionPullRequests, projects, repositories, type Db } from "@bento/db";
 import { parseRepoUrl } from "@bento/github";
 import { cardBranch } from "./orchestrator/branch-rotation.js";
 
-export interface FeaturePullRequestTarget {
+export interface SessionPullRequestTarget {
   repoUrl: string;
   number: number;
   url: string;
@@ -18,28 +18,28 @@ export interface FeaturePullRequestTarget {
  * falls back to the project's repoUrl. The gate evaluator and the
  * merge-status and resolve-conflicts routes all read this list.
  */
-export async function featurePullRequestTargets(
+export async function sessionPullRequestTargets(
   db: Db,
-  feature: { id: string; projectId: string; prNumber: number | null; branchName: string | null },
-): Promise<FeaturePullRequestTarget[]> {
+  session: { id: string; projectId: string; prNumber: number | null; branchName: string | null },
+): Promise<SessionPullRequestTarget[]> {
   const rows = await db
     .select({
-      repoUrl: featurePullRequests.repoUrl,
-      number: featurePullRequests.number,
-      url: featurePullRequests.url,
+      repoUrl: sessionPullRequests.repoUrl,
+      number: sessionPullRequests.number,
+      url: sessionPullRequests.url,
       name: repositories.name,
       defaultBranch: repositories.defaultBranch,
     })
-    .from(featurePullRequests)
-    .leftJoin(repositories, eq(repositories.id, featurePullRequests.repositoryId))
+    .from(sessionPullRequests)
+    .leftJoin(repositories, eq(repositories.id, sessionPullRequests.repositoryId))
     // The derived branch name, not only the stored one: a card can publish
     // before anything names its branch.
-    .where(and(eq(featurePullRequests.featureId, feature.id), eq(featurePullRequests.branch, cardBranch(feature))))
-    .orderBy(asc(featurePullRequests.createdAt));
+    .where(and(eq(sessionPullRequests.sessionId, session.id), eq(sessionPullRequests.branch, cardBranch(session))))
+    .orderBy(asc(sessionPullRequests.createdAt));
   if (rows.length > 0) return rows;
-  if (!feature.prNumber) return [];
+  if (!session.prNumber) return [];
 
-  const [project] = await db.select().from(projects).where(eq(projects.id, feature.projectId));
+  const [project] = await db.select().from(projects).where(eq(projects.id, session.projectId));
   if (!project?.repoUrl) return [];
   const parsed = parseRepoUrl(project.repoUrl);
   if (!parsed) return [];
@@ -48,21 +48,21 @@ export async function featurePullRequestTargets(
   const [first] = await db
     .select({ name: repositories.name, defaultBranch: repositories.defaultBranch })
     .from(repositories)
-    .where(eq(repositories.projectId, feature.projectId))
+    .where(eq(repositories.projectId, session.projectId))
     .orderBy(asc(repositories.position))
     .limit(1);
   return [
     {
       repoUrl: project.repoUrl,
-      number: feature.prNumber,
-      url: `https://github.com/${parsed.owner}/${parsed.repo}/pull/${feature.prNumber}`,
+      number: session.prNumber,
+      url: `https://github.com/${parsed.owner}/${parsed.repo}/pull/${session.prNumber}`,
       name: first?.name ?? null,
       defaultBranch: first?.defaultBranch ?? null,
     },
   ];
 }
 
-export interface FeaturePullRequestRecord extends FeaturePullRequestTarget {
+export interface SessionPullRequestRecord extends SessionPullRequestTarget {
   state: string;
   branch: string;
   /** True for the pull requests of the branch the card is on now. */
@@ -73,27 +73,27 @@ export interface FeaturePullRequestRecord extends FeaturePullRequestTarget {
  * Every pull request the card has opened, newest first, read without touching
  * GitHub. The hand-linked fallback is excluded: the card did not open it.
  */
-export async function featurePullRequestHistory(
+export async function sessionPullRequestHistory(
   db: Db,
-  feature: { id: string; branchName: string | null },
-): Promise<FeaturePullRequestRecord[]> {
+  session: { id: string; branchName: string | null },
+): Promise<SessionPullRequestRecord[]> {
   const rows = await db
     .select({
-      repoUrl: featurePullRequests.repoUrl,
-      number: featurePullRequests.number,
-      url: featurePullRequests.url,
-      branch: featurePullRequests.branch,
-      state: featurePullRequests.state,
+      repoUrl: sessionPullRequests.repoUrl,
+      number: sessionPullRequests.number,
+      url: sessionPullRequests.url,
+      branch: sessionPullRequests.branch,
+      state: sessionPullRequests.state,
       name: repositories.name,
       defaultBranch: repositories.defaultBranch,
     })
-    .from(featurePullRequests)
-    .leftJoin(repositories, eq(repositories.id, featurePullRequests.repositoryId))
-    .where(eq(featurePullRequests.featureId, feature.id))
-    .orderBy(desc(featurePullRequests.createdAt))
+    .from(sessionPullRequests)
+    .leftJoin(repositories, eq(repositories.id, sessionPullRequests.repositoryId))
+    .where(eq(sessionPullRequests.sessionId, session.id))
+    .orderBy(desc(sessionPullRequests.createdAt))
     /** Bounded because the drawer asks GitHub about each row on every settled run. */
     .limit(50);
-  const live = cardBranch(feature);
+  const live = cardBranch(session);
   return rows.map((row) => ({ ...row, current: row.branch === live }));
 }
 

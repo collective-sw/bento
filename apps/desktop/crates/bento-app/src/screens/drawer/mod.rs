@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use bento_client::{
-    AgentEvent, AgentProfile, Client, Conversation, EventsPage, FeatureChanges, FeatureDetail, FeatureEvent, OlderThreadTodos, RunArtifact,
+    AgentEvent, AgentProfile, Client, Conversation, EventsPage, SessionChanges, SessionDetail, SessionEvent, OlderThreadTodos, RunArtifact,
 };
 use rune::{El, ImageCache, Tx, row};
 use rune_kit::Kit;
@@ -94,12 +94,12 @@ mod tests {
 }
 
 pub struct Review {
-    pub feature: String,
+    pub session: String,
     pub tab: Tab,
-    pub detail: Option<FeatureDetail>,
+    pub detail: Option<SessionDetail>,
     pub profiles: Vec<AgentProfile>,
-    pub history: Load<Vec<FeatureEvent>>,
-    pub changes: Load<FeatureChanges>,
+    pub history: Load<Vec<SessionEvent>>,
+    pub changes: Load<SessionChanges>,
     pub diff: DiffState,
     pub artifacts: Load<Vec<RunArtifact>>,
     pub all_artifacts: bool,
@@ -121,7 +121,7 @@ pub struct Review {
 impl Default for Review {
     fn default() -> Self {
         Review {
-            feature: String::new(),
+            session: String::new(),
             tab: Tab::Conversation,
             detail: None,
             profiles: Vec::new(),
@@ -145,9 +145,9 @@ impl Default for Review {
 
 
 impl Review {
-    /// What the drawer knows about `feature`, or nothing while another card's is held.
-    pub fn of(&self, feature: &str) -> Option<&Review> {
-        (self.feature == feature).then_some(self)
+    /// What the drawer knows about `session`, or nothing while another card's is held.
+    pub fn of(&self, session: &str) -> Option<&Review> {
+        (self.session == session).then_some(self)
     }
 
     pub fn agent_name(&self, profile_id: &str) -> Option<&str> {
@@ -157,11 +157,11 @@ impl Review {
 
 pub enum Msg {
     Profiles(Vec<AgentProfile>),
-    History { feature: String, result: Result<Vec<FeatureEvent>, bento_client::Error> },
-    Changes { feature: String, result: Result<FeatureChanges, bento_client::Error> },
-    Artifacts { feature: String, result: Result<Vec<RunArtifact>, bento_client::Error> },
+    History { session: String, result: Result<Vec<SessionEvent>, bento_client::Error> },
+    Changes { session: String, result: Result<SessionChanges, bento_client::Error> },
+    Artifacts { session: String, result: Result<Vec<RunArtifact>, bento_client::Error> },
     Body { id: String, image: bool, result: Result<Vec<u8>, bento_client::Error> },
-    Earlier { feature: String, run: String, result: Result<EventsPage, String> },
+    Earlier { session: String, run: String, result: Result<EventsPage, String> },
     /// An image finished decoding; the frame it wakes redraws it.
     Decoded,
 }
@@ -169,16 +169,16 @@ pub enum Msg {
 /// A card was opened: a different card starts from nothing, on the conversation.
 pub fn selected(s: &mut State) {
     let Some(id) = s.selected.clone() else { return };
-    if s.review.feature != id {
+    if s.review.session != id {
         let images = s.review.images.take();
-        s.review = Review { feature: id, images, ..Review::default() };
+        s.review = Review { session: id, images, ..Review::default() };
     }
 }
 
 /// The card's detail and conversation arrived: page bookkeeping, then a fresh read of the rest.
-pub fn loaded(s: &mut State, detail: FeatureDetail, conversation: &Conversation) {
+pub fn loaded(s: &mut State, detail: SessionDetail, conversation: &Conversation) {
     let r = &mut s.review;
-    if r.feature != detail.feature.id {
+    if r.session != detail.session.id {
         return;
     }
     r.tokens = conversation.blocks.iter().flat_map(|b| &b.events).map(tokens_of).sum();
@@ -207,18 +207,18 @@ fn tokens_of(e: &AgentEvent) -> u64 {
 
 /// Reads the history, changes and artifacts again, keeping what is shown meanwhile.
 pub(crate) fn refresh(s: &mut State) {
-    let feature = s.review.feature.clone();
-    if feature.is_empty() {
+    let session = s.review.session.clone();
+    if session.is_empty() {
         return;
     }
     if s.review.profiles.is_empty() {
         s.conn.spawn(|c: Client| Msg::Profiles(c.profiles().unwrap_or_default()));
     }
-    let f = feature.clone();
-    s.conn.spawn(move |c: Client| Msg::History { result: c.feature_history(&f), feature: f });
-    let f = feature.clone();
-    s.conn.spawn(move |c: Client| Msg::Changes { result: c.feature_changes(&f), feature: f });
-    s.conn.spawn(move |c: Client| Msg::Artifacts { result: c.feature_artifacts(&feature), feature });
+    let f = session.clone();
+    s.conn.spawn(move |c: Client| Msg::History { result: c.session_history(&f), session: f });
+    let f = session.clone();
+    s.conn.spawn(move |c: Client| Msg::Changes { result: c.session_changes(&f), session: f });
+    s.conn.spawn(move |c: Client| Msg::Artifacts { result: c.session_artifacts(&session), session });
 }
 
 /// A refresh that fails keeps what is on screen.
@@ -234,14 +234,14 @@ pub fn apply(s: &mut State, m: Msg) {
     let r = &mut s.review;
     match m {
         Msg::Profiles(p) => r.profiles = p,
-        Msg::History { feature, result } if feature == r.feature => keep(&mut r.history, result),
-        Msg::Changes { feature, result } if feature == r.feature => {
+        Msg::History { session, result } if session == r.session => keep(&mut r.history, result),
+        Msg::Changes { session, result } if session == r.session => {
             if let Ok(c) = &result {
                 changes::show(&mut r.diff, c);
             }
             keep(&mut r.changes, result);
         }
-        Msg::Artifacts { feature, result } if feature == r.feature => {
+        Msg::Artifacts { session, result } if session == r.session => {
             keep(&mut r.artifacts, result);
             let gone = r.reading.as_ref().is_some_and(|id| r.artifacts.ready().is_some_and(|list| !list.iter().any(|a| a.id == *id)));
             if gone {
@@ -255,7 +255,7 @@ pub fn apply(s: &mut State, m: Msg) {
             let cache = r.images.get_or_insert_with(|| ImageCache::new(Arc::new(move || bus.send(Msg::Decoded))));
             r.body = Some((id, decode(cache, image, result)));
         }
-        Msg::Earlier { feature, run, result } if feature == r.feature => {
+        Msg::Earlier { session, run, result } if session == r.session => {
             let Some(page) = r.pages.iter_mut().find(|p| p.run == run) else { return };
             page.loading = false;
             match result {
@@ -278,12 +278,12 @@ pub fn toggle(s: &mut State, key: &str) {
 }
 
 pub fn load_earlier(s: &mut State, index: usize) {
-    let feature = s.review.feature.clone();
+    let session = s.review.session.clone();
     let (desk, conn) = s.desk_and_conn();
     let Some(page) = desk.review.pages.get_mut(index) else { return };
     let Some(seq) = page.first_seq.filter(|_| page.earlier > 0 && !page.loading) else { return };
     let run = page.run.clone();
-    page.loading = conn.spawn(move |c: Client| Msg::Earlier { result: c.run_events_before(&run, seq, PAGE).map_err(err), feature, run });
+    page.loading = conn.spawn(move |c: Client| Msg::Earlier { result: c.run_events_before(&run, seq, PAGE).map_err(err), session, run });
 }
 
 /// Reads an artifact in place, fetching only what the reader renders.

@@ -172,8 +172,8 @@ test("a run executing on one server streams live to a viewer on the other", { ti
       }),
     );
   }
-  const feature = await json<{ id: string }>(
-    await appA.request("/api/features", {
+  const session = await json<{ id: string }>(
+    await appA.request("/api/sessions", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ projectId: project.id, title: "Cross machine card", description: "e2e" }),
@@ -186,13 +186,13 @@ test("a run executing on one server streams live to a viewer on the other", { ti
       body: JSON.stringify({ name: "pgbus-fake", cli: "fake", model: "fake-1" }),
     }),
   );
-  await appA.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await appA.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
 
   const started = await json<{ id: string }>(
     await appA.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id, prompt: "LIVE hello" }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id, prompt: "LIVE hello" }),
     }),
   );
 

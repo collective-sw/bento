@@ -7,7 +7,7 @@ import { actorMiddleware, maybeActor } from "./middleware/actor.js";
 import { tenantMiddleware } from "./middleware/tenant.js";
 import { artifactRoutes } from "./routes/artifacts.js";
 import { boardEventRoutes, runRoutes } from "./routes/runs.js";
-import { featureRoutes } from "./routes/features.js";
+import { sessionRoutes } from "./routes/sessions.js";
 import { profileRoutes } from "./routes/profiles.js";
 import { projectRoutes } from "./routes/projects.js";
 import { runnerRoutes } from "./routes/runner.js";
@@ -102,7 +102,7 @@ export function createApp(ctx: AppContext) {
     .route("/projects", projectRoutes(ctx))
     .route("/projects", projectChatRoutes(ctx))
     .route("/board", boardEventRoutes(ctx))
-    .route("/features", featureRoutes(ctx))
+    .route("/sessions", sessionRoutes(ctx))
     .route("/artifacts", artifactRoutes(ctx))
     .route("/profiles", profileRoutes(ctx))
     .route("/stages", stageRoutes(ctx))
@@ -118,7 +118,7 @@ export function createApp(ctx: AppContext) {
     .route("/account", accountRoutes(ctx))
     .route("/settings", settingsRoutes(ctx))
     .route("/skills", skillRoutes(ctx))
-    .route("/features", skillProposalRoutes(ctx))
+    .route("/sessions", skillProposalRoutes(ctx))
     .route("/usage", usageRoutes(ctx));
 
   app.route("/api", api);

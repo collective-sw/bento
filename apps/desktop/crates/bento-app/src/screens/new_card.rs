@@ -74,7 +74,7 @@ pub fn session_started(s: &mut State, result: Result<StartedSession, String>) {
         Ok(started) => {
             s.new_card = None;
             data::refetch_board(s);
-            data::select_card(s, &started.feature_id);
+            data::select_card(s, &started.session_id);
         }
         Err(e) => {
             if let Some(form) = s.new_card.as_mut() {

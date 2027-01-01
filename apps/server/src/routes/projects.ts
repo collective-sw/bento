@@ -11,8 +11,8 @@ import { TERMINAL_RUN_STATUSES, WORKSPACE_ARTIFACT_DIR, agentCli, checkAgentPair
 import {
   agentProfiles,
   agentRuns,
-  featureEvents,
-  features,
+  sessionEvents,
+  sessions,
   pipelines,
   projects,
   repositories,
@@ -39,7 +39,7 @@ import { NEW_REPOSITORY_BRANCH, createProjectRepository } from "../orchestrator/
 import { ACTIVE_RUN_STATUSES, NO_REPOSITORIES, projectHasRepositories, startRunIfIdle } from "../orchestrator/start-run.js";
 import { enqueueRun } from "../orchestrator/queue.js";
 import { NOT_COORDINATOR, bareProfileFor } from "../orchestrator/project-chat.js";
-import { defaultFeatureBranch } from "../orchestrator/feature-lifecycle.js";
+import { defaultSessionBranch } from "../orchestrator/session-lifecycle.js";
 import { UNKNOWN_AGENT, ownedProfile } from "../orchestrator/agent-switch.js";
 import { duplicateRepositoryLocation, sameRepositoryLocation } from "../repository-identity.js";
 import { projectAnalytics, resolveAnalyticsWindow } from "../project-analytics.js";
@@ -93,7 +93,7 @@ const branchName = z
 
 const repositoryInput = z.object({
   /** Directory name inside the workspace. Defaults to the folder name. */
-  // Names become directory names inside the feature workspace, so a dots-only
+  // Names become directory names inside the session workspace, so a dots-only
   // name like ".." would escape it.
   name: z
     .string()
@@ -565,7 +565,7 @@ export function projectRoutes(ctx: AppContext) {
      * only with `?archived=true`, and `q` matches titles. `archivedCount` counts
      * every archived one, whatever `q` says. Two queries
      * sized by card count: a grouped rollup, and the newest run per card by
-     * DISTINCT ON over the (feature, queued_at) index.
+     * DISTINCT ON over the (session, queued_at) index.
      */
     .get("/:id/sessions", async (c) => {
       const projectId = c.req.param("id");
@@ -574,29 +574,29 @@ export function projectRoutes(ctx: AppContext) {
       const archived = c.req.query("archived") === "true";
       const q = c.req.query("q")?.trim();
       const pattern = q ? `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%` : null;
-      const projectRuns = and(eq(features.projectId, projectId), NOT_COORDINATOR, ne(agentRuns.role, "judge"));
+      const projectRuns = and(eq(sessions.projectId, projectId), NOT_COORDINATOR, ne(agentRuns.role, "judge"));
       const conversationRuns = and(
         projectRuns,
-        archived ? isNotNull(features.archivedAt) : isNull(features.archivedAt),
-        pattern ? ilike(features.title, pattern) : undefined,
+        archived ? isNotNull(sessions.archivedAt) : isNull(sessions.archivedAt),
+        pattern ? ilike(sessions.title, pattern) : undefined,
       );
       const [totals, latest, [archivedTotal]] = await Promise.all([
         db(c, ctx)
           .select({
-            featureId: agentRuns.featureId,
-            title: features.title,
+            sessionId: agentRuns.sessionId,
+            title: sessions.title,
             runCount: count(agentRuns.id),
             // sum() skips nulls, so null means no run on the card reported a
             // figure, which is not $0.
             totalCostUsd: sum(agentRuns.costUsd),
           })
           .from(agentRuns)
-          .innerJoin(features, eq(features.id, agentRuns.featureId))
+          .innerJoin(sessions, eq(sessions.id, agentRuns.sessionId))
           .where(conversationRuns)
-          .groupBy(agentRuns.featureId, features.title),
+          .groupBy(agentRuns.sessionId, sessions.title),
         db(c, ctx)
-          .selectDistinctOn([agentRuns.featureId], {
-            featureId: agentRuns.featureId,
+          .selectDistinctOn([agentRuns.sessionId], {
+            sessionId: agentRuns.sessionId,
             id: agentRuns.id,
             status: agentRuns.status,
             agentProfileId: agentRuns.agentProfileId,
@@ -611,29 +611,29 @@ export function projectRoutes(ctx: AppContext) {
             agentModel: agentProfiles.model,
           })
           .from(agentRuns)
-          .innerJoin(features, eq(features.id, agentRuns.featureId))
+          .innerJoin(sessions, eq(sessions.id, agentRuns.sessionId))
           .leftJoin(agentProfiles, eq(agentProfiles.id, agentRuns.agentProfileId))
           .where(conversationRuns)
-          .orderBy(agentRuns.featureId, desc(agentRuns.queuedAt)),
+          .orderBy(agentRuns.sessionId, desc(agentRuns.queuedAt)),
         db(c, ctx)
-          .select({ n: countDistinct(agentRuns.featureId) })
+          .select({ n: countDistinct(agentRuns.sessionId) })
           .from(agentRuns)
-          .innerJoin(features, eq(features.id, agentRuns.featureId))
-          .where(and(projectRuns, isNotNull(features.archivedAt))),
+          .innerJoin(sessions, eq(sessions.id, agentRuns.sessionId))
+          .where(and(projectRuns, isNotNull(sessions.archivedAt))),
       ]);
 
-      const latestByFeature = new Map(latest.map(({ featureId, ...run }) => [featureId, run]));
-      const sessions = totals
+      const latestBySession = new Map(latest.map(({ sessionId, ...run }) => [sessionId, run]));
+      const listed = totals
         .map((row) => ({
-          featureId: row.featureId,
+          sessionId: row.sessionId,
           title: row.title,
           runCount: Number(row.runCount),
           totalCostUsd: row.totalCostUsd === null ? null : Number(row.totalCostUsd),
-          latestRun: latestByFeature.get(row.featureId)!,
+          latestRun: latestBySession.get(row.sessionId)!,
         }))
         .filter((s) => s.latestRun !== undefined)
         .sort((a, b) => b.latestRun.queuedAt.getTime() - a.latestRun.queuedAt.getTime());
-      return c.json({ sessions, archivedCount: Number(archivedTotal?.n ?? 0) });
+      return c.json({ sessions: listed, archivedCount: Number(archivedTotal?.n ?? 0) });
     })
     /**
      * Starts a session in the backlog, with an agent on it. The run names the
@@ -678,26 +678,26 @@ export function projectRoutes(ctx: AppContext) {
         model: body.model,
       });
 
-      const featureId = crypto.randomUUID();
+      const sessionId = crypto.randomUUID();
       const title = body.title || sessionTitle(body.prompt);
-      const [feature] = await tx
-        .insert(features)
+      const [session] = await tx
+        .insert(sessions)
         .values({
-          id: featureId,
+          id: sessionId,
           projectId,
           pipelineId: pipeline.id,
           title,
           description: body.prompt,
           browser: body.browser ?? null,
-          branchName: defaultFeatureBranch({ id: featureId, title }),
+          branchName: defaultSessionBranch({ id: sessionId, title }),
         })
         .returning();
-      if (!feature) return c.json({ error: "something went wrong starting the session; try again" }, 500);
+      if (!session) return c.json({ error: "something went wrong starting the session; try again" }, 500);
 
       const executor = project.executor ?? "server";
       const run = await startRunIfIdle(tx, {
         type: "pipeline" as const,
-        featureId: feature.id,
+        sessionId: session.id,
         stageId: firstStage.id,
         agentProfileId: profileId,
         prompt: body.prompt,
@@ -707,7 +707,7 @@ export function projectRoutes(ctx: AppContext) {
       }, ctx.analytics, (task) => deferAfterCommit(c, async () => task()));
       if (run === "busy" || run === "gone" || "outOfCompute" in run) {
         // A card nobody can talk to is not a session, so it is deleted.
-        await tx.delete(features).where(eq(features.id, feature.id));
+        await tx.delete(sessions).where(eq(sessions.id, session.id));
         if (run !== "busy" && run !== "gone") return c.json({ error: run.outOfCompute, code: "PLAN_LIMIT" }, 402);
         return c.json({ error: "something went wrong starting the session; try again" }, 500);
       }
@@ -720,12 +720,12 @@ export function projectRoutes(ctx: AppContext) {
         ctx.analytics?.capture({
           event: "feature card created",
           userId: startedBy,
-          organizationId: feature.organizationId,
-          properties: { feature_id: feature.id, project_id: projectId, source: "session" },
+          organizationId: session.organizationId,
+          properties: { feature_id: session.id, project_id: projectId, source: "session" },
         });
       });
       if (executor === "server") await enqueueRun(ctx, run.id);
-      return c.json({ featureId: feature.id, run }, 201);
+      return c.json({ sessionId: session.id, run }, 201);
     })
     /**
      * One row per card with artifacts, newest first. Metadata only: bytes and
@@ -736,66 +736,66 @@ export function projectRoutes(ctx: AppContext) {
       if (!(await canAccessProject(ctx, c, projectId))) return c.json({ error: "not found" }, 404);
 
       const pipelineOnly = and(
-        eq(features.projectId, projectId),
+        eq(sessions.projectId, projectId),
         NOT_COORDINATOR,
         eq(runArtifacts.type, "pipeline"),
       );
 
       const grouped = await db(c, ctx)
         .select({
-          featureId: features.id,
-          title: features.title,
+          sessionId: sessions.id,
+          title: sessions.title,
           artifactCount: count(runArtifacts.id),
           latestCreatedAt: max(runArtifacts.createdAt),
         })
-        .from(features)
-        .innerJoin(runArtifacts, eq(runArtifacts.featureId, features.id))
+        .from(sessions)
+        .innerJoin(runArtifacts, eq(runArtifacts.sessionId, sessions.id))
         .where(pipelineOnly)
-        .groupBy(features.id, features.title)
-        .orderBy(desc(max(runArtifacts.createdAt)), asc(features.id));
+        .groupBy(sessions.id, sessions.title)
+        .orderBy(desc(max(runArtifacts.createdAt)), asc(sessions.id));
 
       if (grouped.length === 0) return c.json([]);
 
-      const featureIds = grouped.map((row) => row.featureId);
+      const sessionIds = grouped.map((row) => row.sessionId);
       const [newestRows, kindRows] = await Promise.all([
         db(c, ctx)
-          .selectDistinctOn([runArtifacts.featureId], {
-            featureId: runArtifacts.featureId,
+          .selectDistinctOn([runArtifacts.sessionId], {
+            sessionId: runArtifacts.sessionId,
             artifactId: runArtifacts.id,
             kind: runArtifacts.kind,
             content: runArtifacts.content,
           })
           .from(runArtifacts)
-          .innerJoin(features, eq(features.id, runArtifacts.featureId))
-          .where(and(pipelineOnly, inArray(features.id, featureIds)))
-          .orderBy(runArtifacts.featureId, desc(runArtifacts.createdAt)),
+          .innerJoin(sessions, eq(sessions.id, runArtifacts.sessionId))
+          .where(and(pipelineOnly, inArray(sessions.id, sessionIds)))
+          .orderBy(runArtifacts.sessionId, desc(runArtifacts.createdAt)),
         db(c, ctx)
-          .select({ featureId: runArtifacts.featureId, kind: runArtifacts.kind, path: runArtifacts.path })
+          .select({ sessionId: runArtifacts.sessionId, kind: runArtifacts.kind, path: runArtifacts.path })
           .from(runArtifacts)
-          .innerJoin(features, eq(features.id, runArtifacts.featureId))
-          .where(and(pipelineOnly, inArray(features.id, featureIds)))
+          .innerJoin(sessions, eq(sessions.id, runArtifacts.sessionId))
+          .where(and(pipelineOnly, inArray(sessions.id, sessionIds)))
           .orderBy(desc(runArtifacts.createdAt), asc(runArtifacts.id)),
       ]);
 
-      const previewByFeature = new Map(
-        newestRows.filter((row) => row.featureId).map((row) => [row.featureId!, row]),
+      const previewBySession = new Map(
+        newestRows.filter((row) => row.sessionId).map((row) => [row.sessionId!, row]),
       );
-      const kindsByFeature = new Map<string, Set<string>>();
-      const pathsByFeature = new Map<string, string[]>();
+      const kindsBySession = new Map<string, Set<string>>();
+      const pathsBySession = new Map<string, string[]>();
       for (const row of kindRows) {
-        if (!row.featureId) continue;
-        const set = kindsByFeature.get(row.featureId) ?? new Set<string>();
+        if (!row.sessionId) continue;
+        const set = kindsBySession.get(row.sessionId) ?? new Set<string>();
         set.add(row.kind);
-        kindsByFeature.set(row.featureId, set);
-        const paths = pathsByFeature.get(row.featureId) ?? [];
+        kindsBySession.set(row.sessionId, set);
+        const paths = pathsBySession.get(row.sessionId) ?? [];
         paths.push(row.path);
-        pathsByFeature.set(row.featureId, paths);
+        pathsBySession.set(row.sessionId, paths);
       }
 
       const kindOrder = ["markdown", "mermaid", "image", "html", "theme", "file"] as const;
       const cards = grouped.map((row) => {
-        const previewRow = previewByFeature.get(row.featureId)!;
-        const kinds = kindOrder.filter((kind) => kindsByFeature.get(row.featureId)?.has(kind));
+        const previewRow = previewBySession.get(row.sessionId)!;
+        const kinds = kindOrder.filter((kind) => kindsBySession.get(row.sessionId)?.has(kind));
         const preview: {
           artifactId: string;
           kind: (typeof kindOrder)[number];
@@ -808,12 +808,12 @@ export function projectRoutes(ctx: AppContext) {
           preview.markdownExcerpt = previewRow.content.slice(0, 2000);
         }
         return {
-          featureId: row.featureId,
+          sessionId: row.sessionId,
           title: row.title,
           artifactCount: Number(row.artifactCount),
           kinds,
           latestCreatedAt: row.latestCreatedAt!.toISOString(),
-          paths: pathsByFeature.get(row.featureId) ?? [],
+          paths: pathsBySession.get(row.sessionId) ?? [],
           preview,
         };
       });
@@ -860,8 +860,8 @@ export function projectRoutes(ctx: AppContext) {
       const [working] = await db(c, ctx)
         .select({ id: agentRuns.id })
         .from(agentRuns)
-        .innerJoin(features, eq(features.id, agentRuns.featureId))
-        .where(and(eq(features.projectId, projectId), inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES])))
+        .innerJoin(sessions, eq(sessions.id, agentRuns.sessionId))
+        .where(and(eq(sessions.projectId, projectId), inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES])))
         .limit(1);
       if (working) {
         return c.json(
@@ -872,9 +872,9 @@ export function projectRoutes(ctx: AppContext) {
 
       // Counted first: the cards go with the project.
       const [held] = await db(c, ctx)
-        .select({ cards: count(features.id) })
-        .from(features)
-        .where(eq(features.projectId, projectId));
+        .select({ cards: count(sessions.id) })
+        .from(sessions)
+        .where(eq(sessions.projectId, projectId));
 
       const deleted = await db(c, ctx)
         .delete(projects)
@@ -887,7 +887,7 @@ export function projectRoutes(ctx: AppContext) {
     })
     /**
      * Line-based board snapshot (getBoardSnapshot), one record per line:
-     * stage|<id>|<position>|<name> and feature|<id>|<stageId or
+     * stage|<id>|<position>|<name> and session|<id>|<stageId or
      * ->|<status>|<lastRunStatus or ->|<lastRunId or ->|<costUsd or
      * ->|<output or ->|<title>. Title is last so it may contain pipes.
      */
@@ -901,14 +901,14 @@ export function projectRoutes(ctx: AppContext) {
         .from(stages)
         .where(eq(stages.pipelineId, pipeline.id))
         .orderBy(stages.position);
-      const featureRows = await db(c, ctx).select().from(features).where(and(eq(features.projectId, projectId), NOT_COORDINATOR));
+      const sessionRows = await db(c, ctx).select().from(sessions).where(and(eq(sessions.projectId, projectId), NOT_COORDINATOR));
       const runRows = await db(c, ctx)
         .select()
         .from(agentRuns)
         .where(
           inArray(
-            agentRuns.featureId,
-            featureRows.map((f) => f.id),
+            agentRuns.sessionId,
+            sessionRows.map((f) => f.id),
           ),
         )
         .orderBy(desc(agentRuns.queuedAt));
@@ -917,9 +917,9 @@ export function projectRoutes(ctx: AppContext) {
        * The agent's latest line for cards being worked or just failed: one
        * indexed lookup per such card, bounded by concurrent agents.
        */
-      const outputByFeature = new Map<string, string>();
-      for (const f of featureRows) {
-        const lastRun = runRows.find((r) => r.featureId === f.id);
+      const outputBySession = new Map<string, string>();
+      for (const f of sessionRows) {
+        const lastRun = runRows.find((r) => r.sessionId === f.id);
         if (!lastRun) continue;
         if (!["starting", "running", "failed"].includes(lastRun.status)) continue;
         const [spoken] = await db(c, ctx)
@@ -932,25 +932,25 @@ export function projectRoutes(ctx: AppContext) {
         if (typeof text === "string" && text.trim()) {
           // Pipes and newlines belong to the protocol. Only the title, which
           // comes last, may carry them.
-          outputByFeature.set(f.id, text.replaceAll(/[\r\n|]+/g, " ").trim().slice(0, 160));
+          outputBySession.set(f.id, text.replaceAll(/[\r\n|]+/g, " ").trim().slice(0, 160));
         }
       }
 
       const lines: string[] = [];
       for (const s of stageRows) lines.push(`stage|${s.id}|${s.position}|${s.name}`);
-      for (const f of featureRows) {
-        const lastRun = runRows.find((r) => r.featureId === f.id);
-        const reported = runRows.filter((r) => r.featureId === f.id && r.costUsd !== null);
+      for (const f of sessionRows) {
+        const lastRun = runRows.find((r) => r.sessionId === f.id);
+        const reported = runRows.filter((r) => r.sessionId === f.id && r.costUsd !== null);
         const cost = reported.length > 0 ? reported.reduce((sum, r) => sum + Number(r.costUsd), 0) : null;
         lines.push(
-          `feature|${f.id}|${f.currentStageId ?? "-"}|${f.status}|${lastRun?.status ?? "-"}|${lastRun?.id ?? "-"}|${
+          `session|${f.id}|${f.currentStageId ?? "-"}|${f.status}|${lastRun?.status ?? "-"}|${lastRun?.id ?? "-"}|${
             cost === null ? "-" : cost.toFixed(2)
-          }|${outputByFeature.get(f.id) || "-"}|${f.title}`,
+          }|${outputBySession.get(f.id) || "-"}|${f.title}`,
         );
       }
       // A live agent held between turns is waiting for a message, not working.
-      for (const f of featureRows) {
-        const lastRun = runRows.find((r) => r.featureId === f.id);
+      for (const f of sessionRows) {
+        const lastRun = runRows.find((r) => r.sessionId === f.id);
         if (lastRun && ["starting", "running"].includes(lastRun.status) && ctx.bus.runTurn(lastRun.id) === "waiting") {
           lines.push(`waiting|${f.id}`);
         }
@@ -970,8 +970,8 @@ export function projectRoutes(ctx: AppContext) {
           costUsd: sum(agentRuns.costUsd),
         })
         .from(agentRuns)
-        .innerJoin(features, eq(features.id, agentRuns.featureId))
-        .where(and(eq(features.projectId, projectId), spendRun))
+        .innerJoin(sessions, eq(sessions.id, agentRuns.sessionId))
+        .where(and(eq(sessions.projectId, projectId), spendRun))
         .groupBy(agentRuns.stageId, agentRuns.agentProfileId);
 
       // Runs that reported nothing are counted separately: three of the five
@@ -979,8 +979,8 @@ export function projectRoutes(ctx: AppContext) {
       const [silent] = await db(c, ctx)
         .select({ runs: count(agentRuns.id) })
         .from(agentRuns)
-        .innerJoin(features, eq(features.id, agentRuns.featureId))
-        .where(and(eq(features.projectId, projectId), spendRun, isNull(agentRuns.costUsd)));
+        .innerJoin(sessions, eq(sessions.id, agentRuns.sessionId))
+        .where(and(eq(sessions.projectId, projectId), spendRun, isNull(agentRuns.costUsd)));
 
       /**
        * Every card, so the page is a complete bill. count(id) FILTER (WHERE
@@ -989,19 +989,19 @@ export function projectRoutes(ctx: AppContext) {
        */
       const cards = await db(c, ctx)
         .select({
-          featureId: features.id,
-          title: features.title,
+          sessionId: sessions.id,
+          title: sessions.title,
           runs: count(agentRuns.id),
           costUsd: sum(agentRuns.costUsd),
           runsWithoutCost: sql<number>`count(${agentRuns.id}) filter (where ${isNull(agentRuns.costUsd)})`,
         })
-        .from(features)
-        .leftJoin(agentRuns, and(eq(agentRuns.featureId, features.id), spendRun))
-        .where(eq(features.projectId, projectId))
-        .groupBy(features.id, features.title);
+        .from(sessions)
+        .leftJoin(agentRuns, and(eq(agentRuns.sessionId, sessions.id), spendRun))
+        .where(eq(sessions.projectId, projectId))
+        .groupBy(sessions.id, sessions.title);
 
       /**
-       * Swarm runs have no feature, so they are missing from the card rollup.
+       * Swarm runs have no session, so they are missing from the card rollup.
        * Grouped by swarm and split by tier, so the tiers are not added
        * together.
        */
@@ -1037,8 +1037,8 @@ export function projectRoutes(ctx: AppContext) {
           runs: Number(row.runs),
           costUsd: Number(row.costUsd ?? 0),
         })),
-        byFeature: cards.map((row) => ({
-          featureId: row.featureId,
+        bySession: cards.map((row) => ({
+          sessionId: row.sessionId,
           title: row.title,
           runs: Number(row.runs),
           // sum() skips nulls, so null means nothing on the card reported a
@@ -1084,14 +1084,14 @@ export function projectRoutes(ctx: AppContext) {
             ${step}
           ) as b(bucket)
           left join (
-            select max(${featureEvents.at}) as completed_at
-            from ${featureEvents}
-            join ${features} on ${features.id} = ${featureEvents.featureId}
-            where ${features.projectId} = ${projectId}
-              and ${features.status} = 'done'
-              and ${featureEvents.kind} = 'status_changed'
-              and ${featureEvents.toStatus} = 'done'
-            group by ${featureEvents.featureId}
+            select max(${sessionEvents.at}) as completed_at
+            from ${sessionEvents}
+            join ${sessions} on ${sessions.id} = ${sessionEvents.sessionId}
+            where ${sessions.projectId} = ${projectId}
+              and ${sessions.status} = 'done'
+              and ${sessionEvents.kind} = 'status_changed'
+              and ${sessionEvents.toStatus} = 'done'
+            group by ${sessionEvents.sessionId}
           ) c on c.completed_at >= b.bucket and c.completed_at < b.bucket + ${step}
           group by b.bucket
           order by b.bucket

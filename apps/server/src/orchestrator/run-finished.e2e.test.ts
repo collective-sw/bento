@@ -5,7 +5,7 @@ import {
   agentRuns,
   createDb,
   createPool,
-  features,
+  sessions,
   runMigrations,
   stages,
   swarmTasks,
@@ -68,7 +68,7 @@ after(async () => {
 beforeEach(async () => {
   await pool.query("delete from agent_runs");
   await pool.query("delete from swarms");
-  await pool.query("delete from features");
+  await pool.query("delete from sessions");
   captured.length = 0;
 });
 
@@ -79,15 +79,15 @@ test("a card's run reports what it cost, with its card and its stage", async () 
     .insert(stages)
     .values({ pipelineId: PIPELINE, name: "Build", slug: "build", position: 0 })
     .returning();
-  const [feature] = await db
-    .insert(features)
+  const [session] = await db
+    .insert(sessions)
     .values({ projectId: PROJECT, pipelineId: PIPELINE, stageId: stage!.id, title: "Card" })
     .returning();
   const [run] = await db
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: feature!.id,
+      sessionId: session!.id,
       stageId: stage!.id,
       agentProfileId: PROFILE,
       prompt: "",
@@ -104,7 +104,7 @@ test("a card's run reports what it cost, with its card and its stage", async () 
   assert.equal(finished().length, 1);
   const event = finished()[0]!;
   assert.equal(event.organizationId, "org-a");
-  assert.equal(event.properties?.feature_id, feature!.id);
+  assert.equal(event.properties?.feature_id, session!.id);
   assert.equal(event.properties?.project_id, PROJECT);
   assert.equal(event.properties?.cost_usd, 1.25);
   assert.equal(event.properties?.num_turns, 7);
@@ -136,7 +136,7 @@ test("a swarm's run reports too, with the swarm and the leaf it worked", async (
 
   await captureRunFinished(ctx, run!.id, "failed");
 
-  // A swarm run has no feature, so an inner join on features reported nothing
+  // A swarm run has no session, so an inner join on sessions reported nothing
   // for it.
   assert.equal(finished().length, 1, "a swarm run's finish must be reported");
   const event = finished()[0]!;

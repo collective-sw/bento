@@ -17,7 +17,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use bento_client::{
-    AgentEvent, AgentProfile, Conversation, FeatureChanges, FeatureDetail, InterruptResult, MessageResult, MessageRole, NewSession,
+    AgentEvent, AgentProfile, Conversation, SessionChanges, SessionDetail, InterruptResult, MessageResult, MessageRole, NewSession,
     ProjectSession, Published, RunStatus, RunUpdate, SessionList, StartedSession, TurnState,
 };
 use rune::{Key, KeyEvent, TextEdit, Tx};
@@ -63,8 +63,8 @@ pub enum Pane {
 pub use crate::screens::card::stop::StopDoes;
 
 pub struct Open {
-    pub feature: String,
-    pub detail: Option<FeatureDetail>,
+    pub session: String,
+    pub detail: Option<SessionDetail>,
     pub profiles: Vec<AgentProfile>,
     pub error: Option<String>,
     pub deleted: bool,
@@ -79,7 +79,7 @@ pub struct Open {
     pub composer: TextEdit,
     pub busy: bool,
     pub problem: Option<String>,
-    pub changes: Option<FeatureChanges>,
+    pub changes: Option<SessionChanges>,
     /// What the conversation's runs saved, newest first. None until read.
     pub artifacts: Option<Vec<bento_client::RunArtifact>>,
     pub pane: Pane,
@@ -95,14 +95,14 @@ pub struct Open {
 }
 
 impl Open {
-    pub(crate) fn new(feature: &str) -> Open {
+    pub(crate) fn new(session: &str) -> Open {
         Open {
-            feature: feature.to_owned(),
+            session: session.to_owned(),
             detail: None,
             profiles: Vec::new(),
             error: None,
             deleted: false,
-            transcript: Transcript { feature: feature.to_owned(), loading: true, ..Transcript::default() },
+            transcript: Transcript { session: session.to_owned(), loading: true, ..Transcript::default() },
             streaming: None,
             turn: Turn::default(),
             questions: Questions::default(),
@@ -188,7 +188,7 @@ impl Open {
     /// Why Create PR cannot be pressed, in the card's words; None when it can.
     pub fn publish_refusal(&self) -> Option<&'static str> {
         let d = self.detail.as_ref()?;
-        if d.feature.branch_name.is_none() {
+        if d.session.branch_name.is_none() {
             Some("Send a message to start an agent first.")
         } else if self.can_publish == Some(false) {
             Some("Needs a GitHub connection. Save a GitHub token under Settings, GitHub.")
@@ -351,29 +351,29 @@ impl PageState {
 
 pub enum Msg {
     Listed { project: String, result: Result<SessionList, String> },
-    Detail { feature: String, read: u64, result: Result<(FeatureDetail, Conversation, Vec<AgentProfile>), bento_client::Error> },
-    Changes { feature: String, result: Result<FeatureChanges, String> },
-    Artifacts { feature: String, result: Result<Vec<bento_client::RunArtifact>, String> },
+    Detail { session: String, read: u64, result: Result<(SessionDetail, Conversation, Vec<AgentProfile>), bento_client::Error> },
+    Changes { session: String, result: Result<SessionChanges, String> },
+    Artifacts { session: String, result: Result<Vec<bento_client::RunArtifact>, String> },
     Run { run: String, update: RunUpdate },
     /// A message a part of a view sent (`view::answer`), which the composer never held.
-    Answered { feature: String, text: String, result: Result<bento_client::MessageResult, String> },
+    Answered { session: String, text: String, result: Result<bento_client::MessageResult, String> },
     /// `typed` is the composer's text as sent, `text` the message once a `/agent-<name>` is taken off.
-    Sent { feature: String, typed: String, text: String, result: Result<MessageResult, String> },
+    Sent { session: String, typed: String, text: String, result: Result<MessageResult, String> },
     /// `/agent-<name>` in a workstream started a thread on that agent.
-    ThreadStarted { feature: String, typed: String, agent: String, result: Result<StartedSession, String> },
-    Stopped { feature: String, result: Result<Option<InterruptResult>, String> },
+    ThreadStarted { session: String, typed: String, agent: String, result: Result<StartedSession, String> },
+    Stopped { session: String, result: Result<Option<InterruptResult>, String> },
     /// The second field names the agent a new workstream's first message started a thread on.
     Started(Result<StartedSession, String>, Option<String>),
     CanPublish(Option<bool>),
-    PullStates { screen: Screen, feature: String, read_at: Instant, states: Option<Vec<bento_client::PullRequestState>> },
-    Published { feature: String, result: Result<Published, String> },
+    PullStates { screen: Screen, session: String, read_at: Instant, states: Option<Vec<bento_client::PullRequestState>> },
+    Published { session: String, result: Result<Published, String> },
     ArchiveListed { project: String, asked: u64, result: Result<Vec<ProjectSession>, String> },
-    Archived { feature: String, archived: bool, result: Result<(), String> },
+    Archived { session: String, archived: bool, result: Result<(), String> },
 }
 
 /// What the open conversation shows once the server answered a message. False when it was
 /// refused.
-fn took(s: &mut State, feature: &str, shown: String, result: Result<bento_client::MessageResult, String>) -> bool {
+fn took(s: &mut State, session: &str, shown: String, result: Result<bento_client::MessageResult, String>) -> bool {
     let Some(o) = page!(s).open.as_mut() else { return true };
     o.busy = false;
     match result {
@@ -383,7 +383,7 @@ fn took(s: &mut State, feature: &str, shown: String, result: Result<bento_client
             if sent.live != Some(true) {
                 o.transcript.sent.push(shown);
             }
-            load_detail(s, feature);
+            load_detail(s, session);
             refresh_list(s);
             true
         }
@@ -396,10 +396,10 @@ fn took(s: &mut State, feature: &str, shown: String, result: Result<bento_client
 
 /// The server answered a message a part of a view sent. The person may have left for the
 /// other page meanwhile, and the conversation there must not stay busy.
-fn answered(s: &mut State, feature: &str, text: String, result: Result<bento_client::MessageResult, String>) {
+fn answered(s: &mut State, session: &str, text: String, result: Result<bento_client::MessageResult, String>) {
     let live = result.as_ref().is_ok_and(|sent| sent.live == Some(true));
     let settle = |page: &mut PageState| {
-        if let Some(o) = page.open.as_mut().filter(|o| o.feature == feature) {
+        if let Some(o) = page.open.as_mut().filter(|o| o.session == session) {
             o.busy = false;
             // A live delivery stays the answer until the stream or a read shows it.
             if !live {
@@ -409,8 +409,8 @@ fn answered(s: &mut State, feature: &str, text: String, result: Result<bento_cli
     };
     settle(&mut s.sessions);
     settle(&mut s.chat.page);
-    if page!(s).open.as_ref().is_some_and(|o| o.feature == feature) {
-        took(s, feature, text, result);
+    if page!(s).open.as_ref().is_some_and(|o| o.session == session) {
+        took(s, session, text, result);
     }
 }
 
@@ -424,9 +424,9 @@ pub fn compose_of(s: &mut State) -> Option<&mut Compose> {
     page!(s).compose.as_mut()
 }
 
-/// The open conversation, when it is `feature`.
-pub fn open_of<'a>(s: &'a mut State, feature: &str) -> Option<&'a mut Open> {
-    page!(s).open.as_mut().filter(|o| o.feature == feature)
+/// The open conversation, when it is `session`.
+pub fn open_of<'a>(s: &'a mut State, session: &str) -> Option<&'a mut Open> {
+    page!(s).open.as_mut().filter(|o| o.session == session)
 }
 
 fn home(s: &State) -> Screen {
@@ -441,13 +441,13 @@ pub fn enter(s: &mut State) {
     }
     page!(s).board_seen = board_signature(s);
     refresh_list(s);
-    if let Some(feature) = page!(s).open.as_ref().map(|o| o.feature.clone()) {
+    if let Some(session) = page!(s).open.as_ref().map(|o| o.session.clone()) {
         if let Some(o) = page!(s).open.as_mut() {
             o.streaming = None;
         }
         // Its old stream would otherwise race the new one's replay with the same lines.
         s.conn.release(home(s), Some("run"));
-        load_detail(s, &feature);
+        load_detail(s, &session);
     }
 }
 
@@ -497,58 +497,58 @@ pub fn load_archive(s: &mut State) {
 
 /// Archives or restores a conversation. Its row leaves the list it was in at once; the
 /// server's answer refreshes both.
-pub fn set_archived(s: &mut State, feature: &str, archived: bool) {
+pub fn set_archived(s: &mut State, session: &str, archived: bool) {
     let p = &mut page!(s);
     let from = if archived { Some(&mut p.list) } else { p.archive.as_mut().map(|a| &mut a.list) };
     if let Some(List::Ready(rows)) = from {
-        rows.retain(|r| r.feature_id != feature);
+        rows.retain(|r| r.session_id != session);
     }
     if let Some(n) = p.archived_count.as_mut() {
         *n = if archived { *n + 1 } else { n.saturating_sub(1) };
     }
-    if archived && p.open.as_ref().is_some_and(|o| o.feature == feature) {
+    if archived && p.open.as_ref().is_some_and(|o| o.session == session) {
         close(s);
     }
-    let f = feature.to_owned();
+    let f = session.to_owned();
     s.conn.spawn(move |c| {
         let result = if archived { c.archive_session(&f) } else { c.unarchive_session(&f) };
-        Msg::Archived { result: result.map(|_| ()).map_err(err), feature: f, archived }
+        Msg::Archived { result: result.map(|_| ()).map_err(err), session: f, archived }
     });
 }
 
-pub(crate) fn load_detail(s: &mut State, feature: &str) {
-    let Some(read) = page!(s).open.as_mut().filter(|o| o.feature == feature).map(|o| o.transcript.ask()) else { return };
-    let feature = feature.to_owned();
+pub(crate) fn load_detail(s: &mut State, session: &str) {
+    let Some(read) = page!(s).open.as_mut().filter(|o| o.session == session).map(|o| o.transcript.ask()) else { return };
+    let session = session.to_owned();
     s.conn.spawn(move |c| {
-        let result = c.get_feature(&feature).and_then(|d| Ok((d, c.conversation(&feature)?, c.profiles()?)));
-        Msg::Detail { feature, read, result }
+        let result = c.get_session(&session).and_then(|d| Ok((d, c.conversation(&session)?, c.profiles()?)));
+        Msg::Detail { session, read, result }
     });
 }
 
-fn load_changes(s: &mut State, feature: &str) {
-    let f = feature.to_owned();
-    s.conn.spawn(move |c| Msg::Changes { result: c.feature_changes(&f).map_err(err), feature: f });
-    load_artifacts(s, feature);
+fn load_changes(s: &mut State, session: &str) {
+    let f = session.to_owned();
+    s.conn.spawn(move |c| Msg::Changes { result: c.session_changes(&f).map_err(err), session: f });
+    load_artifacts(s, session);
 }
 
-fn load_artifacts(s: &mut State, feature: &str) {
-    let feature = feature.to_owned();
-    s.conn.spawn(move |c| Msg::Artifacts { result: c.feature_artifacts(&feature).map_err(err), feature });
+fn load_artifacts(s: &mut State, session: &str) {
+    let session = session.to_owned();
+    s.conn.spawn(move |c| Msg::Artifacts { result: c.session_artifacts(&session).map_err(err), session });
 }
 
-pub fn open_session(s: &mut State, feature: &str) {
+pub fn open_session(s: &mut State, session: &str) {
     page!(s).compose = None;
-    if page!(s).open.as_ref().is_some_and(|o| o.feature == feature) {
+    if page!(s).open.as_ref().is_some_and(|o| o.session == session) {
         return;
     }
     s.conn.release(home(s), Some("run"));
     // What the reader shows came from the conversation being left.
     s.reader.close();
-    page!(s).open = Some(Open::new(feature));
+    page!(s).open = Some(Open::new(session));
     crate::agent_command::load(s);
     page!(s).diff = drawer::changes::wrapped(DiffState::default());
-    load_detail(s, feature);
-    load_changes(s, feature);
+    load_detail(s, session);
+    load_changes(s, session);
     s.conn.spawn(|c| Msg::CanPublish(c.github_status().ok().map(|g| g.can_publish)));
 }
 
@@ -559,8 +559,8 @@ pub fn publish(s: &mut State) {
     }
     o.publishing = true;
     o.notes.clear();
-    let feature = o.feature.clone();
-    if s.conn.spawn(move |c| Msg::Published { result: c.publish_feature(&feature).map_err(err), feature }) {
+    let session = o.session.clone();
+    if s.conn.spawn(move |c| Msg::Published { result: c.publish_session(&session).map_err(err), session }) {
         s.toast("Creating the pull request.");
     } else if let Some(o) = page!(s).open.as_mut() {
         o.publishing = false;
@@ -674,29 +674,29 @@ pub fn send(s: &mut State) {
     };
     let named_agent = agent.as_ref().and_then(|(id, _)| profiles.iter().find(|p| &p.id == id)).map(|p| crate::telemetry::agent(&p.cli, &p.model));
     let thread = agent.is_some() && s.screen == Screen::Project;
-    let session = crate::pages::project::shown(&s.chat).map(|c| c.id.clone());
+    let chat = crate::pages::project::shown(&s.chat).map(|c| c.id.clone());
     let project = s.project.clone();
     let files = crate::attach::outgoing(s, crate::attach::Target::Session);
     let Some(o) = page!(s).open.as_mut() else { return };
     o.busy = true;
     o.problem = None;
-    let feature = o.feature.clone();
-    let spawned = match (agent, thread, session, project) {
-        (Some((id, name)), true, Some(session), Some(project)) => s.conn.spawn(move |c| {
-            let input = bento_client::NewChatThread { session, agent_profile_id: id, prompt: text, attachments: files };
+    let session = o.session.clone();
+    let spawned = match (agent, thread, chat, project) {
+        (Some((id, name)), true, Some(chat), Some(project)) => s.conn.spawn(move |c| {
+            let input = bento_client::NewChatThread { session: chat, agent_profile_id: id, prompt: text, attachments: files };
             let result = c.start_chat_thread(&project, &input).map_err(err);
             if result.is_ok() {
                 crate::telemetry::capture("thread_started", named_agent.unwrap_or_default());
             }
-            Msg::ThreadStarted { result, feature, typed, agent: name }
+            Msg::ThreadStarted { result, session, typed, agent: name }
         }),
         (Some(_), true, ..) => {
             page!(s).open.as_mut().expect("a session is open").problem = Some("This workstream is still starting. Send it again in a moment.".into());
             false
         }
         (agent, ..) => s.conn.spawn(move |c| Msg::Sent {
-            result: c.message_feature(&feature, &text, &files, agent.as_ref().map(|a| a.0.as_str())).map_err(err),
-            feature,
+            result: c.message_session(&session, &text, &files, agent.as_ref().map(|a| a.0.as_str())).map_err(err),
+            session,
             typed,
             text,
         }),
@@ -712,8 +712,8 @@ pub fn answer(s: &mut State, words: String) -> bool {
     let Some(o) = page!(s).open.as_mut().filter(|o| !o.busy) else { return false };
     o.busy = true;
     o.problem = None;
-    let feature = o.feature.clone();
-    let sent = s.conn.spawn(move |c| Msg::Answered { result: c.message_feature(&feature, &words, &[], None).map_err(err), feature, text: words });
+    let session = o.session.clone();
+    let sent = s.conn.spawn(move |c| Msg::Answered { result: c.message_session(&session, &words, &[], None).map_err(err), session, text: words });
     if !sent && let Some(o) = page!(s).open.as_mut() {
         o.busy = false;
     }
@@ -732,13 +732,13 @@ pub fn stop(s: &mut State, now: f64) {
     if does == StopDoes::Interrupt {
         o.turn.interrupt_sent = Some(now);
     }
-    let feature = o.feature.clone();
+    let session = o.session.clone();
     s.conn.spawn(move |c| {
         let result = match does {
             StopDoes::Interrupt => c.interrupt_run(&run).map(Some),
             _ => c.cancel_run(&run).map(|_| None),
         };
-        Msg::Stopped { feature, result: result.map_err(err) }
+        Msg::Stopped { session, result: result.map_err(err) }
     });
 }
 
@@ -803,7 +803,7 @@ pub fn apply(s: &mut State, m: Msg) {
                 refresh_list(s);
             }
         }
-        Msg::Detail { feature, read, .. } if page!(s).open.as_ref().is_none_or(|o| o.feature != feature || !o.transcript.current(read)) => {}
+        Msg::Detail { session, read, .. } if page!(s).open.as_ref().is_none_or(|o| o.session != session || !o.transcript.current(read)) => {}
         Msg::Detail { result: Err(e), .. } => {
             let Some(o) = page!(s).open.as_mut() else { return };
             o.transcript.loading = false;
@@ -832,9 +832,9 @@ pub fn apply(s: &mut State, m: Msg) {
             o.profiles = profiles;
             let newest = data::active_run(&detail, &conversation).map(|r| (r.id.clone(), r.agent_profile_id.clone(), r.continues));
             o.detail = Some(detail);
-            let (feature, asking) = (o.feature.clone(), newest.as_ref().map(|(run, ..)| run.clone()));
-            crate::screens::card::follow_session(s, &feature, asking.as_deref());
-            crate::skills::load_suggested(s, &feature);
+            let (session, asking) = (o.session.clone(), newest.as_ref().map(|(run, ..)| run.clone()));
+            crate::screens::card::follow_session(s, &session, asking.as_deref());
+            crate::skills::load_suggested(s, &session);
             let Some(o) = page!(s).open.as_mut() else { return };
             match newest {
                 Some((run, profile, continues)) => {
@@ -849,7 +849,7 @@ pub fn apply(s: &mut State, m: Msg) {
                 }
             }
         }
-        Msg::Changes { feature, .. } if page!(s).open.as_ref().is_none_or(|o| o.feature != feature) => {}
+        Msg::Changes { session, .. } if page!(s).open.as_ref().is_none_or(|o| o.session != session) => {}
         Msg::Changes { result, .. } => {
             let p = &mut page!(s);
             let Some(o) = p.open.as_mut() else { return };
@@ -865,7 +865,7 @@ pub fn apply(s: &mut State, m: Msg) {
                 Err(_) => o.changes = None,
             }
         }
-        Msg::Artifacts { feature, .. } if page!(s).open.as_ref().is_none_or(|o| o.feature != feature) => {}
+        Msg::Artifacts { session, .. } if page!(s).open.as_ref().is_none_or(|o| o.session != session) => {}
         Msg::Artifacts { result, .. } => {
             let Some(o) = page!(s).open.as_mut() else { return };
             // A failed refresh keeps the list on screen.
@@ -886,11 +886,11 @@ pub fn apply(s: &mut State, m: Msg) {
                     if let Some(live) = o.transcript.live.as_mut() {
                         model::push_recorded(&mut live.entries, &event, recorded_at.as_deref());
                     }
-                    let feature = o.feature.clone();
+                    let session = o.session.clone();
                     if matches!(event, AgentEvent::Media { .. }) {
-                        load_artifacts(s, &feature);
+                        load_artifacts(s, &session);
                     }
-                    crate::skills::on_event(s, &feature, &event);
+                    crate::skills::on_event(s, &session, &event);
                     crate::screens::card::session_event(s, &event);
                 }
                 RunUpdate::Delta(d) if d.channel == "text" => model::splice_draft(&mut o.transcript.draft, d.offset, &d.text),
@@ -898,16 +898,16 @@ pub fn apply(s: &mut State, m: Msg) {
                     o.turn.on_turn(turn);
                     // A held agent's run does not end with its turn, so what the turn committed is read here.
                     if turn == TurnState::Waiting {
-                        let feature = o.feature.clone();
-                        load_changes(s, &feature);
+                        let session = o.session.clone();
+                        load_changes(s, &session);
                     }
                 }
                 RunUpdate::Done { .. } => {
                     o.streaming = None;
-                    let feature = o.feature.clone();
+                    let session = o.session.clone();
                     s.conn.release(home(s), Some("run"));
-                    load_detail(s, &feature);
-                    load_changes(s, &feature);
+                    load_detail(s, &session);
+                    load_changes(s, &session);
                     refresh_list(s);
                 }
                 RunUpdate::Ended(e) => {
@@ -917,7 +917,7 @@ pub fn apply(s: &mut State, m: Msg) {
                 _ => {}
             }
         }
-        Msg::ThreadStarted { feature, .. } if page!(s).open.as_ref().is_none_or(|o| o.feature != feature) => {}
+        Msg::ThreadStarted { session, .. } if page!(s).open.as_ref().is_none_or(|o| o.session != session) => {}
         Msg::ThreadStarted { typed, agent, result, .. } => {
             let Some(o) = page!(s).open.as_mut() else { return };
             o.busy = false;
@@ -930,13 +930,13 @@ pub fn apply(s: &mut State, m: Msg) {
                     s.toast(format!("Started a thread on {agent}."));
                     crate::pages::project::refresh(s);
                     crate::data::refetch_board(s);
-                    crate::pages::project::open_thread(s, &started.feature_id);
+                    crate::pages::project::open_thread(s, &started.session_id);
                 }
                 Err(e) => o.problem = Some(e),
             }
         }
-        Msg::Sent { feature, .. } if page!(s).open.as_ref().is_none_or(|o| o.feature != feature) => {}
-        Msg::Sent { feature, typed, text, result } => {
+        Msg::Sent { session, .. } if page!(s).open.as_ref().is_none_or(|o| o.session != session) => {}
+        Msg::Sent { session, typed, text, result } => {
             let shown = result.is_ok().then(|| crate::attach::sent_line(s, crate::attach::Target::Session, text.clone()));
             if shown.is_some() {
                 crate::attach::clear(s, crate::attach::Target::Session);
@@ -944,12 +944,12 @@ pub fn apply(s: &mut State, m: Msg) {
                     o.composer.clear();
                 }
             }
-            took(s, &feature, shown.unwrap_or(text), result);
+            took(s, &session, shown.unwrap_or(text), result);
         }
-        Msg::Answered { feature, text, result } => answered(s, &feature, text, result),
-        Msg::PullStates { screen, feature, read_at, states } => {
+        Msg::Answered { session, text, result } => answered(s, &session, text, result),
+        Msg::PullStates { screen, session, read_at, states } => {
             let page = if screen == Screen::Project { &mut s.chat.page } else { &mut s.sessions };
-            if let Some(o) = page.open.as_mut().filter(|o| o.feature == feature && o.pulls_read_at == Some(read_at)) && let Some(states) = states {
+            if let Some(o) = page.open.as_mut().filter(|o| o.session == session && o.pulls_read_at == Some(read_at)) && let Some(states) = states {
                 o.pull_states = states;
             }
         }
@@ -958,8 +958,8 @@ pub fn apply(s: &mut State, m: Msg) {
                 o.can_publish = can;
             }
         }
-        Msg::Published { feature, result } => {
-            let open = page!(s).open.as_mut().filter(|o| o.feature == feature);
+        Msg::Published { session, result } => {
+            let open = page!(s).open.as_mut().filter(|o| o.session == session);
             let p = match result {
                 Ok(p) => p,
                 Err(e) => {
@@ -980,7 +980,7 @@ pub fn apply(s: &mut State, m: Msg) {
             if let Some(note) = crate::screens::card::pulls::publish_toast(&p) {
                 s.toast(note);
             }
-            if let Some(o) = page!(s).open.as_mut().filter(|o| o.feature == feature) {
+            if let Some(o) = page!(s).open.as_mut().filter(|o| o.session == session) {
                 o.publishing = false;
                 o.notes = crate::screens::card::pulls::publish_notes(&p);
                 // Merge rather than replace: a repository with no new commits is not in this answer.
@@ -990,19 +990,19 @@ pub fn apply(s: &mut State, m: Msg) {
                         d.pull_requests.push(bento_client::PullRequest { name: pr.name.clone(), number: pr.pr_number, url: pr.url.clone() });
                     }
                 }
-                load_detail(s, &feature);
+                load_detail(s, &session);
             }
             data::refetch_board(s);
         }
-        Msg::Stopped { feature, .. } if page!(s).open.as_ref().is_none_or(|o| o.feature != feature) => {}
-        Msg::Stopped { feature, result } => {
+        Msg::Stopped { session, .. } if page!(s).open.as_ref().is_none_or(|o| o.session != session) => {}
+        Msg::Stopped { session, result } => {
             let Some(o) = page!(s).open.as_mut() else { return };
             o.busy = false;
             match result {
                 Ok(Some(r)) if !r.interrupted => o.turn.interrupt_sent = None,
                 Ok(Some(_)) => {}
                 Ok(None) => {
-                    load_detail(s, &feature);
+                    load_detail(s, &session);
                     refresh_list(s);
                 }
                 Err(e) => {
@@ -1024,12 +1024,12 @@ pub fn apply(s: &mut State, m: Msg) {
                 },
             }
         }
-        Msg::Archived { feature, archived, result } => {
+        Msg::Archived { session, archived, result } => {
             if let Err(e) = result {
                 s.toast(e);
-            } else if !archived && let Some(o) = page!(s).open.as_ref().filter(|o| o.feature == feature) {
-                let feature = o.feature.clone();
-                load_detail(s, &feature);
+            } else if !archived && let Some(o) = page!(s).open.as_ref().filter(|o| o.session == session) {
+                let session = o.session.clone();
+                load_detail(s, &session);
             }
             refresh_list(s);
             load_archive(s);
@@ -1043,11 +1043,11 @@ pub fn apply(s: &mut State, m: Msg) {
                 Ok(started) => {
                     page!(s).compose = None;
                     refresh_list(s);
-                    open_session(s, &started.feature_id);
+                    open_session(s, &started.session_id);
                     if s.screen == Screen::Project {
-                        crate::pages::project::started(s, &started.feature_id);
+                        crate::pages::project::started(s, &started.session_id);
                         match (started.thread, agent) {
-                            (Some(bento_client::StartedThread { feature_id: Some(thread), .. }), Some(agent)) => {
+                            (Some(bento_client::StartedThread { session_id: Some(thread), .. }), Some(agent)) => {
                                 s.toast(format!("Started a thread on {agent}."));
                                 crate::data::refetch_board(s);
                                 crate::pages::project::open_thread(s, &thread);
@@ -1095,14 +1095,14 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         refresh_list(s);
         // The open card's run moved on the board: a new run, or one this page is not following.
         if let Some(o) = showing(s).open.as_ref()
-            && let Some(card) = s.card(&o.feature)
+            && let Some(card) = s.card(&o.session)
         {
             let following = o.streaming.is_some() && card.run_id == o.streaming;
             let known = card.run_id.as_deref() == o.latest_run().map(|r| r.id.as_str()) && card.run_status == o.latest_run().map(|r| r.status);
             if !following && !known {
-                let feature = o.feature.clone();
-                load_detail(s, &feature);
-                load_changes(s, &feature);
+                let session = o.session.clone();
+                load_detail(s, &session);
+                load_changes(s, &session);
             }
         }
         changed = true;
@@ -1123,8 +1123,8 @@ fn poll_pull_states(s: &mut State, tx: &mut Tx) {
         return;
     }
     let screen = s.screen;
-    let feature = o.feature.clone();
-    if s.conn.spawn(move |c| Msg::PullStates { screen, states: c.pull_request_status(&feature).ok(), feature, read_at }) {
+    let session = o.session.clone();
+    if s.conn.spawn(move |c| Msg::PullStates { screen, states: c.pull_request_status(&session).ok(), session, read_at }) {
         if let Some(o) = page!(s).open.as_mut() {
             o.pulls_read_at = Some(read_at);
         }
@@ -1231,13 +1231,13 @@ mod tests {
     use serde_json::json;
 
     fn run(status: &str, live: Option<bool>, role: Option<&str>) -> bento_client::AgentRun {
-        serde_json::from_value(json!({"id": "r", "featureId": "f", "agentProfileId": "a", "status": status, "liveSession": live, "role": role})).unwrap()
+        serde_json::from_value(json!({"id": "r", "sessionId": "f", "agentProfileId": "a", "status": status, "liveSession": live, "role": role})).unwrap()
     }
 
     fn open(cli: &str, r: bento_client::AgentRun) -> Open {
         let mut o = Open::new("f");
         o.profiles = serde_json::from_value(json!([{"id": "a", "name": "Agent", "cli": cli, "model": "m"}])).unwrap();
-        let mut d: FeatureDetail = serde_json::from_value(json!({"id": "f", "projectId": "p", "title": "t", "status": "active"})).unwrap();
+        let mut d: SessionDetail = serde_json::from_value(json!({"id": "f", "projectId": "p", "title": "t", "status": "active"})).unwrap();
         d.runs = vec![r];
         o.detail = Some(d);
         o
@@ -1329,7 +1329,7 @@ mod tests {
             serde_json::from_value::<Vec<bento_client::AgentTool>>(json!(list)).unwrap()
         };
         let session = |cli: &str, model: &str| {
-            json!({"featureId": "f", "title": "t", "runCount": 1, "latestRun": {"id": "r", "status": "succeeded", "agentProfileId": "a", "agentCli": cli, "agentModel": model}})
+            json!({"sessionId": "f", "title": "t", "runCount": 1, "latestRun": {"id": "r", "status": "succeeded", "agentProfileId": "a", "agentCli": cli, "agentModel": model}})
         };
         let mut s = State::new();
         s.screen = Screen::Sessions;

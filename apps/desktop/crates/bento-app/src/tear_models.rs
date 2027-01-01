@@ -1,7 +1,7 @@
 //! Tear models of the app's state, served to `tear test --host` (see `scripts/tear.sh`).
 //! Each drives the real reducers with the messages a server sends, in an order tear picks.
 
-use bento_client::{AgentDelta, AgentEvent, Client, Conversation, EventsPage, FeatureDetail, MessageRole, RunUpdate};
+use bento_client::{AgentDelta, AgentEvent, Client, Conversation, EventsPage, SessionDetail, MessageRole, RunUpdate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World, expect_eq, serve_tests};
@@ -20,15 +20,15 @@ fn on_card() -> State {
     s.phase = Phase::Ready;
     s.conn.client = Some(Client::new("http://127.0.0.1:1").expect("a client"));
     s.selected = Some(CARD.into());
-    s.transcript = Transcript { feature: CARD.into(), ..Transcript::default() };
+    s.transcript = Transcript { session: CARD.into(), ..Transcript::default() };
     drawer::selected(&mut s);
     s
 }
 
-fn detail(run_status: &str) -> FeatureDetail {
+fn detail(run_status: &str) -> SessionDetail {
     serde_json::from_value(json!({
         "id": CARD, "projectId": "p", "title": "Card", "status": "active",
-        "runs": [{"id": RUN, "featureId": CARD, "agentProfileId": "a", "status": run_status}],
+        "runs": [{"id": RUN, "sessionId": CARD, "agentProfileId": "a", "status": run_status}],
     }))
     .expect("a card")
 }
@@ -40,7 +40,7 @@ fn conversation(blocks: Value) -> Conversation {
 /// Answers the card's newest conversation read.
 fn answer_detail(s: &mut State, run_status: &str, blocks: Value) {
     let read = s.transcript.ask();
-    data::apply(s, Msg::Detail { feature: CARD.into(), read, result: Ok((detail(run_status), conversation(blocks))) });
+    data::apply(s, Msg::Detail { session: CARD.into(), read, result: Ok((detail(run_status), conversation(blocks))) });
 }
 
 fn info(id: &str, description: &str, host: &str, max_steps: u32) -> TestInfo {
@@ -248,7 +248,7 @@ impl Host for PagingHost {
                 let before = out.remove(0);
                 let events = (1..before).map(|seq| AgentEvent::from_value(line(seq))).collect();
                 let page = EventsPage { events, recorded_at: Vec::new(), first_seq: Some(1), earlier: 0 };
-                data::apply(s, Msg::Review(drawer::Msg::Earlier { feature: CARD.into(), run: RUN.into(), result: Ok(page) }));
+                data::apply(s, Msg::Review(drawer::Msg::Earlier { session: CARD.into(), run: RUN.into(), result: Ok(page) }));
             }
         }
         Ok(())
@@ -363,10 +363,10 @@ impl Host for ComposerHost {
                 if out.is_empty() {
                     return Ok(());
                 }
-                let (feature, text) = out.remove(0);
+                let (session, text) = out.remove(0);
                 delivered.push(text.clone());
                 let result = serde_json::from_value(json!({"queued": true})).map_err(|e| e.to_string());
-                data::apply(s, Msg::Sent { feature, text, result });
+                data::apply(s, Msg::Sent { session, text, result });
             }
         }
         Ok(())
@@ -461,7 +461,7 @@ impl Host for WindowsHost {
             WindowAction::Ask { window } => {
                 if s.enter(window) {
                     let bus = s.conn.bus.clone();
-                    bus.send(Msg::Acted { feature: "x".into(), result: Err(format!("for window {window}")) });
+                    bus.send(Msg::Acted { session: "x".into(), result: Err(format!("for window {window}")) });
                 }
             }
             WindowAction::Drain => {

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bento_client::{
-    AgentEvent, Board, BoardEvent, BoardUpdate, Client, Conversation, FeatureDetail, MessageRole,
+    AgentEvent, Board, BoardEvent, BoardUpdate, Client, Conversation, SessionDetail, MessageRole,
     Project, RunStatus, RunUpdate, StreamHandle,
 };
 use rune::Waker;
@@ -24,12 +24,12 @@ pub enum Msg {
     ProjectCreated(Result<Project, String>),
     Board { project: String, result: Result<Board, String> },
     BoardStream { project: String, update: BoardUpdate },
-    Detail { feature: String, read: u64, result: Result<(FeatureDetail, Conversation), String> },
+    Detail { session: String, read: u64, result: Result<(SessionDetail, Conversation), String> },
     RunStream { run: String, update: RunUpdate },
-    Acted { feature: String, result: Result<(), String> },
-    Sent { feature: String, text: String, result: Result<bento_client::MessageResult, String> },
+    Acted { session: String, result: Result<(), String> },
+    Sent { session: String, text: String, result: Result<bento_client::MessageResult, String> },
     /// A message a part of a view sent (`view::answer`), which the composer never held.
-    Answered { feature: String, text: String, result: Result<bento_client::MessageResult, String> },
+    Answered { session: String, text: String, result: Result<bento_client::MessageResult, String> },
     Sessions(sessions::Msg),
     Reader(crate::reader::Msg),
     Project(crate::pages::project::Msg),
@@ -463,8 +463,8 @@ pub fn select_card(s: &mut State, id: &str) {
     s.selected = Some(id.to_owned());
     // The card's drawer shares its place with the browser and the reader.
     crate::browser::uncover(s);
-    if s.transcript.feature != id {
-        s.transcript = Transcript { feature: id.to_owned(), loading: true, ..Transcript::default() };
+    if s.transcript.session != id {
+        s.transcript = Transcript { session: id.to_owned(), loading: true, ..Transcript::default() };
         s.conn.here().run_stream = None;
     }
     load_detail(s);
@@ -473,11 +473,11 @@ pub fn select_card(s: &mut State, id: &str) {
 }
 
 fn load_detail(s: &mut State) {
-    let (Some(c), Some(feature)) = (s.conn.client.clone(), s.selected.clone()) else { return };
+    let (Some(c), Some(session)) = (s.conn.client.clone(), s.selected.clone()) else { return };
     let read = s.transcript.ask();
     s.conn.bus.spawn(move || {
-        let result = c.get_feature(&feature).and_then(|d| Ok((d, c.conversation(&feature)?))).map_err(err);
-        Msg::Detail { feature, read, result }
+        let result = c.get_session(&session).and_then(|d| Ok((d, c.conversation(&session)?))).map_err(err);
+        Msg::Detail { session, read, result }
     });
 }
 
@@ -502,14 +502,14 @@ pub enum Action {
     Stop { run: String },
 }
 
-pub fn act(s: &mut State, feature: &str, action: Action) {
+pub fn act(s: &mut State, session: &str, action: Action) {
     let Some(c) = s.conn.client.clone() else { return };
     s.busy = true;
-    let feature = feature.to_owned();
+    let session = session.to_owned();
     s.conn.bus.spawn(move || {
-        let f = &feature;
+        let f = &session;
         let result = match action {
-            Action::MoveToLane { lane: LaneKind::Completed, .. } => c.finish_feature(f).map(drop),
+            Action::MoveToLane { lane: LaneKind::Completed, .. } => c.finish_session(f).map(drop),
             Action::MoveToLane { lane, reopen } => (|| {
                 let stage = match &lane {
                     LaneKind::Stage(id) => Some(id.as_str()),
@@ -518,25 +518,25 @@ pub fn act(s: &mut State, feature: &str, action: Action) {
                 // File it before reopening so it appears directly in the chosen lane.
                 c.set_lane(f, stage)?;
                 if reopen {
-                    c.reopen_feature(f)?;
+                    c.reopen_session(f)?;
                 }
                 Ok(())
             })(),
-            Action::Reopen => c.reopen_feature(f).map(drop),
+            Action::Reopen => c.reopen_session(f).map(drop),
             Action::Stop { run } => c.cancel_run(&run).map(drop),
         };
-        Msg::Acted { feature, result: result.map_err(err) }
+        Msg::Acted { session, result: result.map_err(err) }
     });
 }
 
-pub fn move_to_lane(s: &mut State, feature: &str, dest: &LaneKind) {
+pub fn move_to_lane(s: &mut State, session: &str, dest: &LaneKind) {
     if s.busy || !s.lanes.iter().any(|lane| &lane.kind == dest) {
         return;
     }
-    let Some(source) = s.lane_of(feature) else { return };
+    let Some(source) = s.lane_of(session) else { return };
     if &source.kind != dest {
         let reopen = source.kind == LaneKind::Completed;
-        act(s, feature, Action::MoveToLane { lane: dest.clone(), reopen });
+        act(s, session, Action::MoveToLane { lane: dest.clone(), reopen });
     }
 }
 
@@ -544,28 +544,28 @@ pub fn move_to_lane(s: &mut State, feature: &str, dest: &LaneKind) {
 pub fn send_message(s: &mut State) {
     let text = s.composer.text.trim().to_owned();
     let files = crate::attach::outgoing(s, crate::attach::Target::Card);
-    let (Some(c), Some(feature)) = (s.conn.client.clone(), s.selected.clone()) else { return };
+    let (Some(c), Some(session)) = (s.conn.client.clone(), s.selected.clone()) else { return };
     if (text.is_empty() && files.is_empty()) || s.transcript.sending {
         return;
     }
     s.transcript.sending = true;
     s.conn.bus.spawn(move || {
-        let result = c.message_feature(&feature, &text, &files, None).map_err(err);
-        Msg::Sent { feature, text, result }
+        let result = c.message_session(&session, &text, &files, None).map_err(err);
+        Msg::Sent { session, text, result }
     });
 }
 
 /// Sends `words` to the open card as the person's message, leaving the composer as it is.
 /// False when nothing was sent.
 pub fn answer(s: &mut State, words: String) -> bool {
-    let (Some(c), Some(feature)) = (s.conn.client.clone(), s.selected.clone()) else { return false };
+    let (Some(c), Some(session)) = (s.conn.client.clone(), s.selected.clone()) else { return false };
     if s.transcript.sending {
         return false;
     }
     s.transcript.sending = true;
     s.conn.bus.spawn(move || {
-        let result = c.message_feature(&feature, &words, &[], None).map_err(err);
-        Msg::Answered { feature, text: words, result }
+        let result = c.message_session(&session, &words, &[], None).map_err(err);
+        Msg::Answered { session, text: words, result }
     });
     true
 }
@@ -671,8 +671,8 @@ pub(crate) fn apply(s: &mut State, m: Msg) {
         }
         Msg::BoardStream { project, .. } if s.project.as_deref() != Some(&project) => {}
         Msg::BoardStream { update, .. } => match update {
-            BoardUpdate::Event(BoardEvent::RunOutput { feature_id, text: Some(text), .. }) => {
-                if let Some(c) = s.lanes.iter_mut().flat_map(|l| l.cards.iter_mut()).find(|c| c.id == feature_id) {
+            BoardUpdate::Event(BoardEvent::RunOutput { session_id, text: Some(text), .. }) => {
+                if let Some(c) = s.lanes.iter_mut().flat_map(|l| l.cards.iter_mut()).find(|c| c.id == session_id) {
                     c.note = text;
                 }
             }
@@ -682,7 +682,7 @@ pub(crate) fn apply(s: &mut State, m: Msg) {
             }
             BoardUpdate::Ended(e) => s.toast(err(e)),
         },
-        Msg::Detail { feature, read, .. } if s.selected.as_deref() != Some(&feature) || !s.transcript.current(read) => {}
+        Msg::Detail { session, read, .. } if s.selected.as_deref() != Some(&session) || !s.transcript.current(read) => {}
         Msg::Detail { result: Err(e), .. } => {
             s.transcript.loading = false;
             s.toast(e);
@@ -741,7 +741,7 @@ pub(crate) fn apply(s: &mut State, m: Msg) {
                 _ => {}
             }
         }
-        Msg::Sent { feature, text, result } if s.selected.as_deref() != Some(&feature) || s.transcript.feature != feature => {
+        Msg::Sent { session, text, result } if s.selected.as_deref() != Some(&session) || s.transcript.session != session => {
             // The composer is the desk's, not the card's: what one card took must not wait in it for the next.
             if result.is_ok() && s.composer.text.trim() == text {
                 s.composer.clear();
@@ -768,7 +768,7 @@ pub(crate) fn apply(s: &mut State, m: Msg) {
                 Err(e) => s.toast(e),
             }
         }
-        Msg::Answered { feature, .. } if s.selected.as_deref() != Some(&feature) || s.transcript.feature != feature => {}
+        Msg::Answered { session, .. } if s.selected.as_deref() != Some(&session) || s.transcript.session != session => {}
         Msg::Answered { text, result, .. } => {
             s.transcript.sending = false;
             match result {
@@ -789,12 +789,12 @@ pub(crate) fn apply(s: &mut State, m: Msg) {
                 }
             }
         }
-        Msg::Acted { feature, result } => {
+        Msg::Acted { session, result } => {
             s.busy = false;
             match result {
                 Ok(()) => {
                     refetch_board(s);
-                    if s.selected.as_deref() == Some(&feature) {
+                    if s.selected.as_deref() == Some(&session) {
                         load_detail(s);
                     }
                 }
@@ -823,7 +823,7 @@ pub(crate) fn apply(s: &mut State, m: Msg) {
 
 /// The card's run to stream. A run that ended between the card read and the
 /// conversation read is in the conversation already, and streaming it would draw it twice.
-pub fn active_run<'a>(detail: &'a FeatureDetail, conversation: &Conversation) -> Option<&'a bento_client::AgentRun> {
+pub fn active_run<'a>(detail: &'a SessionDetail, conversation: &Conversation) -> Option<&'a bento_client::AgentRun> {
     detail.runs.first().filter(|r| r.status.is_active() && !conversation.blocks.iter().any(|b| b.run_id == r.id))
 }
 
@@ -847,7 +847,7 @@ mod tests {
     use std::net::TcpListener;
     use std::time::Duration;
 
-    fn detail(runs: serde_json::Value) -> FeatureDetail {
+    fn detail(runs: serde_json::Value) -> SessionDetail {
         serde_json::from_value(serde_json::json!({"id": "f", "projectId": "p", "title": "Card", "status": "active", "runs": runs})).unwrap()
     }
 
@@ -857,7 +857,7 @@ mod tests {
 
     fn on_card(s: &mut State) {
         s.selected = Some("f".into());
-        s.transcript = Transcript { feature: "f".into(), ..Transcript::default() };
+        s.transcript = Transcript { session: "f".into(), ..Transcript::default() };
     }
 
     /// Answers every request with one status and body, as the server would.
@@ -990,7 +990,7 @@ mod tests {
     #[test]
     fn a_refused_message_stays_in_the_composer_and_is_not_drawn_as_sent() {
         let mut s = State::new();
-        s.conn.client = Some(Client::new(&server(409, r#"{"error":"feature is done; reopen it first"}"#)).unwrap());
+        s.conn.client = Some(Client::new(&server(409, r#"{"error":"session is done; reopen it first"}"#)).unwrap());
         on_card(&mut s);
         s.composer = rune::TextEdit::new("one more thing");
         send_message(&mut s);
@@ -1009,15 +1009,15 @@ mod tests {
         let older = s.transcript.ask();
         let newer = s.transcript.ask();
         let after = conversation(serde_json::json!({"blocks": [], "pending": []}));
-        apply(&mut s, Msg::Detail { feature: "f".into(), read: newer, result: Ok((detail(serde_json::json!([])), after)) });
+        apply(&mut s, Msg::Detail { session: "f".into(), read: newer, result: Ok((detail(serde_json::json!([])), after)) });
         let before = conversation(serde_json::json!({"blocks": [], "pending": [{"id": "m", "text": "fix the header", "status": "queued"}]}));
-        apply(&mut s, Msg::Detail { feature: "f".into(), read: older, result: Ok((detail(serde_json::json!([])), before)) });
+        apply(&mut s, Msg::Detail { session: "f".into(), read: older, result: Ok((detail(serde_json::json!([])), before)) });
         assert!(s.transcript.waiting().is_empty(), "the older read still had the message waiting");
     }
 
     #[test]
     fn a_run_that_ended_between_the_two_reads_is_not_streamed_again() {
-        let running = detail(serde_json::json!([{"id": "r1", "featureId": "f", "agentProfileId": "a", "status": "running"}]));
+        let running = detail(serde_json::json!([{"id": "r1", "sessionId": "f", "agentProfileId": "a", "status": "running"}]));
         let ended = conversation(serde_json::json!({"blocks": [{"runId": "r1", "agentName": "Engineer", "status": "succeeded", "events": []}], "pending": []}));
         assert!(active_run(&running, &ended).is_none());
         let still = conversation(serde_json::json!({"blocks": [], "pending": []}));
@@ -1034,11 +1034,11 @@ mod tests {
         let second = s.add_window(crate::state::Desk::new());
         s.selected = Some("f1".into());
         s.transcript.sending = true;
-        s.transcript.feature = "f1".into();
+        s.transcript.session = "f1".into();
         s.enter(0);
         s.transcript.sending = true;
-        s.transcript.feature = "f1".into();
-        bus.send(Msg::Sent { feature: "f1".into(), text: "hi".into(), result: Err("refused".into()) });
+        s.transcript.session = "f1".into();
+        bus.send(Msg::Sent { session: "f1".into(), text: "hi".into(), result: Err("refused".into()) });
         s.enter(second);
         drain(&mut s);
         assert_eq!(s.window(), second, "draining leaves the current window current");
@@ -1055,7 +1055,7 @@ mod tests {
         let second = s.add_window(crate::state::Desk::new());
         let bus = s.conn.bus.clone();
         s.remove_window(second);
-        bus.send(Msg::Acted { feature: "f1".into(), result: Err("gone".into()) });
+        bus.send(Msg::Acted { session: "f1".into(), result: Err("gone".into()) });
         drain(&mut s);
         assert!(s.toasts.is_empty());
     }

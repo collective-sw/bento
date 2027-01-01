@@ -170,8 +170,8 @@ fn element(e: &Element, at: u64, c: &Ctx) -> El {
         Tag::Copy if e.raw().is_some_and(|text| !text.trim().is_empty()) => actions::copy(said(e, "label").as_deref(), e.raw().unwrap_or_default(), at, c.around.copied.as_deref(), t, c.k),
         Tag::Open if e.text("file").is_some_and(|file| !file.trim().is_empty()) => {
             let line = e.number("line").map(|n| n as usize);
-            let feature = c.around.feature.clone().filter(|_| !e.open);
-            actions::open(e.text("file").unwrap_or_default().trim(), line, e.raw(), feature, t)
+            let session = c.around.session.clone().filter(|_| !e.open);
+            actions::open(e.text("file").unwrap_or_default().trim(), line, e.raw(), session, t)
         }
         Tag::Image => {
             let (src, alt) = (said(e, "src").unwrap_or_default(), said(e, "alt"));
@@ -365,7 +365,7 @@ mod tests {
                 let read = bento_view::parse(part).unwrap();
                 for (streaming, answers) in [(true, true), (false, true), (false, false)] {
                     let turn = crate::view::act::Turn { answered: None, latest: true, quiet: true };
-                    let around = crate::view::Around { home: crate::view::Home::Session, answers, turn, feature: answers.then(|| "f".to_owned()), copied: None, pictures: Vec::new() };
+                    let around = crate::view::Around { home: crate::view::Home::Session, answers, turn, session: answers.then(|| "f".to_owned()), copied: None, pictures: Vec::new() };
                     view(&read, part, 7, &Ctx { t: &t, k: &k, shown: &shown, around: &around, streaming, live: None });
                 }
             }

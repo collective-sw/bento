@@ -49,7 +49,7 @@ export interface PlanState {
    * Per card usage this billing month. When absent, the console rolls it up
    * from runs since periodStart.
    */
-  usageByFeature?: { featureId: string; title: string; agentHours: number }[];
+  usageBySession?: { sessionId: string; title: string; agentHours: number }[];
   /**
    * Sent by the billing module. Absent, the console falls back to the
    * server's own gate.

@@ -119,7 +119,7 @@ impl Asked {
 
 #[derive(Default)]
 pub struct Questions {
-    pub feature: String,
+    pub session: String,
     /// The run asking; None when nothing is running.
     pub run: Option<String>,
     pub list: Vec<Asked>,
@@ -140,10 +140,10 @@ fn asked_mut<'a>(s: &'a mut State, place: Place, id: &str) -> Option<&'a mut Ask
 }
 
 /// Follows a card's newest run: questions are asked only while one is running.
-pub fn follow(s: &mut State, place: Place, feature: &str, run: Option<&str>) {
+pub fn follow(s: &mut State, place: Place, session: &str, run: Option<&str>) {
     let Some(q) = questions_mut(s, place) else { return };
-    if q.feature != feature || q.run.as_deref() != run {
-        *q = Questions { feature: feature.to_owned(), run: run.map(str::to_owned), ..Questions::default() };
+    if q.session != session || q.run.as_deref() != run {
+        *q = Questions { session: session.to_owned(), run: run.map(str::to_owned), ..Questions::default() };
         note_asking(s, place);
     }
     if run.is_some() {
@@ -177,13 +177,13 @@ pub fn refresh(s: &mut State, place: Place) {
 
 fn note_asking(s: &mut State, place: Place) {
     let Some(q) = questions_mut(s, place) else { return };
-    let (feature, open) = (q.feature.clone(), !q.list.is_empty());
-    if feature.is_empty() {
+    let (session, open) = (q.session.clone(), !q.list.is_empty());
+    if session.is_empty() {
         return;
     }
-    s.card.asking.retain(|f| f != &feature);
+    s.card.asking.retain(|f| f != &session);
     if open {
-        s.card.asking.push(feature);
+        s.card.asking.push(session);
     }
 }
 

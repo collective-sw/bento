@@ -1,8 +1,8 @@
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { agentRuns, features, pullRequestUpdates, repositories } from "@bento/db";
+import { agentRuns, sessions, pullRequestUpdates, repositories } from "@bento/db";
 import type { AppContext } from "../context.js";
-import { featurePullRequestTargets } from "../feature-prs.js";
-import { childCardsFor, childCount, MAX_CHILDREN_PER_CARD, parentRefusal } from "../feature-tree.js";
+import { sessionPullRequestTargets } from "../session-prs.js";
+import { childCardsFor, childCount, MAX_CHILDREN_PER_CARD, parentRefusal } from "../session-tree.js";
 import { githubConnectionFor } from "../github.js";
 import { cardBranch, workBranch } from "../orchestrator/branch-rotation.js";
 import { queueLinearIssueCreate } from "../orchestrator/linear-sync.js";
@@ -11,7 +11,7 @@ import type { ResolvedGrant } from "./grants.js";
 
 /**
  * Bento's own MCP server: a virtual server id the gateway answers itself. The
- * run's own feature is the only card it can touch, and who and where come
+ * run's own session is the only card it can touch, and who and where come
  * from the grant, never the agent. Cards cannot be updated or deleted, and
  * children are filed but never started.
  */
@@ -187,14 +187,14 @@ function say(text: string, failed = false): { content: { type: "text"; text: str
 }
 
 /** The card the grant's run is working. No tool takes a card id. */
-async function runFeature(ctx: AppContext, grant: ResolvedGrant) {
+async function runSession(ctx: AppContext, grant: ResolvedGrant) {
   const [row] = await ctx.db
-    .select({ feature: features })
+    .select({ session: sessions })
     .from(agentRuns)
-    .innerJoin(features, eq(features.id, agentRuns.featureId))
+    .innerJoin(sessions, eq(sessions.id, agentRuns.sessionId))
     .where(eq(agentRuns.id, grant.runId))
     .limit(1);
-  return row?.feature ?? null;
+  return row?.session ?? null;
 }
 
 async function createCard(ctx: AppContext, grant: ResolvedGrant, args: Record<string, unknown>) {
@@ -206,7 +206,7 @@ async function createCard(ctx: AppContext, grant: ResolvedGrant, args: Record<st
     return say(`Descriptions are at most ${MAX_DESCRIPTION} characters. Nothing was created.`, true);
   }
 
-  const parent = await runFeature(ctx, grant);
+  const parent = await runSession(ctx, grant);
   // The card was deleted mid-run, so there is nothing to parent to.
   if (!parent) return say("The session this run belongs to no longer exists, so nothing was created.", true);
 
@@ -214,7 +214,7 @@ async function createCard(ctx: AppContext, grant: ResolvedGrant, args: Record<st
   if (refusal) return say(`No session was created: ${refusal}.`, true);
 
   const [child] = await ctx.db
-    .insert(features)
+    .insert(sessions)
     .values({
       projectId: parent.projectId,
       pipelineId: parent.pipelineId,
@@ -226,7 +226,7 @@ async function createCard(ctx: AppContext, grant: ResolvedGrant, args: Record<st
   if (!child) return say("The session could not be saved. Try once more.", true);
 
   /**
-   * As POST /api/features: count, mirror to Linear, notify boards. The insert
+   * As POST /api/sessions: count, mirror to Linear, notify boards. The insert
    * has committed (the gateway runs outside the tenant transaction). The
    * child is never started here.
    */
@@ -242,7 +242,7 @@ async function createCard(ctx: AppContext, grant: ResolvedGrant, args: Record<st
     },
   });
   await queueLinearIssueCreate(ctx, child);
-  ctx.bus.emitBoardEvent({ type: "feature_updated", projectId: child.projectId, featureId: child.id });
+  ctx.bus.emitBoardEvent({ type: "session_updated", projectId: child.projectId, sessionId: child.id });
 
   const left = MAX_CHILDREN_PER_CARD - (await childCount(ctx.db, parent.id));
   return say(
@@ -255,7 +255,7 @@ async function createCard(ctx: AppContext, grant: ResolvedGrant, args: Record<st
 }
 
 async function listChildCards(ctx: AppContext, grant: ResolvedGrant) {
-  const parent = await runFeature(ctx, grant);
+  const parent = await runSession(ctx, grant);
   if (!parent) return say("The session this run belongs to no longer exists.", true);
   const children = await childCardsFor(ctx.db, parent.id);
   if (children.length === 0) return say("This session has not been split. No parts exist yet.");
@@ -294,18 +294,18 @@ async function resolveRepositories(
  */
 async function applyNow(
   ctx: AppContext,
-  feature: typeof features.$inferSelect,
+  session: typeof sessions.$inferSelect,
   what: string,
   rowIds: string[],
   branch: string,
 ): Promise<string> {
   const publisher = await githubConnectionFor(ctx);
   // Only the card's own branch has pull requests; a follow-up branch gets its first at its publish.
-  const targets = publisher && branch === cardBranch(feature) ? await featurePullRequestTargets(ctx.db, feature) : [];
+  const targets = publisher && branch === cardBranch(session) ? await sessionPullRequestTargets(ctx.db, session) : [];
   const applied =
     publisher && targets.length > 0
       ? await applyPendingPullRequestUpdates(ctx.db, publisher, {
-          featureId: feature.id,
+          sessionId: session.id,
           branch,
           targets: targets.map((t) => ({ name: t.name, repoUrl: t.repoUrl, prNumber: t.number, url: t.url })),
         })
@@ -345,11 +345,11 @@ async function setPullRequest(ctx: AppContext, grant: ResolvedGrant, args: Recor
     return say(`A pull request description is at most ${MAX_PR_BODY} characters. Nothing was set.`, true);
   }
 
-  const feature = await runFeature(ctx, grant);
-  if (!feature) return say("The session this run belongs to no longer exists, so nothing was set.", true);
-  const repos = await resolveRepositories(ctx, feature.projectId, args.repository);
+  const session = await runSession(ctx, grant);
+  if (!session) return say("The session this run belongs to no longer exists, so nothing was set.", true);
+  const repos = await resolveRepositories(ctx, session.projectId, args.repository);
   if (!repos.ok) return say(`Nothing was set: ${repos.reason}.`, true);
-  const branch = workBranch(feature);
+  const branch = workBranch(session);
 
   // A second call before the first is applied amends it: parts given again
   // replace, parts left out stay.
@@ -384,8 +384,8 @@ async function setPullRequest(ctx: AppContext, grant: ResolvedGrant, args: Recor
       .insert(pullRequestUpdates)
       .values({
         runId: grant.runId,
-        featureId: feature.id,
-        organizationId: feature.organizationId,
+        sessionId: session.id,
+        organizationId: session.organizationId,
         repository,
         branch,
         kind: "description",
@@ -397,7 +397,7 @@ async function setPullRequest(ctx: AppContext, grant: ResolvedGrant, args: Recor
   }
 
   const what = title && body ? "the pull request title and description" : title ? "the pull request title" : "the pull request description";
-  return say(await applyNow(ctx, feature, what, rowIds, branch));
+  return say(await applyNow(ctx, session, what, rowIds, branch));
 }
 
 async function addPullRequestComment(ctx: AppContext, grant: ResolvedGrant, args: Record<string, unknown>) {
@@ -407,19 +407,19 @@ async function addPullRequestComment(ctx: AppContext, grant: ResolvedGrant, args
     return say(`A comment is at most ${MAX_PR_BODY} characters. Nothing was posted.`, true);
   }
 
-  const feature = await runFeature(ctx, grant);
-  if (!feature) return say("The session this run belongs to no longer exists, so nothing was posted.", true);
-  const repos = await resolveRepositories(ctx, feature.projectId, args.repository);
+  const session = await runSession(ctx, grant);
+  if (!session) return say("The session this run belongs to no longer exists, so nothing was posted.", true);
+  const repos = await resolveRepositories(ctx, session.projectId, args.repository);
   if (!repos.ok) return say(`Nothing was posted: ${repos.reason}.`, true);
-  const branch = cardBranch(feature);
+  const branch = cardBranch(session);
 
   const rows = await ctx.db
     .insert(pullRequestUpdates)
     .values(
       repos.repositories.map((repository) => ({
         runId: grant.runId,
-        featureId: feature.id,
-        organizationId: feature.organizationId,
+        sessionId: session.id,
+        organizationId: session.organizationId,
         repository,
         branch,
         kind: "comment" as const,
@@ -428,5 +428,5 @@ async function addPullRequestComment(ctx: AppContext, grant: ResolvedGrant, args
     )
     .returning({ id: pullRequestUpdates.id });
 
-  return say(await applyNow(ctx, feature, "the comment", rows.map((r) => r.id), branch));
+  return say(await applyNow(ctx, session, "the comment", rows.map((r) => r.id), branch));
 }

@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::client::{Client, encode};
 use crate::error::Result;
-use crate::types::{BrowserChoice, AgentRun, Feature, RunStatus};
+use crate::types::{BrowserChoice, AgentRun, Session, RunStatus};
 
 fn lenient_f64<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<f64>, D::Error> {
     Ok(match Option::<Value>::deserialize(d)? {
@@ -44,7 +44,7 @@ pub struct SessionRun {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectSession {
-    pub feature_id: String,
+    pub session_id: String,
     pub title: String,
     /// None when no run reported a cost, which is not zero.
     #[serde(default, deserialize_with = "lenient_f64")]
@@ -82,7 +82,7 @@ pub struct NewSession {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartedSession {
-    pub feature_id: String,
+    pub session_id: String,
     pub run: AgentRun,
     /// A new workstream whose first message named an agent: the thread it started, or why not.
     #[serde(default)]
@@ -92,7 +92,7 @@ pub struct StartedSession {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartedThread {
-    pub feature_id: Option<String>,
+    pub session_id: Option<String>,
     pub error: Option<String>,
 }
 
@@ -123,7 +123,7 @@ pub struct RepositoryChanges {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FeatureChanges {
+pub struct SessionChanges {
     #[serde(default)]
     pub branch: Option<String>,
     #[serde(default)]
@@ -146,12 +146,12 @@ impl Client {
     }
 
     /// Takes a conversation out of the Sessions list. Refused while its agent is working.
-    pub fn archive_session(&self, feature_id: &str) -> Result<Feature> {
-        self.post_empty(&format!("/api/features/{}/archive", encode(feature_id)))
+    pub fn archive_session(&self, session_id: &str) -> Result<Session> {
+        self.post_empty(&format!("/api/sessions/{}/archive", encode(session_id)))
     }
 
-    pub fn unarchive_session(&self, feature_id: &str) -> Result<Feature> {
-        self.post_empty(&format!("/api/features/{}/unarchive", encode(feature_id)))
+    pub fn unarchive_session(&self, session_id: &str) -> Result<Session> {
+        self.post_empty(&format!("/api/sessions/{}/unarchive", encode(session_id)))
     }
 
     /// Starts an agent with no stage: a session in the backlog and its first run.
@@ -159,8 +159,8 @@ impl Client {
         self.post(&format!("/api/projects/{}/sessions", encode(project_id)), Some(input))
     }
 
-    pub fn feature_changes(&self, feature_id: &str) -> Result<FeatureChanges> {
-        self.get(&format!("/api/features/{}/changes", encode(feature_id)))
+    pub fn session_changes(&self, session_id: &str) -> Result<SessionChanges> {
+        self.get(&format!("/api/sessions/{}/changes", encode(session_id)))
     }
 }
 
@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn sessions_decode_with_string_costs_and_missing_agents() {
         let body = serde_json::json!({"sessions": [{
-            "featureId": "f", "title": "T", "runCount": 2, "totalCostUsd": "0.42",
+            "sessionId": "f", "title": "T", "runCount": 2, "totalCostUsd": "0.42",
             "latestRun": {"id": "r", "status": "running", "agentProfileId": "a", "queuedAt": "2026-11-27T10:00:00.000Z",
                 "startedAt": null, "endedAt": null, "costUsd": null, "agentName": null}
         }]});

@@ -59,7 +59,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, layer: &mut Vec
     }
     let main = match (&p.page.open, &p.page.compose) {
         (Some(o), _) => {
-            let title = o.detail.as_ref().map_or_else(|| super::shown(p).map_or(String::new(), |x| x.title.clone()), |d| d.feature.title.clone());
+            let title = o.detail.as_ref().map_or_else(|| super::shown(p).map_or(String::new(), |x| x.title.clone()), |d| d.session.title.clone());
             let switcher = chat_switcher(s, chat, title, t, k, layer);
             let model = coordinator_model(s, t, k, layer);
             session_with(s, o, model, Some(switcher), t, k, layer)
@@ -200,7 +200,7 @@ fn chat_switcher(s: &State, chat: &ProjectChat, title: String, t: &Tokens, k: &K
         menu = menu.separator_keyed("chat-menu-divider");
     }
     for x in &chat.sessions {
-        let feature = x.feature_id.clone();
+        let session = x.session_id.clone();
         let working = x.run.as_ref().is_some_and(|r| !r.status.is_terminal());
         let when = x.last_activity_at.as_deref().map(|at| ago(at, now)).unwrap_or_default();
         let detail = match &x.agent {
@@ -212,7 +212,7 @@ fn chat_switcher(s: &State, chat: &ProjectChat, title: String, t: &Tokens, k: &K
             .key(format!("chat-menu-{}", x.id))
             .checked(shown == Some(x.id.as_str()))
             .lead(orb(if working { metal::CHROME } else { metal::GUNMETAL }, if working { 1.0 } else { 0.0 }, 14.0))
-            .on_select(move |s: &mut State| super::open_chat(s, &feature));
+            .on_select(move |s: &mut State| super::open_chat(s, &session));
         if !detail.is_empty() {
             item = item.description(detail);
         }
@@ -512,7 +512,7 @@ fn pull_row(pr: &ProjectPull, p: &super::PageState, now: i64, t: &Tokens, k: &Ki
         facts = facts.child(label("·", 11.5, 400.0, t.dim)).child(label(words, 11.5, 450.0, color).truncate().shrink());
     }
     let confirming = p.pull_confirm.as_deref() == Some(pr.id.as_str());
-    let merging = p.pull_merging.as_deref() == Some(pr.feature_id.as_str());
+    let merging = p.pull_merging.as_deref() == Some(pr.session_id.as_str());
     let mut tools = row().gap(2.0).center_y();
     if super::mergeable(pr) {
         let id = pr.id.clone();
@@ -541,7 +541,7 @@ fn pull_row(pr: &ProjectPull, p: &super::PageState, now: i64, t: &Tokens, k: &Ki
             .build(k)
             .key(format!("pull-open-{}", pr.id)),
     );
-    let thread = pr.feature_id.clone();
+    let thread = pr.session_id.clone();
     tools = tools.child(
         icons::button(&icons::CHAT, "Show its thread")
             .control_size(ControlSize::Small)
@@ -749,7 +749,7 @@ fn thread_row(x: &ChatThread, open: bool, now: i64, t: &Tokens) -> El {
 /// The question of a thread that waits on the person, answered without leaving the chat.
 pub fn thread_questions(s: &State, t: &Tokens, k: &Kit) -> Option<El> {
     let q = &s.chat.asked;
-    let thread = s.chat.chat.as_ref()?.threads.iter().find(|x| x.id == q.feature)?;
+    let thread = s.chat.chat.as_ref()?.threads.iter().find(|x| x.id == q.session)?;
     let agent = thread.agent.as_ref().map_or("The thread", |a| harness_name(&a.cli));
     let panel = crate::screens::card::thread_questions(q, agent, t, k)?;
     Some(

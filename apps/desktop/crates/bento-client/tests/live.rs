@@ -49,8 +49,8 @@ fn new_project(client: &Client) -> Project {
 }
 
 /// Stops every active run on the card, so a test leaves no agent working.
-fn cancel_active_runs(client: &Client, feature_id: &str) {
-    for run in client.get_feature(feature_id).expect("get feature").runs {
+fn cancel_active_runs(client: &Client, session_id: &str) {
+    for run in client.get_session(session_id).expect("get session").runs {
         if run.status.is_active() {
             match client.cancel_run(&run.id) {
                 Ok(r) => assert_eq!(r.status, RunStatus::Cancelled),
@@ -120,9 +120,9 @@ fn card_lifecycle_on_the_board() {
     let Some(client) = client() else { return };
     let project = new_project(&client);
     let card = client
-        .create_feature(&NewFeature::new(&project.id, "Lifecycle card").description("made by bento-client"))
+        .file_session(&FiledSession::new(&project.id, "Lifecycle card").description("made by bento-client"))
         .expect("create card");
-    assert_eq!(card.status, FeatureStatus::Backlog);
+    assert_eq!(card.status, SessionStatus::Backlog);
 
     let board = client.board(&project.id).expect("board");
     assert!(board.backlog().any(|f| f.id == card.id));
@@ -132,7 +132,7 @@ fn card_lifecycle_on_the_board() {
     let filed = client.set_lane(&card.id, Some(&first)).expect("file under the first lane");
     assert_eq!(filed.board_stage_id.as_deref(), Some(first.as_str()));
     // A lane is a label: the card enters no stage and nothing starts.
-    assert_eq!((filed.current_stage_id.as_deref(), filed.status), (None, FeatureStatus::Backlog));
+    assert_eq!((filed.current_stage_id.as_deref(), filed.status), (None, SessionStatus::Backlog));
 
     let board = client.board(&project.id).unwrap();
     assert!(board.in_lane(&first).any(|f| f.id == card.id));
@@ -142,21 +142,21 @@ fn card_lifecycle_on_the_board() {
     assert_eq!(back.board_stage_id, None);
     assert!(client.board(&project.id).unwrap().backlog().any(|f| f.id == card.id));
 
-    let finished = client.finish_feature(&card.id).expect("finish");
-    assert_eq!(finished.status, FeatureStatus::Done);
+    let finished = client.finish_session(&card.id).expect("finish");
+    assert_eq!(finished.status, SessionStatus::Done);
     assert!(client.board(&project.id).unwrap().completed().any(|f| f.id == card.id));
 }
 
 #[test]
 fn refusals_carry_the_servers_sentence() {
     let Some(client) = client() else { return };
-    let err = client.get_feature("00000000-0000-0000-0000-000000000000").unwrap_err();
+    let err = client.get_session("00000000-0000-0000-0000-000000000000").unwrap_err();
     assert!(err.is_not_found(), "{err:?}");
     let Error::Api { message, .. } = &err else { unreachable!() };
     assert_eq!(message, "not found");
 
     let project = new_project(&client);
-    let card = client.create_feature(&NewFeature::new(&project.id, "Bad move")).unwrap();
+    let card = client.file_session(&FiledSession::new(&project.id, "Bad move")).unwrap();
     let err = client.set_lane(&card.id, Some("not-a-uuid")).unwrap_err();
     let Error::Api { status, message, .. } = &err else { panic!("{err:?}") };
     assert_eq!((*status, message.as_str()), (400, "stageId: Invalid uuid"));
@@ -172,16 +172,16 @@ fn board_stream_sees_a_card_created_while_subscribed() {
     // request a moment to land.
     std::thread::sleep(Duration::from_millis(500));
 
-    let card = client.create_feature(&NewFeature::new(&project.id, "Streamed card")).unwrap();
+    let card = client.file_session(&FiledSession::new(&project.id, "Streamed card")).unwrap();
     // A create emits no board event; filing the card under a lane does.
     client.set_lane(&card.id, Some(&stages[0].id)).unwrap();
 
     let seen = recv_until(&rx, Duration::from_secs(15), |u| {
-        matches!(u, BoardUpdate::Event(BoardEvent::FeatureUpdated { feature_id, .. }) if *feature_id == card.id)
+        matches!(u, BoardUpdate::Event(BoardEvent::SessionUpdated { session_id, .. }) if *session_id == card.id)
     });
     cancel_active_runs(&client, &card.id);
-    let Some(BoardUpdate::Event(BoardEvent::FeatureUpdated { project_id, current_stage_id, .. })) = seen else {
-        panic!("no feature_updated for the new card");
+    let Some(BoardUpdate::Event(BoardEvent::SessionUpdated { project_id, current_stage_id, .. })) = seen else {
+        panic!("no session_updated for the new card");
     };
     assert_eq!(project_id, project.id);
     assert_eq!(current_stage_id, Some(Some(stages[0].id.clone())));
@@ -224,9 +224,9 @@ fn a_run_streams_to_its_end_and_lands_in_the_conversation() {
     let Some(client) = client() else { return };
     let project = new_project(&client);
     let stage = client.pipeline(&project.id).unwrap().stages.into_iter().next().expect("a lane");
-    let card = client.create_feature(&NewFeature::new(&project.id, "Run card")).unwrap();
+    let card = client.file_session(&FiledSession::new(&project.id, "Run card")).unwrap();
     let agent = client.profiles().expect("profiles").into_iter().next().expect("an agent").id;
-    let run = client.start_run(&StartRun { feature_id: card.id.clone(), agent_profile_id: agent, stage_id: Some(stage.id), prompt: None }).expect("start a run");
+    let run = client.start_run(&StartRun { session_id: card.id.clone(), agent_profile_id: agent, stage_id: Some(stage.id), prompt: None }).expect("start a run");
 
     // However the run goes, the stream must replay its lines in order and end with `done`.
     let (_handle, rx) = client.run_channel(&run.id, 0).unwrap();
@@ -296,9 +296,9 @@ impl Drop for FakeProfile {
     }
 }
 
-fn wait_idle(client: &Client, feature_id: &str) {
+fn wait_idle(client: &Client, session_id: &str) {
     let deadline = Instant::now() + Duration::from_secs(30);
-    while client.get_feature(feature_id).unwrap().runs.iter().any(|r| r.status.is_active()) {
+    while client.get_session(session_id).unwrap().runs.iter().any(|r| r.status.is_active()) {
         assert!(Instant::now() < deadline, "the card's run never finished");
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -310,10 +310,10 @@ fn a_live_run_streams_typing_and_can_be_cancelled() {
     let fake = FakeProfile::create(client.base_url());
     let project = new_project(&client);
     let stage = client.pipeline(&project.id).unwrap().stages[0].clone();
-    let card = client.create_feature(&NewFeature::new(&project.id, "Fake run card")).unwrap();
+    let card = client.file_session(&FiledSession::new(&project.id, "Fake run card")).unwrap();
     let run = client
         .start_run(&StartRun {
-            feature_id: card.id.clone(),
+            session_id: card.id.clone(),
             agent_profile_id: fake.id.clone(),
             stage_id: Some(stage.id.clone()),
             prompt: Some("SLOW".into()),
@@ -322,7 +322,7 @@ fn a_live_run_streams_typing_and_can_be_cancelled() {
     assert_eq!(run.stage_id.as_deref(), Some(stage.id.as_str()));
 
     let busy = client
-        .start_run(&StartRun { feature_id: card.id.clone(), agent_profile_id: fake.id.clone(), stage_id: None, prompt: None })
+        .start_run(&StartRun { session_id: card.id.clone(), agent_profile_id: fake.id.clone(), stage_id: None, prompt: None })
         .unwrap_err();
     assert_eq!(busy.status(), Some(409), "one card, one agent: {busy:?}");
 
@@ -339,7 +339,7 @@ fn a_live_run_streams_typing_and_can_be_cancelled() {
 
     // An idle card hears a message as a new run on the latest session.
     wait_idle(&client, &card.id);
-    let sent = client.message_feature(&card.id, "and one more thing", &[], None).expect("message");
+    let sent = client.message_session(&card.id, "and one more thing", &[], None).expect("message");
     assert!(!sent.queued);
     let follow_up = sent.run.expect("the message started a run");
     cancel_active_runs(&client, &card.id);

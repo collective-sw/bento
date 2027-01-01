@@ -43,8 +43,8 @@ test("a remote runner mounts its own CLI login only when sharing is enabled", as
       instance.worktrees = { ensureAll: async () => {}, workspacePath: () => home };
       instance.complete = async () => {};
       await instance.execute({
-        run: { id: "run", featureId: "feature", stageId: "stage", prompt: "", resumeSessionId: null },
-        feature: { id: "feature", title: "Test", branchName: "test" },
+        run: { id: "run", sessionId: "session", stageId: "stage", prompt: "", resumeSessionId: null },
+        session: { id: "session", title: "Test", branchName: "test" },
         agent: { cli: "codex", model: "gpt-5", extraArgs: [] },
         repositories: [{ name: "repo", localPath: home, defaultBranch: "main" }],
         stagePrompt: "Test",
@@ -94,8 +94,8 @@ test("a remote runner reports duplicate checkouts before provisioning Docker", a
   instance.complete = async (_id, outcome) => { reported = outcome.error ?? ""; };
 
   await instance.execute({
-    run: { id: "run", featureId: "feature", stageId: "stage", prompt: "", resumeSessionId: null },
-    feature: { id: "feature", title: "Test", branchName: "test" },
+    run: { id: "run", sessionId: "session", stageId: "stage", prompt: "", resumeSessionId: null },
+    session: { id: "session", title: "Test", branchName: "test" },
     agent: { cli: "codex", model: "gpt-5", extraArgs: [] },
     repositories: [
       { name: "bento", localPath: "/Users/me/projects/bento", defaultBranch: "main" },
@@ -130,8 +130,8 @@ test("a remote runner rejects a removed custom provider before provisioning", as
   instance.complete = async (_id, outcome) => { reported = outcome.error ?? ""; };
 
   await instance.execute({
-    run: { id: "run", featureId: "feature", stageId: "stage", prompt: "", resumeSessionId: null },
-    feature: { id: "feature", title: "Test", branchName: "test" },
+    run: { id: "run", sessionId: "session", stageId: "stage", prompt: "", resumeSessionId: null },
+    session: { id: "session", title: "Test", branchName: "test" },
     agent: { cli: "codex", model: "retired-models/reasoning-a", extraArgs: [] },
     customProvider: { env: {}, missingKey: false, disabled: true },
     repositories: [{ name: "repo", localPath: "/tmp/repo", defaultBranch: "main" }],

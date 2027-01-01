@@ -2,7 +2,7 @@ import { and, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from "driz
 import {
   agentRuns,
   customModelProviders,
-  features,
+  sessions,
   pipelines,
   projects,
   runArtifacts,
@@ -41,28 +41,28 @@ export async function canAccessProject(ctx: AppContext, c: Context, projectId: s
  * its project, else null, which routes answer as 404 so a probe learns
  * nothing.
  */
-export async function getAccessibleFeature(ctx: AppContext, c: Context, featureId: string) {
-  const [feature] = await db(c, ctx).select().from(features).where(eq(features.id, featureId));
-  if (!feature) return null;
+export async function getAccessibleSession(ctx: AppContext, c: Context, sessionId: string) {
+  const [session] = await db(c, ctx).select().from(sessions).where(eq(sessions.id, sessionId));
+  if (!session) return null;
   if (c.req.method !== "GET" && c.req.method !== "HEAD") {
     const [personal] = await db(c, ctx).select({ id: agentRuns.id }).from(agentRuns).where(and(
-      eq(agentRuns.featureId, featureId), or(isNotNull(agentRuns.personalAccountId), sql`${agentRuns.personalCredentialIds} <> '{}'::jsonb`), ne(agentRuns.startedBy, actor(c)),
+      eq(agentRuns.sessionId, sessionId), or(isNotNull(agentRuns.personalAccountId), sql`${agentRuns.personalCredentialIds} <> '{}'::jsonb`), ne(agentRuns.startedBy, actor(c)),
       inArray(agentRuns.status, ["queued", "starting", "running"]),
     )).limit(1);
     if (personal) return null;
   }
-  return (await canAccessProject(ctx, c, feature.projectId)) ? feature : null;
+  return (await canAccessProject(ctx, c, session.projectId)) ? session : null;
 }
 
 /**
- * A card's run. A swarm run answers null: it has no feature, and swarm routes
+ * A card's run. A swarm run answers null: it has no session, and swarm routes
  * reach it through their own helper.
  */
 export async function getAccessibleRun(ctx: AppContext, c: Context, runId: string) {
   const [run] = await db(c, ctx).select().from(agentRuns).where(eq(agentRuns.id, runId));
   if (!run || !isPipelineRun(run)) return null;
-  const feature = await getAccessibleFeature(ctx, c, run.featureId);
-  return feature ? { run, feature } : null;
+  const session = await getAccessibleSession(ctx, c, run.sessionId);
+  return session ? { run, session } : null;
 }
 
 /** Read-only output may belong to a card or a swarm. Both paths re-check the parent. */
@@ -70,8 +70,8 @@ export async function getAccessibleRunOutput(ctx: AppContext, c: Context, runId:
   const [run] = await db(c, ctx).select().from(agentRuns).where(eq(agentRuns.id, runId));
   if (!run) return null;
   if (isPipelineRun(run)) {
-    const feature = await getAccessibleFeature(ctx, c, run.featureId);
-    return feature ? { run, swarm: null } : null;
+    const session = await getAccessibleSession(ctx, c, run.sessionId);
+    return session ? { run, swarm: null } : null;
   }
   if (run.type !== "swarm" || !run.swarmId) return null;
   const swarm = await getAccessibleSwarm(ctx, c, run.swarmId);
@@ -80,13 +80,13 @@ export async function getAccessibleRunOutput(ctx: AppContext, c: Context, runId:
 
 /**
  * The same, for a card's artifact. Reads the row's own discriminator, and
- * checks featureId too so the caller is never handed a swarm's artifact.
+ * checks sessionId too so the caller is never handed a swarm's artifact.
  */
 export async function getAccessibleArtifact(ctx: AppContext, c: Context, artifactId: string) {
   const [artifact] = await db(c, ctx).select().from(runArtifacts).where(eq(runArtifacts.id, artifactId));
-  if (artifact?.type !== "pipeline" || !artifact.featureId) return null;
-  const feature = await getAccessibleFeature(ctx, c, artifact.featureId);
-  return feature ? artifact : null;
+  if (artifact?.type !== "pipeline" || !artifact.sessionId) return null;
+  const session = await getAccessibleSession(ctx, c, artifact.sessionId);
+  return session ? artifact : null;
 }
 
 /**

@@ -5,7 +5,7 @@ import { mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { eq, sql } from "drizzle-orm";
-import { createDb, createPool, features, pipelines, projects, repositories, runMigrations, sandboxes } from "@bento/db";
+import { createDb, createPool, sessions, pipelines, projects, repositories, runMigrations, sandboxes } from "@bento/db";
 import { ProvisionFailure, WorktreeManager, type ProvisionSpec, type SandboxDriver, type SandboxHandle } from "@bento/sandbox";
 import pg from "pg";
 import { ensureLocalUser, type AppContext } from "../context.js";
@@ -78,9 +78,9 @@ after(async () => {
   await ctx.pool.end();
 });
 
-async function seedFeature(title: string): Promise<string> {
+async function seedSession(title: string): Promise<string> {
   const id = randomUUID();
-  await ctx.db.insert(features).values({ id, projectId, pipelineId, title });
+  await ctx.db.insert(sessions).values({ id, projectId, pipelineId, title });
   return id;
 }
 
@@ -112,12 +112,12 @@ function provisionEvents() {
   return analytics.events.filter((e) => e.event === SANDBOX_PROVISIONED_EVENT);
 }
 
-function runFor(featureId: string) {
-  return { id: `run-${featureId}`, role: "stage", type: "pipeline" as const };
+function runFor(sessionId: string) {
+  return { id: `run-${sessionId}`, role: "stage", type: "pipeline" as const };
 }
 
 async function provisionOn(
-  featureId: string,
+  sessionId: string,
   driver: SandboxDriver,
   fallbackDrivers: SandboxDriver[],
   said: string[],
@@ -130,13 +130,13 @@ async function provisionOn(
     startedBy: ctx.userId,
     projectId,
     organizationId: null,
-    workspaceKey: featureId,
-    branch: `bento/${featureId}`,
+    workspaceKey: sessionId,
+    branch: `bento/${sessionId}`,
     repoRows: [],
     authMounts: [],
     restrictNetwork,
-    owner: { featureId },
-    run: runFor(featureId),
+    owner: { sessionId },
+    run: runFor(sessionId),
     say: async (text) => {
       said.push(text);
     },
@@ -144,14 +144,14 @@ async function provisionOn(
 }
 
 test("a project that named its provider fails plainly instead of moving", async () => {
-  const featureId = await seedFeature("Pinned to Fly");
+  const sessionId = await seedSession("Pinned to Fly");
   const asked: string[] = [];
   const said: string[] = [];
   const sprite = stubDriver("sprite", asked, { fail: new Error("sprites API returned 503") });
   const before = provisionEvents().length;
 
   // One provider asked and failed still gets the generic sentence.
-  await assert.rejects(provisionOn(featureId, sprite, [], said), (err: unknown) => {
+  await assert.rejects(provisionOn(sessionId, sprite, [], said), (err: unknown) => {
     assert.ok(err instanceof SandboxProvisionError);
     assert.equal(err.message, SANDBOX_UNAVAILABLE_MESSAGE);
     assert.equal(err.blame, "provider");
@@ -162,12 +162,12 @@ test("a project that named its provider fails plainly instead of moving", async 
   assert.deepEqual(asked, ["sprite"]);
   assert.deepEqual(said, []);
   assert.equal(provisionEvents().length, before);
-  const rows = await ctx.db.select().from(sandboxes).where(eq(sandboxes.featureId, featureId));
+  const rows = await ctx.db.select().from(sandboxes).where(eq(sandboxes.sessionId, sessionId));
   assert.equal(rows.length, 0);
 });
 
 test("a failure the driver blames on the project ends the run and keeps the sprite, instead of trying Modal", async () => {
-  const featureId = await seedFeature("Bad clone, project's fault");
+  const sessionId = await seedSession("Bad clone, project's fault");
   const asked: string[] = [];
   const said: string[] = [];
   const destroyed: string[] = [];
@@ -182,7 +182,7 @@ test("a failure the driver blames on the project ends the run and keeps the spri
 
   // The project's failure is shown in git's words. Only the provider's is
   // made generic.
-  await assert.rejects(provisionOn(featureId, sprite, [modal], said), (err: unknown) => {
+  await assert.rejects(provisionOn(sessionId, sprite, [modal], said), (err: unknown) => {
     assert.ok(err instanceof SandboxProvisionError);
     assert.equal(err.blame, "project");
     assert.equal(err.cause, refused);
@@ -201,7 +201,7 @@ test("a failure the driver blames on the project ends the run and keeps the spri
 });
 
 test("a clone URL the server cannot reach fails the run before any provider is asked", async () => {
-  const featureId = await seedFeature("Unreachable remote");
+  const sessionId = await seedSession("Unreachable remote");
   const asked: string[] = [];
   const said: string[] = [];
   const [row] = await ctx.db
@@ -218,12 +218,12 @@ test("a clone URL the server cannot reach fails the run before any provider is a
       selection: "auto",
       projectId,
       organizationId: null,
-      workspaceKey: featureId,
-      branch: `bento/${featureId}`,
+      workspaceKey: sessionId,
+      branch: `bento/${sessionId}`,
       repoRows: [row!],
       authMounts: [],
       restrictNetwork: false,
-      owner: { featureId },
+      owner: { sessionId },
       run: null,
       say: async (text) => {
         said.push(text);
@@ -234,7 +234,7 @@ test("a clone URL the server cannot reach fails the run before any provider is a
   assert.deepEqual(asked, [], "no machine is made for a repository nobody can reach");
   assert.deepEqual(said, []);
   const finals = analytics.events.filter(
-    (e) => e.event === SANDBOX_PROVISION_FAILED_EVENT && e.properties?.feature_id === featureId,
+    (e) => e.event === SANDBOX_PROVISION_FAILED_EVENT && e.properties?.feature_id === sessionId,
   );
   assert.equal(finals.length, 1, "it still counts as a provision that got no machine");
   assert.equal(finals[0]?.properties?.kind, "final");
@@ -245,7 +245,7 @@ test("a clone URL the server cannot reach fails the run before any provider is a
 });
 
 test("a clone URL the server can reach passes the check and the drivers are asked", async () => {
-  const featureId = await seedFeature("Reachable remote");
+  const sessionId = await seedSession("Reachable remote");
   const asked: string[] = [];
   const [row] = await ctx.db
     .insert(repositories)
@@ -259,12 +259,12 @@ test("a clone URL the server can reach passes the check and the drivers are aske
     selection: "auto",
     projectId,
     organizationId: null,
-    workspaceKey: featureId,
-    branch: `bento/${featureId}`,
+    workspaceKey: sessionId,
+    branch: `bento/${sessionId}`,
     repoRows: [row!],
     authMounts: [],
     restrictNetwork: false,
-    owner: { featureId },
+    owner: { sessionId },
     run: null,
     say: async () => {},
   });
@@ -273,14 +273,14 @@ test("a clone URL the server can reach passes the check and the drivers are aske
 });
 
 test("a sprite that failed is kept when it was the last driver, for the retry to reuse by name", async () => {
-  const featureId = await seedFeature("Sprite failed, nothing next");
+  const sessionId = await seedSession("Sprite failed, nothing next");
   const asked: string[] = [];
   const said: string[] = [];
   const destroyed: string[] = [];
   const failure = new Error("clone failed");
   const sprite = stubDriver("sprite", asked, { fail: failure, destroyed });
 
-  await assert.rejects(provisionOn(featureId, sprite, [], said), (err: unknown) => {
+  await assert.rejects(provisionOn(sessionId, sprite, [], said), (err: unknown) => {
     assert.ok(err instanceof SandboxProvisionError);
     assert.equal(err.cause, failure);
     return true;
@@ -290,7 +290,7 @@ test("a sprite that failed is kept when it was the last driver, for the retry to
 });
 
 test("a destroy that fails does not stop the fallback", async () => {
-  const featureId = await seedFeature("Sprite failed, destroy failed");
+  const sessionId = await seedSession("Sprite failed, destroy failed");
   const asked: string[] = [];
   const said: string[] = [];
   const sprite = {
@@ -301,13 +301,13 @@ test("a destroy that fails does not stop the fallback", async () => {
   } as SandboxDriver;
   const modal = stubDriver("modal", asked, { restricted: true });
 
-  const result = await provisionOn(featureId, sprite, [modal], said);
+  const result = await provisionOn(sessionId, sprite, [modal], said);
   assert.equal(result.driver.provider, modal.provider);
   assert.deepEqual(asked, ["sprite", "modal"]);
 });
 
 test("a transcript that cannot be written does not stop the fallback", async () => {
-  const featureId = await seedFeature("Transcript down");
+  const sessionId = await seedSession("Transcript down");
   const asked: string[] = [];
   const sprite = stubDriver("sprite", asked, { fail: new Error("sprite failed") });
   const modal = stubDriver("modal", asked, { restricted: true });
@@ -318,12 +318,12 @@ test("a transcript that cannot be written does not stop the fallback", async () 
     selection: "auto",
     projectId,
     organizationId: null,
-    workspaceKey: featureId,
-    branch: `bento/${featureId}`,
+    workspaceKey: sessionId,
+    branch: `bento/${sessionId}`,
     repoRows: [],
     authMounts: [],
     restrictNetwork: false,
-    owner: { featureId },
+    owner: { sessionId },
     run: null,
     say: async () => {
       throw new Error("messages insert failed");
@@ -335,13 +335,13 @@ test("a transcript that cannot be written does not stop the fallback", async () 
 });
 
 test("a fallback of another workspace shape is not tried", async () => {
-  const featureId = await seedFeature("Shape mismatch");
+  const sessionId = await seedSession("Shape mismatch");
   const asked: string[] = [];
   const said: string[] = [];
   const sprite = stubDriver("sprite", asked, { fail: new Error("sprite failed") });
   const host = { ...stubDriver("modal", asked), workspace: "host" } as SandboxDriver;
 
-  await assert.rejects(provisionOn(featureId, sprite, [host], said), (err: unknown) => {
+  await assert.rejects(provisionOn(sessionId, sprite, [host], said), (err: unknown) => {
     assert.ok(err instanceof SandboxProvisionError);
     assert.match((err.cause as Error).message, /sprite failed/);
     return true;
@@ -358,7 +358,7 @@ function propertyText(event: { properties?: Record<string, unknown> | undefined 
 }
 
 test("a project failure is one attempt and a final, both blamed on the project", async () => {
-  const featureId = await seedFeature("Failed event, project's fault");
+  const sessionId = await seedSession("Failed event, project's fault");
   const asked: string[] = [];
   const said: string[] = [];
   const refused = new ProvisionFailure("sprite", "checkout", "project", new Error("exit code 128"));
@@ -366,7 +366,7 @@ test("a project failure is one attempt and a final, both blamed on the project",
   const modal = stubDriver("modal", asked, { restricted: true });
   const before = failedEvents().length;
 
-  await assert.rejects(provisionOn(featureId, sprite, [modal], said), SandboxProvisionError);
+  await assert.rejects(provisionOn(sessionId, sprite, [modal], said), SandboxProvisionError);
 
   const events = failedEvents().slice(before);
   assert.deepEqual(events.map((e) => e.properties?.kind), ["attempt", "final"]);
@@ -379,7 +379,7 @@ test("a project failure is one attempt and a final, both blamed on the project",
 });
 
 test("a swarm run's provision names its run, role and board in the events", async () => {
-  const featureId = await seedFeature("Swarm-shaped run");
+  const sessionId = await seedSession("Swarm-shaped run");
   const asked: string[] = [];
   const swarmRun = { id: randomUUID(), role: "worker", type: "swarm" as const };
   const sprite = stubDriver("sprite", asked, { fail: new Error("sprite failed") });
@@ -393,12 +393,12 @@ test("a swarm run's provision names its run, role and board in the events", asyn
     selection: "auto",
     projectId,
     organizationId: null,
-    workspaceKey: featureId,
-    branch: `bento/${featureId}`,
+    workspaceKey: sessionId,
+    branch: `bento/${sessionId}`,
     repoRows: [],
     authMounts: [],
     restrictNetwork: false,
-    owner: { featureId },
+    owner: { sessionId },
     run: swarmRun,
     say: async () => {},
   });
@@ -414,7 +414,7 @@ test("a swarm run's provision names its run, role and board in the events", asyn
 });
 
 test("a provision no run asked for leaves the run properties out", async () => {
-  const featureId = await seedFeature("No run");
+  const sessionId = await seedSession("No run");
   const asked: string[] = [];
   const sprite = stubDriver("sprite", asked);
   const before = provisionEvents().length;
@@ -425,12 +425,12 @@ test("a provision no run asked for leaves the run properties out", async () => {
     selection: "project",
     projectId,
     organizationId: null,
-    workspaceKey: featureId,
-    branch: `bento/${featureId}`,
+    workspaceKey: sessionId,
+    branch: `bento/${sessionId}`,
     repoRows: [],
     authMounts: [],
     restrictNetwork: false,
-    owner: { featureId },
+    owner: { sessionId },
     run: null,
     say: async () => {},
   });
@@ -443,7 +443,7 @@ test("a provision no run asked for leaves the run properties out", async () => {
 });
 
 test("a provision refused for two repositories on one checkout is a preflight final, blamed on the project", async () => {
-  const featureId = await seedFeature("Two repos, one checkout");
+  const sessionId = await seedSession("Two repos, one checkout");
   const asked: string[] = [];
   const rows = await ctx.db
     .insert(repositories)
@@ -458,30 +458,30 @@ test("a provision refused for two repositories on one checkout is a preflight fi
       selection: "auto",
       projectId,
       organizationId: null,
-      workspaceKey: featureId,
-      branch: `bento/${featureId}`,
+      workspaceKey: sessionId,
+      branch: `bento/${sessionId}`,
       repoRows: rows,
       authMounts: [],
       restrictNetwork: false,
-      owner: { featureId },
-      run: runFor(featureId),
+      owner: { sessionId },
+      run: runFor(sessionId),
       say: async () => {},
     }),
     /use the same checkout/,
   );
   assert.deepEqual(asked, []);
-  const finals = failedEvents().filter((e) => e.properties?.feature_id === featureId);
+  const finals = failedEvents().filter((e) => e.properties?.feature_id === sessionId);
   assert.equal(finals.length, 1);
   assert.equal(finals[0]?.properties?.kind, "final");
   assert.equal(finals[0]?.properties?.phase, "preflight");
   assert.equal(finals[0]?.properties?.blame, "project");
-  assert.equal(finals[0]?.properties?.run_id, runFor(featureId).id, "named by its run");
+  assert.equal(finals[0]?.properties?.run_id, runFor(sessionId).id, "named by its run");
 });
 
 for (const phase of ["handle", "completion"] as const) {
   for (const createdSandbox of [true, false]) {
     test(`a journal ${phase} failure ${createdSandbox ? "cleans up a new machine" : "preserves a reused machine"}`, async () => {
-      const featureId = await seedFeature(`Journal ${phase}`);
+      const sessionId = await seedSession(`Journal ${phase}`);
       const destroyed: SandboxHandle[] = [];
       const driver = stubDriver("modal", []);
       const originalProvision = driver.provision.bind(driver);
@@ -499,13 +499,13 @@ for (const phase of ["handle", "completion"] as const) {
       await ctx.db.execute(sql`CREATE TRIGGER fail_provision_journal BEFORE UPDATE ON sandbox_operations
         FOR EACH ROW EXECUTE FUNCTION fail_provision_journal()`);
       try {
-        await assert.rejects(provisionOn(featureId, driver, [], []), SandboxProvisionError);
+        await assert.rejects(provisionOn(sessionId, driver, [], []), SandboxProvisionError);
         assert.equal(destroyed.length, createdSandbox ? 1 : 0);
         if (createdSandbox) {
-          assert.equal(destroyed[0]!.externalId, `modal-${featureId}`);
+          assert.equal(destroyed[0]!.externalId, `modal-${sessionId}`);
           assert.equal(destroyed[0]!.imageRef, "image-to-clean");
         }
-        const rows = await ctx.db.select().from(sandboxes).where(eq(sandboxes.featureId, featureId));
+        const rows = await ctx.db.select().from(sandboxes).where(eq(sandboxes.sessionId, sessionId));
         assert.equal(rows.length, 0);
       } finally {
         await ctx.db.execute(sql`DROP TRIGGER fail_provision_journal ON sandbox_operations`);

@@ -55,7 +55,7 @@ impl Default for StartNow {
 
 #[derive(Default)]
 pub struct CardState {
-    pub feature: Option<String>,
+    pub session: Option<String>,
     pub detail: Option<CardDetail>,
     pub stages: Vec<Stage>,
     pub profiles: Vec<AgentProfile>,
@@ -130,17 +130,17 @@ impl CardState {
 }
 
 pub enum Msg {
-    Loaded { feature: String, result: Result<Box<Loaded>, String> },
-    Pulls { feature: String, merge: Vec<PullRequestState>, checks: Vec<PullRequestState> },
-    PullStates { feature: String, read_at: Instant, states: Option<Vec<PullRequestState>> },
+    Loaded { session: String, result: Result<Box<Loaded>, String> },
+    Pulls { session: String, merge: Vec<PullRequestState>, checks: Vec<PullRequestState> },
+    PullStates { session: String, read_at: Instant, states: Option<Vec<PullRequestState>> },
     Run { run: String, update: RunUpdate },
     Questions { place: Place, run: String, result: Result<Vec<RunQuestion>, String> },
     Answered { place: Place, id: String, result: Result<(), String> },
-    Stopped { feature: String, result: Result<InterruptResult, String> },
-    Published { feature: String, result: Result<Published, String> },
+    Stopped { session: String, result: Result<InterruptResult, String> },
+    Published { session: String, result: Result<Published, String> },
     /// Fix conflicts or Fix CI started; the toast says what happens next.
-    Started { feature: String, note: &'static str, result: Result<(), String> },
-    Deleted { feature: String, title: String, result: Result<(), bento_client::Error> },
+    Started { session: String, note: &'static str, result: Result<(), String> },
+    Deleted { session: String, title: String, result: Result<(), bento_client::Error> },
     SessionStarted(Result<StartedSession, String>),
 }
 
@@ -174,20 +174,20 @@ pub fn shows_drawer(s: &State) -> bool {
 
 pub fn select(s: &mut State) {
     let Some(id) = s.selected.clone() else { return };
-    if s.card.feature.as_deref() != Some(&id) {
+    if s.card.session.as_deref() != Some(&id) {
         s.conn.release(host(s), Some(STREAM));
         let keep = (std::mem::take(&mut s.card.asking), std::mem::take(&mut s.card.start_now));
-        s.card = CardState { feature: Some(id), asking: keep.0, start_now: keep.1, ..CardState::default() };
+        s.card = CardState { session: Some(id), asking: keep.0, start_now: keep.1, ..CardState::default() };
     }
     s.card.seen = signature(s);
     load(s);
 }
 
 pub fn load(s: &mut State) {
-    let (Some(feature), Some(project)) = (s.card.feature.clone(), s.project.clone()) else { return };
+    let (Some(session), Some(project)) = (s.card.session.clone(), s.project.clone()) else { return };
     s.conn.spawn(move |c| {
         let result = c
-            .card_detail(&feature)
+            .card_detail(&session)
             .and_then(|detail| {
                 Ok(Box::new(Loaded {
                     detail,
@@ -198,7 +198,7 @@ pub fn load(s: &mut State) {
                 }))
             })
             .map_err(err);
-        Msg::Loaded { feature, result }
+        Msg::Loaded { session, result }
     });
 }
 
@@ -207,11 +207,11 @@ fn load_pulls(s: &mut State) {
     if d.pull_requests.is_empty() {
         return;
     }
-    let feature = d.feature.id.clone();
+    let session = d.session.id.clone();
     s.conn.spawn(move |c| Msg::Pulls {
-        merge: c.merge_status(&feature).unwrap_or_default(),
-        checks: c.check_status(&feature).unwrap_or_default(),
-        feature,
+        merge: c.merge_status(&session).unwrap_or_default(),
+        checks: c.check_status(&session).unwrap_or_default(),
+        session,
     });
 }
 
@@ -227,17 +227,17 @@ fn poll_pull_states(s: &mut State, tx: &mut Tx) {
         return;
     }
     let read_at = Instant::now();
-    let feature = d.feature.id.clone();
-    if s.conn.spawn(move |c| Msg::PullStates { states: c.pull_request_status(&feature).ok(), feature, read_at }) {
+    let session = d.session.id.clone();
+    if s.conn.spawn(move |c| Msg::PullStates { states: c.pull_request_status(&session).ok(), session, read_at }) {
         s.card.pulls_read_at = Some(read_at);
         tx.wake_after(every);
     }
 }
 
 fn follow(s: &mut State) {
-    let Some(feature) = s.card.feature.clone() else { return };
+    let Some(session) = s.card.session.clone() else { return };
     let active = s.card.latest_run().filter(|r| r.status.is_active()).map(|r| r.id.clone());
-    questions::follow(s, Place::Drawer, &feature, active.as_deref());
+    questions::follow(s, Place::Drawer, &session, active.as_deref());
     let Some(run) = active else {
         s.card.streaming = None;
         s.card.turn = Turn::default();
@@ -263,13 +263,13 @@ fn follow(s: &mut State) {
     }
 }
 
-fn is_open(s: &State, feature: &str) -> bool {
-    s.card.feature.as_deref() == Some(feature) && s.selected.as_deref() == Some(feature)
+fn is_open(s: &State, session: &str) -> bool {
+    s.card.session.as_deref() == Some(session) && s.selected.as_deref() == Some(session)
 }
 
 pub fn apply(s: &mut State, m: Msg) {
     match m {
-        Msg::Loaded { feature, .. } if !is_open(s, &feature) => {}
+        Msg::Loaded { session, .. } if !is_open(s, &session) => {}
         Msg::Loaded { result: Err(e), .. } => {
             s.card.load_failed = true;
             s.toast(e);
@@ -288,13 +288,13 @@ pub fn apply(s: &mut State, m: Msg) {
             load_pulls(s);
             follow(s);
         }
-        Msg::Pulls { feature, .. } if !is_open(s, &feature) => {}
+        Msg::Pulls { session, .. } if !is_open(s, &session) => {}
         Msg::Pulls { merge, checks, .. } => {
             s.card.merge = merge;
             s.card.checks = checks;
         }
-        Msg::PullStates { feature, read_at, states } => {
-            if is_open(s, &feature) && s.card.pulls_read_at == Some(read_at) && let Some(states) = states {
+        Msg::PullStates { session, read_at, states } => {
+            if is_open(s, &session) && s.card.pulls_read_at == Some(read_at) && let Some(states) = states {
                 s.card.ended = states;
             }
         }
@@ -321,9 +321,9 @@ pub fn apply(s: &mut State, m: Msg) {
         },
         Msg::Questions { place, run, result } => questions::fetched(s, place, &run, result),
         Msg::Answered { place, id, result } => questions::answered(s, place, &id, result),
-        Msg::Stopped { feature, result } => {
+        Msg::Stopped { session, result } => {
             s.card.stopping = false;
-            if !is_open(s, &feature) {
+            if !is_open(s, &session) {
                 return;
             }
             match result {
@@ -335,25 +335,25 @@ pub fn apply(s: &mut State, m: Msg) {
                 }
             }
         }
-        Msg::Published { feature, result } => {
+        Msg::Published { session, result } => {
             s.card.publishing = false;
             s.busy = false;
-            pulls::published(s, &feature, result);
+            pulls::published(s, &session, result);
         }
-        Msg::Started { feature, note, result } => {
+        Msg::Started { session, note, result } => {
             s.busy = false;
             match result {
                 Ok(()) => {
                     s.toast(note);
                     data::refetch_board(s);
-                    if is_open(s, &feature) {
+                    if is_open(s, &session) {
                         load(s);
                     }
                 }
                 Err(e) => s.toast(e),
             }
         }
-        Msg::Deleted { feature, title, result } => {
+        Msg::Deleted { session, title, result } => {
             s.busy = false;
             match result {
                 Ok(()) => s.toast(format!("Deleted “{}”.", clip_title(&title))),
@@ -363,7 +363,7 @@ pub fn apply(s: &mut State, m: Msg) {
                     return;
                 }
             }
-            if s.selected.as_deref() == Some(&feature) {
+            if s.selected.as_deref() == Some(&session) {
                 s.selected = None;
             }
             data::refetch_board(s);
@@ -390,7 +390,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if let Some(next) = next {
         tx.wake_after(std::time::Duration::from_secs_f64(next));
     }
-    if !shows_drawer(s) || s.selected.is_none() || s.selected != s.card.feature {
+    if !shows_drawer(s) || s.selected.is_none() || s.selected != s.card.session {
         return settled;
     }
     poll_pull_states(s, tx);
@@ -410,14 +410,14 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 
 pub fn stop(s: &mut State, now: f64) {
     let Some(run) = s.card.latest_run().filter(|r| r.status.is_active()).map(|r| r.id.clone()) else { return };
-    let Some(feature) = s.card.feature.clone() else { return };
+    let Some(session) = s.card.session.clone() else { return };
     match s.card.stop_does() {
         StopDoes::None => {}
-        StopDoes::End => data::act(s, &feature, data::Action::Stop { run }),
+        StopDoes::End => data::act(s, &session, data::Action::Stop { run }),
         StopDoes::Interrupt if !s.card.stopping => {
             s.card.stopping = true;
             s.card.turn.interrupt_sent = Some(now);
-            s.conn.spawn(move |c| Msg::Stopped { result: c.interrupt_run(&run).map_err(err), feature });
+            s.conn.spawn(move |c| Msg::Stopped { result: c.interrupt_run(&run).map_err(err), session });
         }
         StopDoes::Interrupt => {}
     }
@@ -426,7 +426,7 @@ pub fn stop(s: &mut State, now: f64) {
 /// The panels between the drawer's head and its conversation.
 pub fn panels(s: &State, t: &Tokens, k: &Kit) -> El {
     let mut c = rune::col().key("card-panels").w_full().gap(10.0);
-    if s.card.feature != s.selected {
+    if s.card.session != s.selected {
         return c;
     }
     let agent = s.card.latest_run().and_then(|r| s.card.profile(&r.agent_profile_id)).map_or("The agent".to_owned(), |p| p.name.clone());
@@ -452,17 +452,17 @@ pub fn thread_questions(q: &Questions, agent: &str, t: &Tokens, k: &Kit) -> Opti
 /// The Project page follows the first thread that is asking; None follows nothing.
 pub fn follow_thread(s: &mut State, asking: Option<(&str, &str)>) {
     match asking {
-        Some((feature, run)) => questions::follow(s, Place::Threads, feature, Some(run)),
+        Some((session, run)) => questions::follow(s, Place::Threads, session, Some(run)),
         None => {
             let old = std::mem::take(&mut s.chat.asked);
-            s.card.asking.retain(|f| f != &old.feature);
+            s.card.asking.retain(|f| f != &old.session);
         }
     }
 }
 
 /// The Sessions page follows its open conversation's newest run.
-pub fn follow_session(s: &mut State, feature: &str, run: Option<&str>) {
-    questions::follow(s, Place::Sessions, feature, run);
+pub fn follow_session(s: &mut State, session: &str, run: Option<&str>) {
+    questions::follow(s, Place::Sessions, session, run);
 }
 
 pub fn session_event(s: &mut State, e: &AgentEvent) {

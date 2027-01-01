@@ -421,12 +421,12 @@ export function linearRoutes(ctx: AppContext) {
       for (const issueId of issueIds) {
         const issue = await connection.client.issue(issueId);
         if (!issue) continue;
-        const featureId = await importLinearIssue(ctx, {
+        const sessionId = await importLinearIssue(ctx, {
           organizationId: access.organizationId,
           projectId,
           issue,
         });
-        if (featureId) importedCount += 1;
+        if (sessionId) importedCount += 1;
       }
       return c.json({ imported: importedCount });
     },

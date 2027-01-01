@@ -43,7 +43,7 @@ pub struct Browser {
 struct Tab {
     id: String,
     /// The conversation whose agent works this tab.
-    feature: Option<String>,
+    session: Option<String>,
     /// The tab whose page opened this one.
     opener: Option<String>,
     /// An agent worked it and the person has not looked since.
@@ -104,10 +104,10 @@ impl Browser {
     }
 
     /// Adds a tab, without showing it.
-    fn add(&mut self, web: WebView, feature: Option<String>) -> usize {
+    fn add(&mut self, web: WebView, session: Option<String>) -> usize {
         self.next_tab += 1;
         let id = format!("tab-{}", self.next_tab);
-        self.tabs.push(Tab { id, feature, opener: None, unseen: false, worked: Instant::now(), note: None, web, slot: NativeView::new(), shown: Shown::default() });
+        self.tabs.push(Tab { id, session, opener: None, unseen: false, worked: Instant::now(), note: None, web, slot: NativeView::new(), shown: Shown::default() });
         self.tabs.len() - 1
     }
 
@@ -118,7 +118,7 @@ impl Browser {
             tab.shown = tab.web.shown();
             self.address = TextEdit::new(&tab.shown.url);
             // An agent's tab opens blank for a moment, while the person may be typing in the composer.
-            self.address.focused = tab.feature.is_none() && tab.shown.url.is_empty();
+            self.address.focused = tab.session.is_none() && tab.shown.url.is_empty();
         }
     }
 
@@ -169,16 +169,16 @@ impl Browser {
     fn catch_up(&mut self) -> bool {
         let (mut opened, mut closed, mut files) = (Vec::new(), Vec::new(), Vec::new());
         for (n, tab) in self.tabs.iter().enumerate() {
-            opened.extend(tab.web.take_opened().into_iter().map(|web| (web, tab.feature.clone(), tab.id.clone(), n == self.active)));
+            opened.extend(tab.web.take_opened().into_iter().map(|web| (web, tab.session.clone(), tab.id.clone(), n == self.active)));
             if tab.web.take_closed() {
                 closed.push(tab.id.clone());
             }
             files.extend(tab.web.take_file().map(|url| (tab.id.clone(), url)));
         }
         let changed = !(opened.is_empty() && closed.is_empty() && files.is_empty());
-        for (web, feature, opener, in_front) in opened {
-            let agents = feature.is_some();
-            let index = self.add(web, feature);
+        for (web, session, opener, in_front) in opened {
+            let agents = session.is_some();
+            let index = self.add(web, session);
             self.tabs[index].opener = Some(opener);
             // A tab the person is not looking at does not take their place.
             if in_front && self.is_open() {
@@ -210,7 +210,7 @@ impl Browser {
             _ => Some(index),
         };
         if let Some(tab) = told.and_then(|n| self.tabs.get_mut(n))
-            && tab.feature.is_some()
+            && tab.session.is_some()
         {
             tab.note = Some(format!("That is a file to download, which this browser does not do: {url}"));
         }
@@ -222,13 +222,13 @@ impl Browser {
     /// Lets go of conversations' tabs that no agent has worked for a while.
     fn drop_idle(&mut self) {
         let front = self.tab().map(|t| t.id.clone());
-        self.tabs.retain(|t| t.feature.is_none() || t.worked.elapsed() < IDLE_TAB || Some(&t.id) == front.as_ref());
+        self.tabs.retain(|t| t.session.is_none() || t.worked.elapsed() < IDLE_TAB || Some(&t.id) == front.as_ref());
         self.active = front.and_then(|id| self.position(&id)).unwrap_or(0);
     }
 
     /// Opens an address in a tab of the person's: the blank one in front, or a new one.
     fn open(&mut self, url: &str) {
-        if !self.tab().is_some_and(|t| t.feature.is_none() && t.web.shown().url.is_empty()) {
+        if !self.tab().is_some_and(|t| t.session.is_none() && t.web.shown().url.is_empty()) {
             let index = self.add(WebView::new(), None);
             self.active = index;
         }
@@ -458,7 +458,7 @@ mod tests {
         b.tabs[agents].web.pretend_opened(WebView::new());
         b.catch_up();
         assert_eq!((b.tabs.len(), b.active), (3, 0));
-        assert!(b.tabs[2].unseen && b.tabs[2].feature.is_some());
+        assert!(b.tabs[2].unseen && b.tabs[2].session.is_some());
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -523,13 +523,13 @@ mod tests {
     fn an_idle_conversations_tab_goes_and_the_one_in_front_stays() {
         let Some(long_ago) = Instant::now().checked_sub(IDLE_TAB * 2) else { return };
         let mut b = Browser::default();
-        for feature in [None, Some("a"), Some("b"), Some("c")] {
-            let n = b.add(WebView::new(), feature.map(str::to_owned));
-            b.tabs[n].worked = if feature == Some("c") { Instant::now() } else { long_ago };
+        for session in [None, Some("a"), Some("b"), Some("c")] {
+            let n = b.add(WebView::new(), session.map(str::to_owned));
+            b.tabs[n].worked = if session == Some("c") { Instant::now() } else { long_ago };
         }
         b.active = 2;
         b.drop_idle();
-        assert_eq!(b.tabs.iter().map(|t| t.feature.as_deref()).collect::<Vec<_>>(), [None, Some("b"), Some("c")]);
+        assert_eq!(b.tabs.iter().map(|t| t.session.as_deref()).collect::<Vec<_>>(), [None, Some("b"), Some("c")]);
         assert_eq!(b.active, 1);
     }
 

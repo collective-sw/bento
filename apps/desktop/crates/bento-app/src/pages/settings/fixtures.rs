@@ -191,8 +191,8 @@ pub fn project(s: &mut State) {
          "gateCriteria": [{"type": "run_succeeded"}, {"type": "command", "cmd": "pnpm test", "timeoutSec": 600}], "createPr": true},
         {"id": "s3", "pipelineId": "pl", "position": 2, "name": "Code review", "defaultAgentProfileId": null, "gateType": "manual", "gateCriteria": [], "createPr": true},
     ]}));
-    let features = from!(json!([{"id": "f1", "projectId": "bento", "title": "x", "status": "active", "boardStageId": "s2"}]));
-    p.pipeline = Load::Ready((pipeline, features));
+    let sessions = from!(json!([{"id": "f1", "projectId": "bento", "title": "x", "status": "active", "boardStageId": "s2"}]));
+    p.pipeline = Load::Ready((pipeline, sessions));
 }
 
 pub fn stage(s: &mut State) {

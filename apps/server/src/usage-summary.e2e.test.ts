@@ -7,7 +7,7 @@ import {
   agentRuns,
   createDb,
   createPool,
-  features,
+  sessions,
   pipelines,
   projects,
   projectSessions,
@@ -44,9 +44,9 @@ before(async () => {
     const [stage] = await db.insert(stages).values({ pipelineId: pipeline!.id, position: 0, name: "Build", slug: "build" }).returning();
     const [claude] = await db.insert(agentProfiles).values({ ownerId: owner, name: "Claude", cli: "claude-code", model: "claude-opus-5-5" }).returning();
     const [codex] = await db.insert(agentProfiles).values({ ownerId: owner, name: "Codex", cli: "codex", model: "gpt-5.5" }).returning();
-    const card = (values: Partial<typeof features.$inferInsert>) =>
+    const card = (values: Partial<typeof sessions.$inferInsert>) =>
       db
-        .insert(features)
+        .insert(sessions)
         .values({ projectId: project!.id, pipelineId: pipeline!.id, title: "secret title", createdAt: hoursAgo(2), ...values })
         .returning()
         .then((r) => r[0]!);
@@ -57,11 +57,11 @@ before(async () => {
     await card({});
     const session = await card({});
     const coordinator = await card({ kind: "coordinator" });
-    const [chat] = await db.insert(projectSessions).values({ projectId: project!.id, featureId: coordinator.id, createdAt: hoursAgo(1) }).returning();
+    const [chat] = await db.insert(projectSessions).values({ projectId: project!.id, sessionId: coordinator.id, createdAt: hoursAgo(1) }).returning();
     await card({ projectSessionId: chat!.id });
 
-    const run = (featureId: string, profile: string, status: "succeeded" | "failed" | "cancelled", at: Date) =>
-      db.insert(agentRuns).values({ featureId, stageId: stage!.id, agentProfileId: profile, type: "pipeline", prompt: "secret prompt", status, queuedAt: at });
+    const run = (sessionId: string, profile: string, status: "succeeded" | "failed" | "cancelled", at: Date) =>
+      db.insert(agentRuns).values({ sessionId, stageId: stage!.id, agentProfileId: profile, type: "pipeline", prompt: "secret prompt", status, queuedAt: at });
     const filedEarlier = await card({ createdAt: hoursAgo(72) });
     await run(filedEarlier.id, codex!.id, "cancelled", hoursAgo(2));
     await run(board.id, claude!.id, "succeeded", hoursAgo(1));

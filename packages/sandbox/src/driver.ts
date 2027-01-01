@@ -103,7 +103,7 @@ export interface ProvisionSpec {
   projectId: string;
   /**
    * Stem of the container or sprite name and of the worktree directory: a
-   * card's feature id, or a swarm's own key.
+   * card's session id, or a swarm's own key.
    */
   workspaceKey: string;
   /** Host path of the git worktree to expose at workdir (docker/local). */

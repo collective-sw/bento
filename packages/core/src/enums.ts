@@ -15,8 +15,8 @@ export const agentCli = z.enum([
 ]);
 export type AgentCli = z.infer<typeof agentCli>;
 
-export const featureStatus = z.enum(["backlog", "active", "gated", "done", "cancelled"]);
-export type FeatureStatus = z.infer<typeof featureStatus>;
+export const sessionStatus = z.enum(["backlog", "active", "gated", "done", "cancelled"]);
+export type SessionStatus = z.infer<typeof sessionStatus>;
 
 export const runStatus = z.enum(["queued", "starting", "running", "succeeded", "failed", "cancelled"]);
 export type RunStatus = z.infer<typeof runStatus>;

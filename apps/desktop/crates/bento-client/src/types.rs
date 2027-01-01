@@ -149,7 +149,7 @@ pub struct Pipeline {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum FeatureStatus {
+pub enum SessionStatus {
     Backlog,
     Active,
     Gated,
@@ -159,15 +159,15 @@ pub enum FeatureStatus {
     Unknown,
 }
 
-impl FeatureStatus {
+impl SessionStatus {
     pub fn is_finished(self) -> bool {
-        matches!(self, FeatureStatus::Done | FeatureStatus::Cancelled)
+        matches!(self, SessionStatus::Done | SessionStatus::Cancelled)
     }
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Feature {
+pub struct Session {
     pub id: String,
     pub project_id: String,
     #[serde(default)]
@@ -175,7 +175,7 @@ pub struct Feature {
     pub title: String,
     #[serde(default)]
     pub description: String,
-    pub status: FeatureStatus,
+    pub status: SessionStatus,
     /// None is the backlog, unless the card is finished (a done card keeps
     /// its last stage).
     #[serde(default)]
@@ -208,7 +208,7 @@ pub struct Feature {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NewFeature {
+pub struct FiledSession {
     pub project_id: String,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -217,7 +217,7 @@ pub struct NewFeature {
     pub parent_id: Option<String>,
 }
 
-impl NewFeature {
+impl FiledSession {
     pub fn new(project_id: impl Into<String>, title: impl Into<String>) -> Self {
         Self { project_id: project_id.into(), title: title.into(), description: None, parent_id: None }
     }
@@ -236,12 +236,12 @@ pub struct PullRequest {
     pub url: String,
 }
 
-/// `GET /api/features/:id`: the card plus its runs, newest first.
+/// `GET /api/sessions/:id`: the card plus its runs, newest first.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FeatureDetail {
+pub struct SessionDetail {
     #[serde(flatten)]
-    pub feature: Feature,
+    pub session: Session,
     #[serde(default)]
     pub runs: Vec<AgentRun>,
     #[serde(default)]
@@ -281,7 +281,7 @@ impl RunStatus {
 #[serde(rename_all = "camelCase")]
 pub struct AgentRun {
     pub id: String,
-    pub feature_id: String,
+    pub session_id: String,
     #[serde(default)]
     pub stage_id: Option<String>,
     pub agent_profile_id: String,
@@ -313,7 +313,7 @@ pub struct AgentRun {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartRun {
-    pub feature_id: String,
+    pub session_id: String,
     pub agent_profile_id: String,
     /// Defaults to the card's current stage.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -335,7 +335,7 @@ pub struct AgentProfile {
     pub skill: Option<String>,
 }
 
-/// A text file of a card's work (`GET /api/features/:id/file`).
+/// A text file of a card's work (`GET /api/sessions/:id/file`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardFile {
@@ -348,7 +348,7 @@ pub struct CardFile {
     pub host_path: Option<String>,
 }
 
-/// What `POST /api/features/:id/message` did with the message.
+/// What `POST /api/sessions/:id/message` did with the message.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageResult {
@@ -459,7 +459,7 @@ pub struct PendingMessage {
     pub created_at: Option<String>,
 }
 
-/// `GET /api/features/:id/conversation`. The live run is not in `blocks`:
+/// `GET /api/sessions/:id/conversation`. The live run is not in `blocks`:
 /// stream it with `Client::stream_run`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Conversation {
@@ -491,9 +491,9 @@ pub fn parse_board_plain(text: &str) -> HashMap<String, CardRun> {
             waiting.push(id.to_owned());
             continue;
         }
-        // feature|id|stage|status|runStatus|runId|cost|output|title (title may hold pipes)
+        // session|id|stage|status|runStatus|runId|cost|output|title (title may hold pipes)
         let parts: Vec<&str> = line.splitn(9, '|').collect();
-        if parts.len() < 8 || parts[0] != "feature" || parts[1].is_empty() {
+        if parts.len() < 8 || parts[0] != "session" || parts[1].is_empty() {
             continue;
         }
         let Some(status) = dash(parts[4]) else { continue };
@@ -519,23 +519,23 @@ pub fn parse_board_plain(text: &str) -> HashMap<String, CardRun> {
 #[derive(Debug, Clone)]
 pub struct Board {
     pub pipeline: Pipeline,
-    pub features: Vec<Feature>,
+    pub sessions: Vec<Session>,
     pub runs: HashMap<String, CardRun>,
 }
 
 impl Board {
-    pub fn backlog(&self) -> impl Iterator<Item = &Feature> {
+    pub fn backlog(&self) -> impl Iterator<Item = &Session> {
         // A lane that was removed leaves its cards in the backlog.
         let lanes = &self.pipeline.stages;
-        self.features.iter().filter(move |f| !f.status.is_finished() && !f.board_stage_id.as_deref().is_some_and(|id| lanes.iter().any(|l| l.id == id)))
+        self.sessions.iter().filter(move |f| !f.status.is_finished() && !f.board_stage_id.as_deref().is_some_and(|id| lanes.iter().any(|l| l.id == id)))
     }
 
-    pub fn in_lane<'a>(&'a self, stage_id: &'a str) -> impl Iterator<Item = &'a Feature> + 'a {
-        self.features.iter().filter(move |f| f.board_stage_id.as_deref() == Some(stage_id) && !f.status.is_finished())
+    pub fn in_lane<'a>(&'a self, stage_id: &'a str) -> impl Iterator<Item = &'a Session> + 'a {
+        self.sessions.iter().filter(move |f| f.board_stage_id.as_deref() == Some(stage_id) && !f.status.is_finished())
     }
 
-    pub fn completed(&self) -> impl Iterator<Item = &Feature> {
-        self.features.iter().filter(|f| f.status.is_finished())
+    pub fn completed(&self) -> impl Iterator<Item = &Session> {
+        self.sessions.iter().filter(|f| f.status.is_finished())
     }
 }
 
@@ -732,27 +732,27 @@ pub enum TurnState {
 /// refetches.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BoardEvent {
-    FeatureUpdated {
+    SessionUpdated {
         project_id: String,
-        feature_id: String,
-        status: Option<FeatureStatus>,
+        session_id: String,
+        status: Option<SessionStatus>,
         /// Some(None) when the card moved to the backlog; None when not sent.
         current_stage_id: Option<Option<String>>,
     },
-    FeatureDeleted {
+    SessionDeleted {
         project_id: String,
-        feature_id: String,
+        session_id: String,
     },
     RunUpdated {
         project_id: String,
-        feature_id: String,
+        session_id: String,
         run_id: Option<String>,
         status: Option<RunStatus>,
     },
     /// The agent's latest line, truncated for a card.
     RunOutput {
         project_id: String,
-        feature_id: String,
+        session_id: String,
         run_id: Option<String>,
         text: Option<String>,
     },
@@ -777,21 +777,21 @@ pub enum BoardEvent {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 enum KnownBoardEvent {
-    FeatureUpdated {
+    SessionUpdated {
         project_id: String,
-        feature_id: String,
+        session_id: String,
         #[serde(default)]
-        status: Option<FeatureStatus>,
+        status: Option<SessionStatus>,
         #[serde(default, deserialize_with = "double_option")]
         current_stage_id: Option<Option<String>>,
     },
-    FeatureDeleted {
+    SessionDeleted {
         project_id: String,
-        feature_id: String,
+        session_id: String,
     },
     RunUpdated {
         project_id: String,
-        feature_id: String,
+        session_id: String,
         #[serde(default)]
         run_id: Option<String>,
         #[serde(default)]
@@ -799,7 +799,7 @@ enum KnownBoardEvent {
     },
     RunOutput {
         project_id: String,
-        feature_id: String,
+        session_id: String,
         #[serde(default)]
         run_id: Option<String>,
         #[serde(default)]
@@ -829,15 +829,15 @@ impl BoardEvent {
     pub fn from_value(value: Value) -> Self {
         use KnownBoardEvent as K;
         match K::deserialize(&value) {
-            Ok(K::FeatureUpdated { project_id, feature_id, status, current_stage_id }) => {
-                BoardEvent::FeatureUpdated { project_id, feature_id, status, current_stage_id }
+            Ok(K::SessionUpdated { project_id, session_id, status, current_stage_id }) => {
+                BoardEvent::SessionUpdated { project_id, session_id, status, current_stage_id }
             }
-            Ok(K::FeatureDeleted { project_id, feature_id }) => BoardEvent::FeatureDeleted { project_id, feature_id },
-            Ok(K::RunUpdated { project_id, feature_id, run_id, status }) => {
-                BoardEvent::RunUpdated { project_id, feature_id, run_id, status }
+            Ok(K::SessionDeleted { project_id, session_id }) => BoardEvent::SessionDeleted { project_id, session_id },
+            Ok(K::RunUpdated { project_id, session_id, run_id, status }) => {
+                BoardEvent::RunUpdated { project_id, session_id, run_id, status }
             }
-            Ok(K::RunOutput { project_id, feature_id, run_id, text }) => {
-                BoardEvent::RunOutput { project_id, feature_id, run_id, text }
+            Ok(K::RunOutput { project_id, session_id, run_id, text }) => {
+                BoardEvent::RunOutput { project_id, session_id, run_id, text }
             }
             Ok(K::StageUpdated { project_id, stage_id }) => BoardEvent::StageUpdated { project_id, stage_id },
             Ok(K::SwarmUpdated { project_id, swarm_id, status }) => {
@@ -850,12 +850,12 @@ impl BoardEvent {
         }
     }
 
-    pub fn feature_id(&self) -> Option<&str> {
+    pub fn session_id(&self) -> Option<&str> {
         match self {
-            BoardEvent::FeatureUpdated { feature_id, .. }
-            | BoardEvent::FeatureDeleted { feature_id, .. }
-            | BoardEvent::RunUpdated { feature_id, .. }
-            | BoardEvent::RunOutput { feature_id, .. } => Some(feature_id),
+            BoardEvent::SessionUpdated { session_id, .. }
+            | BoardEvent::SessionDeleted { session_id, .. }
+            | BoardEvent::RunUpdated { session_id, .. }
+            | BoardEvent::RunOutput { session_id, .. } => Some(session_id),
             _ => None,
         }
     }
@@ -900,7 +900,7 @@ mod tests {
         assert_eq!(body, r#"{"name":"App","newRepository":true}"#);
         let body = serde_json::to_string(&NewProject::with_repositories("App", ["/tmp/web".into(), "/tmp/api".into()])).unwrap();
         assert_eq!(body, r#"{"name":"App","repositories":[{"localPath":"/tmp/web"},{"localPath":"/tmp/api"}]}"#);
-        let body = serde_json::to_string(&NewFeature::new("p", "T").description("d")).unwrap();
+        let body = serde_json::to_string(&FiledSession::new("p", "T").description("d")).unwrap();
         assert_eq!(body, r#"{"projectId":"p","title":"T","description":"d"}"#);
     }
 
@@ -915,14 +915,14 @@ mod tests {
         assert_eq!(p.stages[1].name, "Implementation");
     }
 
-    const FEATURE_DETAIL: &str = r#"{"id":"d65bccc0-5ece-4277-bfe1-d25527e9b933","projectId":"162bbe5c-abf7-417b-b597-2bc1619a27f9","organizationId":null,"pipelineId":"250edbef-06b2-4c11-8b53-c16d1a010772","title":"First card","description":"hello","status":"gated","currentStageId":"8c609a6c-7152-4c86-b248-427efcd3d283","boardPosition":"0","branchName":"feature/first-card-d65bccc0","prNumber":null,"pushedHeads":{},"parentId":null,"createdAt":"2026-11-27T06:24:07.001Z","updatedAt":"2026-11-27T06:24:09.439Z","prUrl":null,"runs":[{"id":"b267ea2b-bb9f-4951-8c52-d878b404899b","featureId":"d65bccc0-5ece-4277-bfe1-d25527e9b933","organizationId":null,"stageId":"8c609a6c-7152-4c86-b248-427efcd3d283","swarmId":null,"swarmTaskId":null,"agentProfileId":"b01cfb8a-0ecd-4375-9403-ed2069cd224f","sandboxId":"544b8712-c56e-449c-ae14-3ff0e2aff8ab","startedBy":null,"status":"failed","prompt":"","type":"pipeline","role":"stage","executor":"server","cliSessionId":null,"liveSession":null,"exitCode":null,"costUsd":"0.4213","inputTokens":null,"outputTokens":null,"numTurns":null,"error":"No ANTHROPIC_API_KEY is configured, so Claude Code cannot start.","queuedAt":"2026-11-27T06:24:08.100Z","startedAt":"2026-11-27T06:24:08.134Z","agentStartedAt":null,"endedAt":"2026-11-27T06:24:08.257Z","billable":true}],"pullRequests":[],"pullRequestHistory":[]}"#;
+    const FEATURE_DETAIL: &str = r#"{"id":"d65bccc0-5ece-4277-bfe1-d25527e9b933","projectId":"162bbe5c-abf7-417b-b597-2bc1619a27f9","organizationId":null,"pipelineId":"250edbef-06b2-4c11-8b53-c16d1a010772","title":"First card","description":"hello","status":"gated","currentStageId":"8c609a6c-7152-4c86-b248-427efcd3d283","boardPosition":"0","branchName":"feature/first-card-d65bccc0","prNumber":null,"pushedHeads":{},"parentId":null,"createdAt":"2026-11-27T06:24:07.001Z","updatedAt":"2026-11-27T06:24:09.439Z","prUrl":null,"runs":[{"id":"b267ea2b-bb9f-4951-8c52-d878b404899b","sessionId":"d65bccc0-5ece-4277-bfe1-d25527e9b933","organizationId":null,"stageId":"8c609a6c-7152-4c86-b248-427efcd3d283","swarmId":null,"swarmTaskId":null,"agentProfileId":"b01cfb8a-0ecd-4375-9403-ed2069cd224f","sandboxId":"544b8712-c56e-449c-ae14-3ff0e2aff8ab","startedBy":null,"status":"failed","prompt":"","type":"pipeline","role":"stage","executor":"server","cliSessionId":null,"liveSession":null,"exitCode":null,"costUsd":"0.4213","inputTokens":null,"outputTokens":null,"numTurns":null,"error":"No ANTHROPIC_API_KEY is configured, so Claude Code cannot start.","queuedAt":"2026-11-27T06:24:08.100Z","startedAt":"2026-11-27T06:24:08.134Z","agentStartedAt":null,"endedAt":"2026-11-27T06:24:08.257Z","billable":true}],"pullRequests":[],"pullRequestHistory":[]}"#;
 
     #[test]
-    fn feature_detail() {
-        let d: FeatureDetail = serde_json::from_str(FEATURE_DETAIL).unwrap();
-        assert_eq!(d.feature.status, FeatureStatus::Gated);
-        assert_eq!(d.feature.branch_name.as_deref(), Some("feature/first-card-d65bccc0"));
-        assert_eq!(d.feature.board_position.as_deref(), Some("0"));
+    fn session_detail() {
+        let d: SessionDetail = serde_json::from_str(FEATURE_DETAIL).unwrap();
+        assert_eq!(d.session.status, SessionStatus::Gated);
+        assert_eq!(d.session.branch_name.as_deref(), Some("feature/first-card-d65bccc0"));
+        assert_eq!(d.session.board_position.as_deref(), Some("0"));
         assert_eq!(d.runs.len(), 1);
         let run = &d.runs[0];
         assert_eq!(run.status, RunStatus::Failed);
@@ -933,8 +933,8 @@ mod tests {
 
     #[test]
     fn unknown_statuses_do_not_fail_the_decode() {
-        let f: Feature = serde_json::from_str(r#"{"id":"a","projectId":"p","title":"t","status":"archived"}"#).unwrap();
-        assert_eq!(f.status, FeatureStatus::Unknown);
+        let f: Session = serde_json::from_str(r#"{"id":"a","projectId":"p","title":"t","status":"archived"}"#).unwrap();
+        assert_eq!(f.status, SessionStatus::Unknown);
         assert_eq!(f.current_stage_id, None);
     }
 
@@ -977,25 +977,25 @@ mod tests {
     fn board_events() {
         let parse = |s: &str| BoardEvent::from_value(serde_json::from_str(s).unwrap());
         assert_eq!(
-            parse(r#"{"type":"feature_updated","projectId":"p","featureId":"f","status":"active","currentStageId":"s"}"#),
-            BoardEvent::FeatureUpdated { project_id: "p".into(), feature_id: "f".into(), status: Some(FeatureStatus::Active), current_stage_id: Some(Some("s".into())) }
+            parse(r#"{"type":"session_updated","projectId":"p","sessionId":"f","status":"active","currentStageId":"s"}"#),
+            BoardEvent::SessionUpdated { project_id: "p".into(), session_id: "f".into(), status: Some(SessionStatus::Active), current_stage_id: Some(Some("s".into())) }
         );
         assert_eq!(
-            parse(r#"{"type":"feature_updated","projectId":"p","featureId":"f","status":"backlog","currentStageId":null}"#),
-            BoardEvent::FeatureUpdated { project_id: "p".into(), feature_id: "f".into(), status: Some(FeatureStatus::Backlog), current_stage_id: Some(None) }
+            parse(r#"{"type":"session_updated","projectId":"p","sessionId":"f","status":"backlog","currentStageId":null}"#),
+            BoardEvent::SessionUpdated { project_id: "p".into(), session_id: "f".into(), status: Some(SessionStatus::Backlog), current_stage_id: Some(None) }
         );
         assert_eq!(
-            parse(r#"{"type":"feature_updated","projectId":"p","featureId":"f"}"#),
-            BoardEvent::FeatureUpdated { project_id: "p".into(), feature_id: "f".into(), status: None, current_stage_id: None }
+            parse(r#"{"type":"session_updated","projectId":"p","sessionId":"f"}"#),
+            BoardEvent::SessionUpdated { project_id: "p".into(), session_id: "f".into(), status: None, current_stage_id: None }
         );
         assert_eq!(
-            parse(r#"{"type":"run_updated","projectId":"p","featureId":"f","runId":"r","status":"starting"}"#),
-            BoardEvent::RunUpdated { project_id: "p".into(), feature_id: "f".into(), run_id: Some("r".into()), status: Some(RunStatus::Starting) }
+            parse(r#"{"type":"run_updated","projectId":"p","sessionId":"f","runId":"r","status":"starting"}"#),
+            BoardEvent::RunUpdated { project_id: "p".into(), session_id: "f".into(), run_id: Some("r".into()), status: Some(RunStatus::Starting) }
         );
-        let output = parse(r#"{"type":"run_output","projectId":"p","featureId":"f","runId":"r","text":"No ANTHROPIC_API_KEY is configured, so Claude Code cannot start."}"#);
+        let output = parse(r#"{"type":"run_output","projectId":"p","sessionId":"f","runId":"r","text":"No ANTHROPIC_API_KEY is configured, so Claude Code cannot start."}"#);
         assert!(matches!(&output, BoardEvent::RunOutput { text: Some(t), .. } if t.starts_with("No ANTHROPIC")));
-        assert_eq!(output.feature_id(), Some("f"));
-        assert_eq!(parse(r#"{"type":"feature_deleted","projectId":"p","featureId":"f"}"#).feature_id(), Some("f"));
+        assert_eq!(output.session_id(), Some("f"));
+        assert_eq!(parse(r#"{"type":"session_deleted","projectId":"p","sessionId":"f"}"#).session_id(), Some("f"));
         assert!(matches!(parse(r#"{"type":"swarm_task_updated","projectId":"p","swarmId":"s","taskId":"t","status":"working"}"#), BoardEvent::SwarmTaskUpdated { .. }));
         assert!(matches!(parse(r#"{"type":"card_split","projectId":"p"}"#), BoardEvent::Unknown(_)));
         assert!(matches!(parse(r#"{"type":"stage_updated"}"#), BoardEvent::Unknown(_)));
@@ -1018,9 +1018,9 @@ mod tests {
     #[test]
     fn board_plain() {
         let text = "stage|44866512|0|Engineering requirements\n\
-            feature|d65bccc0|8c609a6c|gated|failed|b267ea2b|-|No ANTHROPIC_API_KEY is configured|First card\n\
-            feature|aaaa|-|backlog|-|-|-|-|Untouched | with a pipe\n\
-            feature|bbbb|s|active|running|r2|1.25|-|Working\n\
+            session|d65bccc0|8c609a6c|gated|failed|b267ea2b|-|No ANTHROPIC_API_KEY is configured|First card\n\
+            session|aaaa|-|backlog|-|-|-|-|Untouched | with a pipe\n\
+            session|bbbb|s|active|running|r2|1.25|-|Working\n\
             waiting|bbbb\n\
             waiting|d65bccc0";
         let runs = parse_board_plain(text);
@@ -1037,16 +1037,16 @@ mod tests {
 
     #[test]
     fn board_lanes() {
-        let f = |id: &str, status: &str, stage: Option<&str>| -> Feature {
+        let f = |id: &str, status: &str, stage: Option<&str>| -> Session {
             serde_json::from_value(serde_json::json!({"id": id, "projectId": "p", "title": id, "status": status, "boardStageId": stage})).unwrap()
         };
         let lane: Stage = serde_json::from_value(serde_json::json!({"id": "s1", "pipelineId": "pl", "position": 0, "name": "Doing", "gateType": "manual"})).unwrap();
         let board = Board {
             pipeline: Pipeline { id: "pl".into(), name: "Default".into(), stages: vec![lane] },
-            features: vec![f("a", "backlog", None), f("b", "active", Some("s1")), f("c", "done", Some("s1")), f("d", "cancelled", None), f("e", "active", Some("removed"))],
+            sessions: vec![f("a", "backlog", None), f("b", "active", Some("s1")), f("c", "done", Some("s1")), f("d", "cancelled", None), f("e", "active", Some("removed"))],
             runs: HashMap::new(),
         };
-        let ids = |it: Box<dyn Iterator<Item = &Feature> + '_>| it.map(|f| f.id.clone()).collect::<Vec<_>>();
+        let ids = |it: Box<dyn Iterator<Item = &Session> + '_>| it.map(|f| f.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(Box::new(board.backlog())), ["a", "e"]);
         assert_eq!(ids(Box::new(board.in_lane("s1"))), ["b"]);
         assert_eq!(ids(Box::new(board.completed())), ["c", "d"]);
