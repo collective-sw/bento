@@ -435,7 +435,7 @@ fn key_field(s: &State, provider: &CustomProvider, t: &Tokens, k: &Kit) -> El {
     let title = format!("{}: Your API key", provider.name);
     let mut f = panel(&format!("custom-provider-key-{id}"), t)
         .child(title_row(&title, None, t))
-        .child(note("Only you can use this key. Your stage runs use it before a shared key.", t));
+        .child(note("Only you can use this key. Your agents use it before a shared key.", t));
     if provider.has_api_key {
         f = f.child(note("A shared organization key is also available.", t));
     }
@@ -465,7 +465,7 @@ fn key_field(s: &State, provider: &CustomProvider, t: &Tokens, k: &Kit) -> El {
                 ),
         )
     } else {
-        f.child(note("Not set. Runs using this provider need a key.", t))
+        f.child(note("Not set. Agents using this provider need a key.", t))
     };
     let empty = TextEdit::default();
     let edit = p.keys.get(&id).unwrap_or(&empty);

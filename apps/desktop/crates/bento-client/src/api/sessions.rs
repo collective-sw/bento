@@ -46,7 +46,6 @@ pub struct SessionRun {
 pub struct ProjectSession {
     pub feature_id: String,
     pub title: String,
-    pub run_count: u64,
     /// None when no run reported a cost, which is not zero.
     #[serde(default, deserialize_with = "lenient_f64")]
     pub total_cost_usd: Option<f64>,

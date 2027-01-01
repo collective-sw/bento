@@ -56,7 +56,7 @@ export function hasNoLiveTranscript(cli: string): boolean {
 
 /** The live pane's line for those tools. Names the tool: no heading sits beside it. */
 export function quietRunMessage(label: string): string {
-  return `${label} does not output messages while it is processing the prompt. ${label} prints one final message when the run ends.`;
+  return `${label} does not output messages while it is processing the prompt. ${label} prints one final message when it finishes.`;
 }
 
 /**

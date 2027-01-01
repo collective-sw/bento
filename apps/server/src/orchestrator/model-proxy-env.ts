@@ -90,13 +90,13 @@ export function namesThisMachine(url: string): boolean {
 
 export function unreachableBaseUrlNote(entry: { key: string; baseUrlKey: string }, mode: "local" | "multi" = "multi"): string {
   if (mode === "local") {
-    return `${entry.baseUrlKey} names this machine, which is a different address inside the sandbox than it is to Bento, so this run's ${entry.key} is in its sandbox rather than behind the model proxy.`;
+    return `${entry.baseUrlKey} names this machine, which is a different address inside the sandbox than it is to Bento, so the agent's ${entry.key} is in its sandbox rather than behind the model proxy.`;
   }
-  return `${entry.baseUrlKey} is not a public https address that Bento's model proxy can reach, so this run's ${entry.key} is in its sandbox rather than behind the proxy.`;
+  return `${entry.baseUrlKey} is not a public https address that Bento's model proxy can reach, so the agent's ${entry.key} is in its sandbox rather than behind the proxy.`;
 }
 
 export const MODEL_PROXY_UNREACHABLE_NOTE =
-  "This run's sandbox could not reach Bento's model proxy, so its model provider keys are in the sandbox for this run.";
+  "The agent's sandbox could not reach Bento's model proxy, so its model provider keys are in the sandbox.";
 
 /** Seconds for the sandbox's one request to the proxy. */
 const PROBE_TIMEOUT_SEC = 3;
@@ -190,7 +190,7 @@ export async function proxyModelCredentials(
   if (plan.keys.length === 0) return { env: input.env, grantToken: null };
   if (!plan.gatewayBase) {
     await input.say(
-      "This deployment has no gateway URL a sandbox can reach, so the model provider keys for this run are in its sandbox rather than behind Bento's model proxy. Set BENTO_MCP_GATEWAY_URL.",
+      "This deployment has no gateway URL a sandbox can reach, so the agent's model provider keys are in its sandbox rather than behind Bento's model proxy. Set BENTO_MCP_GATEWAY_URL.",
     );
     return { env: input.env, grantToken: null };
   }

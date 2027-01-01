@@ -236,7 +236,7 @@ pub fn attention_words(attention: Option<&str>) -> Option<&'static str> {
         "conflict" => "Merge conflict",
         "budget" => BUDGET_LIMIT_LABEL,
         "plan_limit" => "Out of Bento agent hours, enable overage billing to continue",
-        _ => "Planner notified of long run task",
+        _ => "Planner notified of long running task",
     })
 }
 

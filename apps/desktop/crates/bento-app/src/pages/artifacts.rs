@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bento_client::{AgentRun, BoardEvent, BoardUpdate, Client, ProjectArtifactCard, RunArtifact, RunStatus};
+use bento_client::{AgentRun, BoardEvent, BoardUpdate, Client, ProjectArtifactCard, RunArtifact};
 use rune::{Align, Cx, El, Image, ImageCache, Key, KeyEvent, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, row};
 use rune_kit::{Button, ButtonVariant, IconButtonVariant, Kit, TextInput};
 
@@ -53,7 +53,6 @@ pub enum Body {
 }
 
 pub struct RunInfo {
-    pub status: RunStatus,
     pub agent: Option<String>,
 }
 
@@ -151,7 +150,7 @@ pub fn apply(s: &mut State, m: Msg) {
             s.artifacts.body = Some((id, decode(cache, image, result)));
         }
         Msg::Run { id, result } => {
-            let info = result.map(|r| RunInfo { status: r.status, agent: s.artifacts.profiles.get(&r.agent_profile_id).cloned() });
+            let info = result.map(|r| RunInfo { agent: s.artifacts.profiles.get(&r.agent_profile_id).cloned() });
             s.artifacts.runs.insert(id, Load::from(info));
         }
         Msg::Profiles(list) => {
@@ -417,10 +416,6 @@ fn size_label(bytes: u64) -> String {
         1024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.0),
         _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
     }
-}
-
-pub(crate) fn short_id(id: &str) -> &str {
-    id.get(..8).unwrap_or(id)
 }
 
 fn needle(s: &State) -> String {
@@ -821,23 +816,12 @@ fn html_panel(a: &RunArtifact, made_by: &str, s: &State, t: &Tokens) -> El {
 pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, _k: &Kit, _layer: &mut Vec<El>) -> Option<El> {
     let a = selected_artifact(s)?;
     let card = selected_card(s).map_or_else(String::new, |c| c.title.clone());
-    let (run, agent) = match s.artifacts.runs.get(&a.run_id) {
-        Some(Load::Ready(info)) => {
-            let word = match info.status {
-                RunStatus::Queued | RunStatus::Starting | RunStatus::Running => "running",
-                RunStatus::Succeeded => "succeeded",
-                RunStatus::Failed => "failed",
-                RunStatus::Cancelled => "cancelled",
-                RunStatus::Unknown => "",
-            };
-            // The inspector has room for the whole id, and a whole id is one a person can copy.
-            let run = if word.is_empty() { a.run_id.clone() } else { format!("{} · {word}", a.run_id) };
-            (run, info.agent.clone().unwrap_or_default())
-        }
-        _ => (a.run_id.clone(), String::new()),
+    let agent = match s.artifacts.runs.get(&a.run_id) {
+        Some(Load::Ready(info)) => info.agent.clone().unwrap_or_default(),
+        _ => String::new(),
     };
-    let fact = |name: &str, value: String, mono_: bool| {
-        let v = if mono_ { mono(value, 12.0, t.text) } else { label(value, 12.5, 400.0, t.text) };
+    let fact = |name: &str, value: String| {
+        let v = label(value, 12.5, 400.0, t.text);
         col().key(format!("fact-{}", name.to_lowercase())).w_full().gap(3.0).child(label(name.to_owned(), 11.0, 500.0, t.faint)).child(v.wrap().selectable(true))
     };
     let mut c = col()
@@ -847,16 +831,15 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, _k: &Kit, _layer: &
         .pb(16.0)
         .gap(14.0)
         .child(crate::theme::pane_head(row().child(label("Details", 13.0, 600.0, t.text))))
-        .child(fact("Card", card, false))
-        .child(fact("Stage", a.stage_name.clone(), false))
-        .child(fact("Run", run, true));
+        .child(fact("Card", card))
+        .child(fact("Stage", a.stage_name.clone()));
     if !agent.is_empty() {
-        c = c.child(fact("Agent", agent, false));
+        c = c.child(fact("Agent", agent));
     }
     c = c
-        .child(fact("Created", created_label(&a.created_at), false))
-        .child(fact("Size", size_label(a.size), false))
-        .child(fact("Type", format!("{} · {}", kind_label(&a.kind), a.mime), false));
+        .child(fact("Created", created_label(&a.created_at)))
+        .child(fact("Size", size_label(a.size)))
+        .child(fact("Type", format!("{} · {}", kind_label(&a.kind), a.mime)));
     Some(col().key("artifact-inspector-scroll").w_full().h_full().min_h(0.0).scroll(ScrollSpec::default()).child(c))
 }
 
@@ -955,8 +938,8 @@ fn fixture(s: &mut State) {
     a.expanded.insert("webhooks".into());
     a.selected = Some(("webhooks".into(), "a-plan".into()));
     a.body = Some(("a-plan".into(), Load::Ready(Body::Text(PLAN.into()))));
-    a.runs.insert("run-webhooks-1".into(), Load::Ready(RunInfo { status: RunStatus::Succeeded, agent: Some("Product Manager".into()) }));
-    a.runs.insert("run-webhooks-2".into(), Load::Ready(RunInfo { status: RunStatus::Succeeded, agent: Some("Software Engineer".into()) }));
+    a.runs.insert("run-webhooks-1".into(), Load::Ready(RunInfo { agent: Some("Product Manager".into()) }));
+    a.runs.insert("run-webhooks-2".into(), Load::Ready(RunInfo { agent: Some("Software Engineer".into()) }));
 }
 
 fn pick(s: &mut State, id: &str) {

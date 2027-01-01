@@ -1065,7 +1065,7 @@ test("a system note an earlier run of the card said is not said again", { timeou
         body: JSON.stringify({ featureId, agentProfileId: fake.id, prompt: "hello" }),
       }),
     );
-  const note = "pi does not support remote MCP servers yet, so this organization's MCP servers are not attached to this run.";
+  const note = "pi does not support remote MCP servers yet, so this organization's MCP servers are not attached to this agent.";
   const card = (featureId: string) => ({ featureId, swarmId: null, swarmTaskId: null });
   const first = await start(feature.id);
   assert.equal(await waitForRun(first.id), "succeeded");
@@ -1977,7 +1977,7 @@ test(
       const transcript = await (await app.request(`/api/runs/${orphan.id}/transcript`)).text();
       assert.match(
         transcript,
-        orphan === working ? /restarted while this run was working/ : /restarted before the agent started/,
+        orphan === working ? /restarted while the agent was working/ : /restarted before the agent started/,
         "the transcript says why the run ended",
       );
     }
@@ -2126,7 +2126,7 @@ test("a restart reattaches to a run still working in its sandbox", { timeout: 60
 
     const transcript = await (await app.request(`/api/runs/${running!.id}/transcript`)).text();
     assert.match(transcript, /reattached to the agent still working/, "the transcript says the run was followed");
-    assert.doesNotMatch(transcript, /so the run ended here/, "no interrupted close on a run that survived");
+    assert.doesNotMatch(transcript, /so it stopped here/, "no interrupted close on a run that survived");
     assert.equal(attached.length, 1, "recovery attached exactly once");
     assert.equal(attached[0]?.externalId, `bento-${feature.id}`, "the attach went to the run's own sandbox");
     // The run predates the column, so the reattached machine names the
@@ -2347,7 +2347,7 @@ test("a restart closes runs the sandbox cannot give back", { timeout: 60_000 }, 
       const transcript = await (await app.request(`/api/runs/${run.id}/transcript`)).text();
       assert.match(
         transcript,
-        run === gone ? /restarted while this run was working/ : /restarted before the agent started/,
+        run === gone ? /restarted while the agent was working/ : /restarted before the agent started/,
         "the close still explains itself",
       );
     }

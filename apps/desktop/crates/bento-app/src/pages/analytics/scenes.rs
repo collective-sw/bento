@@ -122,7 +122,7 @@ pub const SCENES: &[Scene] = &[
         open(s);
         s.analytics.data = Some(sample());
         s.analytics.hovered = Some(22);
-        s.analytics.series = super::Series::Runs;
+        s.analytics.series = super::Series::StageMoves;
     }),
     ("analytics/hover-edge", |s| {
         open(s);

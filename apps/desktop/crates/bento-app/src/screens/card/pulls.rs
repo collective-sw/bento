@@ -142,7 +142,7 @@ pub fn published(s: &mut State, feature: &str, result: Result<Published, String>
 /// What a publish that opened no pull request, or not simply one, says in a toast.
 pub fn publish_toast(p: &Published) -> Option<String> {
     if p.rebase_run.is_some() {
-        Some("The branch is behind the base branch. A rebase run was started; the pull request will be created when it finishes.".into())
+        Some("The branch is behind the base branch. A rebase was started; the pull request will be created when it finishes.".into())
     } else if p.published.iter().any(|pr| pr.draft == Some(true)) {
         Some("Opened draft pull requests for repositories that could not be rebased automatically. They may have merge conflicts until rebased.".into())
     } else {

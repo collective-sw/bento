@@ -711,7 +711,7 @@ test("a quiet run whose machine stopped is closed, and its swarm is told", async
   assert.equal(row!.error, SANDBOX_STOPPED_RUN_ERROR);
   assert.equal(row!.billable, false, "a machine that died under the agent is the provider's failure");
   const lines = await db.select().from(runEvents).where(eq(runEvents.runId, dead.id));
-  assert.match((lines.at(-1)!.payload as { text: string }).text, /sandbox stopped while this run was working/);
+  assert.match((lines.at(-1)!.payload as { text: string }).text, /sandbox stopped while the agent was working/);
   assert.ok(
     queued.some((job) => job.queue === "swarm.tick" && (job.data as { swarmId: string }).swarmId === swarm.id),
     "the reconciler is told, so a fresh planner can be woken",

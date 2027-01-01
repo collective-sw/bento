@@ -132,18 +132,16 @@ pub enum Series {
     Completed,
     Created,
     StageMoves,
-    Runs,
 }
 
 impl Series {
-    pub const ALL: [Series; 4] = [Series::Completed, Series::Created, Series::StageMoves, Series::Runs];
+    pub const ALL: [Series; 3] = [Series::Completed, Series::Created, Series::StageMoves];
 
     pub fn label(self) -> &'static str {
         match self {
             Series::Completed => "Completed",
             Series::Created => "Created",
             Series::StageMoves => "Stage moves",
-            Series::Runs => "Runs",
         }
     }
 
@@ -153,7 +151,6 @@ impl Series {
             Series::Completed => format!("card{s} completed"),
             Series::Created => format!("card{s} created"),
             Series::StageMoves => format!("stage move{s}"),
-            Series::Runs => format!("run{s} finished"),
         }
     }
 
@@ -163,7 +160,6 @@ impl Series {
             Series::Completed => t.cards_completed,
             Series::Created => t.cards_created,
             Series::StageMoves => t.stage_moves,
-            Series::Runs => t.runs,
         }
     }
 
@@ -172,7 +168,6 @@ impl Series {
             Series::Completed => b.completed,
             Series::Created => b.created,
             Series::StageMoves => b.stage_moves,
-            Series::Runs => b.runs,
         }
     }
 }
@@ -315,7 +310,7 @@ pub const SILENT_TOOLS: &[&str] = &["Codex CLI", "Cursor CLI", "opencode", "Pool
 
 pub fn spend_help() -> String {
     format!(
-        "Costs are reported by {} and not by {}. Unreported runs do not count toward dollar caps.",
+        "Costs are reported by {} and not by {}. Unreported costs do not count toward dollar caps.",
         REPORTING_TOOLS.join(", "),
         SILENT_TOOLS.join(", ")
     )
@@ -547,9 +542,8 @@ mod tests {
 
     #[test]
     fn only_an_empty_chart_has_a_headline() {
-        let t = AnalyticsTotals { cards_completed: 12, runs: 1, ..Default::default() };
+        let t = AnalyticsTotals { cards_completed: 12, ..Default::default() };
         assert_eq!(chart_headline(&t, Series::Completed), None);
-        assert_eq!(chart_headline(&t, Series::Runs), None);
         assert_eq!(chart_headline(&t, Series::StageMoves).as_deref(), Some("No stage moves in this window."));
     }
 

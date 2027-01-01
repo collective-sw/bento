@@ -104,8 +104,8 @@ export function runRoutes(ctx: AppContext) {
       const accessible = await getAccessibleRun(ctx, c, c.req.param("id"));
       if (!accessible) return c.json({ error: "not found" }, 404);
       const previous = accessible.run;
-      if (!previous.cliSessionId) return c.json({ error: "this run did not record a session, so it cannot be continued; start a new run instead" }, 400);
-      if (!TERMINAL.has(previous.status)) return c.json({ error: "run is still active" }, 409);
+      if (!previous.cliSessionId) return c.json({ error: "this agent did not record a session, so it cannot be continued; start a new one instead" }, 400);
+      if (!TERMINAL.has(previous.status)) return c.json({ error: "the agent is still working" }, 409);
       // Same rule as starting a run: not on a card that has already finished.
       const [owner] = await db(c, ctx).select().from(features).where(eq(features.id, previous.featureId));
       if (owner && (owner.status === "done" || owner.status === "cancelled")) {
@@ -142,7 +142,7 @@ export function runRoutes(ctx: AppContext) {
       const found = await getAccessibleRun(ctx, c, c.req.param("id"));
       if (!found) return c.json({ error: "not found" }, 404);
       const run = found.run;
-      if (TERMINAL.has(run.status)) return c.json({ error: `run already ${run.status}` }, 409);
+      if (TERMINAL.has(run.status)) return c.json({ error: `the agent already ${run.status}` }, 409);
 
       requestRunAbort(ctx, run.id);
       await markCancelled(ctx, run.id);
@@ -171,14 +171,14 @@ export function runRoutes(ctx: AppContext) {
       // Only a stage's agent waits for a person after an interrupt. A judge
       // or a rebase is ended by Stop instead.
       if (run.role !== "stage") {
-        return c.json({ error: "Only a stage's agent can be interrupted. Stop ends this run instead." }, 409);
+        return c.json({ error: "Only a stage's agent can be interrupted. Stop ends its work instead." }, 409);
       }
       const [profile] = await db(c, ctx)
         .select({ cli: agentProfiles.cli })
         .from(agentProfiles)
         .where(eq(agentProfiles.id, run.agentProfileId));
       if (!profile || !interrupts(profile.cli)) {
-        return c.json({ error: "This agent cannot be interrupted. Stop ends the run instead." }, 409);
+        return c.json({ error: "This agent cannot be interrupted. Stop ends its work instead." }, 409);
       }
       // Held by this process, the answer is what happened; held elsewhere, it
       // is "requested".
@@ -237,8 +237,8 @@ export function runRoutes(ctx: AppContext) {
       const found = await getAccessibleRun(ctx, c, c.req.param("id"));
       if (!found) return c.json({ error: "not found" }, 404);
       const run = found.run;
-      if (!TERMINAL.has(run.status)) return c.json({ error: "wait for the run to finish first" }, 409);
-      if (!run.checkpointId) return c.json({ error: "this run has no snapshot to roll back to" }, 400);
+      if (!TERMINAL.has(run.status)) return c.json({ error: "wait for the agent to finish first" }, 409);
+      if (!run.checkpointId) return c.json({ error: "there is no snapshot to roll back to" }, 400);
 
       const [sandbox] = await db(c, ctx)
         .select()
@@ -276,7 +276,7 @@ export function runRoutes(ctx: AppContext) {
           run_id: run.id,
           source: "sandbox_rollback",
         });
-        return c.json({ error: `the sandbox could not be restored (${String(err)}). The run's work may be partly in place, so check the card's changes before retrying` }, 502);
+        return c.json({ error: `the sandbox could not be restored (${String(err)}). The agent's work may be partly in place, so check the card's changes before retrying` }, 502);
       }
 
       return c.json({ ok: true, restoredTo: run.checkpointId });

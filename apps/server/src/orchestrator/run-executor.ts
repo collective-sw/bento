@@ -296,8 +296,8 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
     customProvider = await customProviderRunEnv(ctx, project.organizationId, profile.cli, profile.model, run.startedBy, run.personalCredentialIds);
   } catch {
     await finishRun(ctx, runId, { ok: false, fault: "bento", error: hasPersonalKeys(run.personalCredentialIds)
-      ? "Your personal API key or provider configuration changed. Check Agents and start a new run."
-      : "Bento could not read this run's model credentials. Please try again." }, null);
+      ? "Your personal API key or provider configuration changed. Check Agents, then try again."
+      : "Bento could not read the agent's model credentials. Please try again." }, null);
     emitBoard("failed");
     await subject.settle(ctx);
     return;
@@ -313,7 +313,7 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
     ? await accountForRun(ctx, run.startedBy, project.organizationId, profile.cli, profile.model) : null;
   // A pinned subscription never silently falls back to billed API calls.
   if (run.personalAccountId && (!personalAccount || personalAccount.id !== run.personalAccountId || personalAccount.reconnectRequired)) {
-    await finishRun(ctx, runId, { ok: false, error: "Your personal account connection changed or needs reconnecting. Start a new run after checking Agents." }, null);
+    await finishRun(ctx, runId, { ok: false, error: "Your personal account connection changed or needs reconnecting. Check Agents, then try again." }, null);
     emitBoard("failed");
     await subject.settle(ctx);
     return;
@@ -356,7 +356,7 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
   if (run.prompt && run.role === "stage") await sayAsUser(run.shownPrompt ?? run.prompt);
   if (run.role === "rebase") {
     await saySystem(
-      "Resolving merge conflicts: the agent rebases the branch onto the latest base branch, and the server force pushes it with lease protection when the run finishes.",
+      "Resolving merge conflicts: the agent rebases the branch onto the latest base branch, and the server force pushes it with lease protection when the agent finishes.",
     );
   }
 
@@ -563,7 +563,7 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
     await finishRun(
       ctx,
       runId,
-      { ok: false, error: "Bento could not prepare this run's model credentials. Please try again.", fault: "bento" },
+      { ok: false, error: "Bento could not prepare the agent's model credentials. Please try again.", fault: "bento" },
       null,
     );
     emitBoard("failed");
@@ -1208,7 +1208,7 @@ function interruptOrStop(ctx: AppContext, runId: string, session: LiveConversati
       await appendRunEvent(ctx, runId, {
         type: "message",
         role: "system",
-        text: "Couldn't interrupt this turn, so the run was stopped. Your next message will resume the session.",
+        text: "Couldn't interrupt this turn, so the agent was stopped. Your next message will resume the session.",
       });
       requestRunAbort(ctx, runId);
       await markCancelled(ctx, runId);
@@ -1264,13 +1264,13 @@ async function settleAgentResult(ctx: AppContext, settlement: RunSettlement): Pr
         runId,
         {
           ...rest,
-          error: `${outcome.error}. The sandbox no longer holds this conversation, so it cannot be resumed. A fresh run with the same instructions starts now.`,
+          error: `${outcome.error}. The sandbox no longer holds this conversation, so it cannot be resumed. The agent starts over with the same instructions now.`,
         },
         exitCode,
       );
       emitBoard("failed");
       await saySystem(
-        "The sandbox no longer holds this conversation, so it cannot be resumed. A fresh run with the same instructions starts now.",
+        "The sandbox no longer holds this conversation, so it cannot be resumed. The agent starts over with the same instructions now.",
       );
       if (runRow && subject.kind === "pipeline") {
         const feature = subject.feature;
@@ -1416,7 +1416,7 @@ async function settleAgentResult(ctx: AppContext, settlement: RunSettlement): Pr
             noConnection:
               "This stage is set to create a pull request, but no GitHub connection is configured. Save a GitHub token under Settings, GitHub, or install the GitHub App, then run again.",
             noCommits:
-              "This stage is set to create a pull request, but the run left no commits on the branch, so there is nothing to publish yet.",
+              "This stage is set to create a pull request, but the agent left no commits on the branch, so there is nothing to publish yet.",
           };
     const publishNotes: string[] = [];
     if (mustPublish && !publisher) {
@@ -1591,8 +1591,8 @@ function execFailureReason(ctx: AppContext, err: unknown): string {
       : err instanceof SandboxExecError
         ? `exec failed: ${String(err)}`
         : err instanceof RunRecordingError
-          ? `the server failed while recording the run: ${String(err)}`
-          : `the agent run failed: ${String(err)}`;
+          ? `the server failed while recording the agent's work: ${String(err)}`
+          : `the agent failed: ${String(err)}`;
 }
 
 /**
@@ -3189,12 +3189,12 @@ async function failRunAsInterrupted(
   const how = given ?? ((await agentNeverStarted(ctx, run))
     ? {
         error: `${RESTART_BEFORE_AGENT_PREFIX}, so no agent ran.`,
-        transcript: "Bento restarted before the agent started, so the run ended here. Nothing was changed. Try the run again.",
+        transcript: "Bento restarted before the agent started, so it never ran. Nothing was changed. Try again.",
         fault: "bento" as const,
       }
     : {
         error: "interrupted by a server restart",
-        transcript: "Bento restarted while this run was working, so the run ended here. Send a message to pick up where it left off.",
+        transcript: "Bento restarted while the agent was working, so it stopped here. Send a message to pick up where it left off.",
         fault: "bento" as const,
       });
   const billable = isBillable({ ok: false, fault: how.fault });
@@ -3265,7 +3265,7 @@ function stalledRunError(lastLine: string | null, agentStarted: boolean): string
 }
 
 function stalledRunTranscript(lastLine: string | null): string {
-  return `The sandbox stopped responding before the agent started, so the run ended here.${lastUpdate(lastLine)} Nothing was changed. Try the run again.`;
+  return `The sandbox stopped responding before the agent started, so it never ran.${lastUpdate(lastLine)} Nothing was changed. Try again.`;
 }
 
 function lastUpdate(lastLine: string | null): string {
@@ -3368,9 +3368,9 @@ async function sandboxConfirmedDown(driver: SandboxDriver, handle: SandboxHandle
 /** Minutes a running agent may be quiet before its machine is asked whether it is up. */
 export const QUIET_RUN_CHECK_MIN = 10;
 
-export const SANDBOX_STOPPED_RUN_ERROR = `${SANDBOX_STOPPED_AGENT_PREFIX}, so the run ended. Run again to continue.`;
+export const SANDBOX_STOPPED_RUN_ERROR = `${SANDBOX_STOPPED_AGENT_PREFIX}, so its work ended. Send a message to continue.`;
 const SANDBOX_STOPPED_RUN_TRANSCRIPT =
-  "The sandbox stopped while this run was working, so the run ended here. Send a message to pick up where it left off.";
+  "The sandbox stopped while the agent was working, so it stopped here. Send a message to pick up where it left off.";
 
 /**
  * Closes running server runs whose machine is down. Only a provider answer of
@@ -3968,7 +3968,7 @@ export async function registerJobs(ctx: AppContext): Promise<void> {
       await appendRunEvent(ctx, run.id, {
         type: "message",
         role: "system",
-        text: "The machine running this stopped reporting, so the run was returned to the queue.",
+        text: "The machine running this stopped reporting, so the work was returned to the queue.",
       });
       const [feature] = await ctx.db.select().from(features).where(eq(features.id, run.featureId));
       if (feature) {

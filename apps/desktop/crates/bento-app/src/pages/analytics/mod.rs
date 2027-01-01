@@ -224,7 +224,7 @@ fn failed(message: &str, t: &Tokens, k: &Kit) -> El {
 
 fn skeleton(p: &PageState, t: &Tokens) -> El {
     let bone = |w: f32, h: f32| el().w(w).h(h).radius(4.0).fill(t.raised);
-    let tiles = (0..5).map(|_| tile_frame(t).child(bone(88.0, 11.0)).child(bone(48.0, 33.0)).child(bone(112.0, 12.0))).collect();
+    let tiles = (0..4).map(|_| tile_frame(t).child(bone(88.0, 11.0)).child(bone(48.0, 33.0)).child(bone(112.0, 12.0))).collect();
     col()
         .key("analytics-loading")
         .w_full()
@@ -236,7 +236,7 @@ fn skeleton(p: &PageState, t: &Tokens) -> El {
 }
 
 fn columns(width: f32) -> usize {
-    if width > 0.0 && width < 760.0 { 3 } else { 5 }
+    if width > 0.0 && width < 760.0 { 2 } else { 4 }
 }
 
 fn tile_frame(t: &Tokens) -> El {
@@ -282,22 +282,11 @@ fn tiles(d: &ProjectAnalytics, p: &PageState, t: &Tokens) -> El {
     let (now, before) = (&d.totals, &d.previous);
     let completed = format::describe_delta(now.cards_completed, before.cards_completed);
     let created = format::describe_delta(now.cards_created, before.cards_created);
-    let mut runs_note = format!("{} succeeded, {} failed", now.runs_succeeded, now.runs_failed);
-    if now.runs_cancelled > 0 {
-        runs_note.push_str(&format!(", {} stopped", now.runs_cancelled));
-    }
-    let spend_note = if now.runs == 0 {
-        None
-    } else if now.runs_without_cost > 0 {
-        Some(format!("{} of {} run{} reported no cost", now.runs_without_cost, now.runs, if now.runs == 1 { "" } else { "s" }))
-    } else {
-        Some("Every run reported a cost".to_owned())
-    };
+    let spend_note = (now.runs_without_cost > 0).then(|| "Some agents reported no cost".to_owned());
     let tiles = vec![
         tile("completed", "Cards completed", now.cards_completed.to_string(), Some((completed.text, completed.tone == Tone::Good)), t),
         tile("created", "Cards created", now.cards_created.to_string(), Some((created.text, false)), t),
         tile("moves", "Stage moves", now.stage_moves.to_string(), Some((format!("{} automatic, {} by hand", now.stage_moves_automatic, now.stage_moves_by_hand), false)), t),
-        tile("runs", "Agent runs", now.runs.to_string(), Some((runs_note, false)), t).child(outcomes(d, t)),
         tile("spend", "Spend", format::format_total_spend(now.runs, now.runs_without_cost, now.spend_usd), spend_note.map(|n| (n, false)), t).help(format::spend_help()),
     ];
     tile_rows(tiles, columns(p.width)).key("analytics-tiles")
@@ -312,19 +301,6 @@ fn tile(key: &str, name: &str, value: String, note: Option<(String, bool)>, t: &
         tile = tile.child(label(note, 12.0, 400.0, if good { t.succeeded } else { t.dim }).wrap().key(format!("tile-{key}-note")));
     }
     tile
-}
-
-fn outcomes(d: &ProjectAnalytics, t: &Tokens) -> El {
-    let n = &d.totals;
-    if n.runs == 0 {
-        return el();
-    }
-    let parts = [(n.runs_succeeded, t.succeeded, "succeeded"), (n.runs_failed, t.failed, "failed"), (n.runs_cancelled, t.idle, "stopped")];
-    let mut bar = row().key("runs-outcomes").w_full().h(6.0).mt(2.0).gap(2.0).radius(3.0).clip_rounded(3.0);
-    for (count, color, word) in parts.into_iter().filter(|p| p.0 > 0) {
-        bar = bar.child(el().key(format!("outcome-{word}")).grow(count as f32).w(0.0).h_full().fill(color).help(format!("{count} {word}")));
-    }
-    bar
 }
 
 fn section_title(text: &str, t: &Tokens) -> El {
@@ -475,6 +451,7 @@ fn stage_flow(rows: &[StageFlow], t: &Tokens) -> El {
 }
 
 const NUM_W: f32 = 96.0;
+const SPEND_FLOOR: &str = "Some agents reported no cost, so this is a floor, not a total.";
 
 fn header_cell(text: &str, t: &Tokens) -> El {
     label(text.to_owned(), 12.0, 600.0, t.dim)
@@ -508,7 +485,6 @@ fn spend_by_card(rows: &[CardActivity], sort: SpendSort, t: &Tokens) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t.dim.alpha(0.5))
         .child(row().grow(1.0).w(0.0).child(sort_header("Card", by_title, sort == SpendSort::TitleDesc, t, |s| s.analytics.sort = s.analytics.sort.next_title())))
         .child(row().w(NUM_W).justify_end().child(sort_header("Spend", !by_title, sort == SpendSort::SpendDesc, t, |s| s.analytics.sort = s.analytics.sort.next_spend())))
-        .child(row().w(NUM_W).justify_end().child(header_cell("Runs", t)))
         .child(row().w(NUM_W).justify_end().child(header_cell("Stage moves", t)));
     let mut table = col().w_full().child(head);
     for r in sorted {
@@ -521,18 +497,12 @@ fn spend_by_card(rows: &[CardActivity], sort: SpendSort, t: &Tokens) -> El {
             .on_press(move |s: &mut State| open_card(s, &id));
         let mut spend = num_cell(format::format_spend(r.runs, r.cost_usd, r.runs_without_cost), t);
         if r.runs_without_cost > 0 {
-            spend = spend.help(format!(
-                "{} of {} run{} reported no cost, so this is a floor, not a total.",
-                r.runs_without_cost,
-                r.runs,
-                if r.runs == 1 { "" } else { "s" }
-            ));
+            spend = spend.help(SPEND_FLOOR);
         }
         table = table.child(
             table_row(format!("card-row-{}", r.feature_id), t)
                 .child(row().grow(1.0).w(0.0).min_w(0.0).child(title))
                 .child(spend)
-                .child(num_cell(r.runs.to_string(), t))
                 .child(num_cell(r.stage_moves.to_string(), t)),
         );
     }
@@ -544,22 +514,22 @@ fn open_card(s: &mut State, id: &str) {
     data::select_card(s, id);
 }
 
-/// The swarms with a run in the window, with the measured cost of those runs.
+/// The swarms that worked in the window, with what their agents reported spending.
 fn swarm_table(rows: &[SwarmActivity], t: &Tokens) -> El {
     let head = table_row("swarms-head".into(), t)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.dim.alpha(0.5))
         .child(row().grow(1.0).w(0.0).child(header_cell("Swarm", t)))
-        .child(row().w(NUM_W).justify_end().child(header_cell("Measured", t)))
-        .child(row().w(NUM_W).justify_end().child(header_cell("Unreported", t)))
-        .child(row().w(NUM_W).justify_end().child(header_cell("Runs", t)));
+        .child(row().w(NUM_W).justify_end().child(header_cell("Spend", t)));
     let mut table = col().w_full().child(head);
     for r in rows {
+        let mut spend = num_cell(format::format_total_spend(r.runs, r.runs_without_cost, r.cost_usd), t);
+        if r.runs_without_cost > 0 {
+            spend = spend.help(SPEND_FLOOR);
+        }
         table = table.child(
             table_row(format!("swarm-row-{}", r.swarm_id), t)
                 .child(row().grow(1.0).w(0.0).min_w(0.0).child(label(r.title.clone(), 13.5, 450.0, t.text).truncate()))
-                .child(num_cell(format::format_total_spend(r.runs, r.runs_without_cost, r.cost_usd), t))
-                .child(num_cell(r.runs_without_cost.to_string(), t))
-                .child(num_cell(r.runs.to_string(), t)),
+                .child(spend),
         );
     }
     col().key("analytics-swarms").w_full().gap(10.0).child(section_title("Swarms", t)).child(table)

@@ -35,7 +35,7 @@ test("sandbox and restart failures are recognised from the record's opening line
     "sandbox-exec-refused",
   );
   assert.equal(
-    infraFailureReason("The sandbox for this run no longer exists, so codex never ran. Run again to provision a new sandbox.")?.id,
+    infraFailureReason("The sandbox for this agent no longer exists, so codex never ran. Run again to provision a new sandbox.")?.id,
     "sandbox-gone",
   );
   assert.equal(
@@ -44,7 +44,7 @@ test("sandbox and restart failures are recognised from the record's opening line
   );
   assert.equal(
     infraFailureReason(
-      "An agent from an earlier run of this task is still running in its sandbox and could not be stopped, so a second agent was not started beside it.",
+      "An agent that worked on this task earlier is still running in its sandbox and could not be stopped, so a second agent was not started beside it.",
     )?.id,
     "previous-agent-running",
   );
@@ -55,7 +55,7 @@ test("sandbox and restart failures are recognised from the record's opening line
     "sandbox-session-list",
   );
   assert.equal(
-    infraFailureReason("The sandbox stopped while the agent was running, so the run ended. Run again to continue.")?.id,
+    infraFailureReason("The sandbox stopped while the agent was running, so its work ended. Send a message to continue.")?.id,
     "sandbox-stopped",
   );
   assert.equal(infraFailureReason("Bento restarted before the agent started, so no agent ran.")?.id, "restart-before-agent");

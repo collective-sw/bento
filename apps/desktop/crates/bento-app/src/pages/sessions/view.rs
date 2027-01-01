@@ -242,17 +242,10 @@ fn list_row(r: &ProjectSession, held: bool, open: Option<&str>, archived: bool, 
     let who = cli.map_or(agent.clone(), |c| harness_name(c).to_owned());
     let selected = open == Some(r.feature_id.as_str());
     let id = r.feature_id.clone();
-    let runs = if r.run_count == 1 { "1 run".to_owned() } else { format!("{} runs", r.run_count) };
-    let mut tail = row().gap(4.0).center_y().child(label(runs, 11.5, 400.0, t.faint));
-    if let Some(cost) = r.total_cost_usd {
-        tail = tail.child(label("·", 11.5, 400.0, t.faint)).child(crate::screens::parts::rolling(
-            format!("session-cost-{}", r.feature_id),
-            format!("${cost:.2}"),
-            rune::TextStyle::new(11.5, 400.0),
-            t.faint,
-            t,
-        ));
-    }
+    let cost = r.total_cost_usd.map(|cost| {
+        crate::screens::parts::rolling(format!("session-cost-{}", r.feature_id), format!("${cost:.2}"), rune::TextStyle::new(11.5, 400.0), t.faint, t)
+            .help("What this conversation's agents reported spending. Some agents report no cost, so it may be more.")
+    });
     let time = run.queued_at.as_deref().map(|q| ago(q, now)).unwrap_or_default();
     let top = row()
         .w_full()
@@ -274,7 +267,7 @@ fn list_row(r: &ProjectSession, held: bool, open: Option<&str>, archived: bool, 
         })
         .child(state)
         .child(spacer())
-        .child(tail.help("This conversation's agent runs. Judge runs are not counted, and runs that report no cost are missing from the total, so it is a floor, not a total."));
+        .children(cost);
     let mut item = row()
         .key(format!("session-{}", r.feature_id))
         .w_full()
