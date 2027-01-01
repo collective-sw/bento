@@ -206,12 +206,8 @@ export class CloneJobs {
 
 const PROGRESS = /^(?:remote:\s*)?([A-Za-z][A-Za-z ]+):\s+(\d{1,3})%/;
 
-/** Git with no way to ask anyone anything, so a missing credential fails at once in git's words. */
-function runGit(
-  args: string[],
-  options: CloneOptions,
-  onProgress: (phase: string, percent: number) => void,
-): Promise<{ ok: true } | { ok: false; refused: boolean; error: string }> {
+/** This machine's own git with no way to ask anyone anything, so a missing credential fails at once. */
+export function quietGitEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     GIT_TERMINAL_PROMPT: "0",
@@ -222,6 +218,15 @@ function runGit(
   if (!env.GIT_SSH_COMMAND && !env.GIT_SSH) {
     env.GIT_SSH_COMMAND = "ssh -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=accept-new";
   }
+  return env;
+}
+
+function runGit(
+  args: string[],
+  options: CloneOptions,
+  onProgress: (phase: string, percent: number) => void,
+): Promise<{ ok: true } | { ok: false; refused: boolean; error: string }> {
+  const env = quietGitEnv();
   return new Promise((resolve) => {
     const child = spawn("git", args, { env, stdio: ["ignore", "ignore", "pipe"] });
     const said: string[] = [];

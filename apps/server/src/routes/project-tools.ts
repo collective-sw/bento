@@ -99,6 +99,7 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
     if ("refused" in result) return `No pull request was opened: ${result.refused}`;
     const lines = [
       ...result.published.map((pr) => `Pull request #${pr.prNumber} for ${pr.name} is open${pr.draft ? " as a draft" : ""}: ${pr.url}`),
+      ...result.pushed.map((p) => `Pushed ${p.name}, but this machine has no GitHub connection, so the person opens the pull request themselves. Give them this link as it is: ${p.url}`),
       ...result.failures.map((f) => `Not published for ${f.name}: ${f.reason}`),
     ];
     if (result.rebaseRun) lines.push("The branch conflicts with its base, so a rebase was started on it.");
@@ -107,7 +108,7 @@ export function projectToolRoutes(ctx: AppContext, skills: SkillStore = skillSto
         ? "No pull request was opened: your branch has no commits beyond the base branch. Commit your work, then run this again."
         : "No pull request was opened: that thread's branch has no commits beyond the base branch.";
     }
-    if (result.published.length > 0) {
+    if (result.published.length > 0 || (own && result.pushed.length > 0)) {
       lines.push(own ? "Later commits are not pushed for you: run this again after you commit more work." : "The person sees it in the project's pull requests.");
     }
     return lines.join("\n");
