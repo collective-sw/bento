@@ -224,14 +224,14 @@ fn failed(message: &str, t: &Tokens, k: &Kit) -> El {
 
 fn skeleton(p: &PageState, t: &Tokens) -> El {
     let bone = |w: f32, h: f32| el().w(w).h(h).radius(4.0).fill(t.raised);
-    let tiles = (0..4).map(|_| tile_frame(t).child(bone(88.0, 11.0)).child(bone(48.0, 33.0)).child(bone(112.0, 12.0))).collect();
+    let bones = |n: usize| (0..n).map(|_| tile_frame(t).child(bone(88.0, 11.0)).child(bone(48.0, 33.0)).child(bone(112.0, 12.0))).collect();
     col()
         .key("analytics-loading")
         .w_full()
         .gap(24.0)
         .role("status")
         .label("Loading analytics")
-        .child(tile_rows(tiles, columns(p.width)))
+        .child(col().w_full().gap(12.0).child(tile_rows(bones(3), 3)).child(tile_rows(bones(4), columns(p.width))))
         .child(col().w_full().gap(10.0).child(bone(96.0, 16.0)).child(el().w_full().h(180.0).radius(6.0).fill(t.panel)))
 }
 
@@ -276,20 +276,26 @@ fn body(d: &ProjectAnalytics, p: &PageState, t: &Tokens) -> El {
     body
 }
 
-/// The headline figures against the previous window. Only a rise in
-/// completions is colored.
+/// The headline figures against the previous window: the conversations
+/// started, then the board. Only a rise in completions is colored.
 fn tiles(d: &ProjectAnalytics, p: &PageState, t: &Tokens) -> El {
     let (now, before) = (&d.totals, &d.previous);
+    let started = |key: &str, name: &str, n: u64, previous: u64| tile(key, name, n.to_string(), Some((format::describe_delta(n, previous).text, false)), t);
+    let conversations = vec![
+        started("sessions", "Sessions", now.sessions, before.sessions),
+        started("workstreams", "Workstreams", now.workstreams, before.workstreams),
+        started("threads", "Threads", now.threads, before.threads),
+    ];
     let completed = format::describe_delta(now.cards_completed, before.cards_completed);
     let created = format::describe_delta(now.cards_created, before.cards_created);
     let spend_note = (now.runs_without_cost > 0).then(|| "Some agents reported no cost".to_owned());
-    let tiles = vec![
+    let board = vec![
         tile("completed", "Cards completed", now.cards_completed.to_string(), Some((completed.text, completed.tone == Tone::Good)), t),
         tile("created", "Cards created", now.cards_created.to_string(), Some((created.text, false)), t),
         tile("moves", "Stage moves", now.stage_moves.to_string(), Some((format!("{} automatic, {} by hand", now.stage_moves_automatic, now.stage_moves_by_hand), false)), t),
         tile("spend", "Spend", format::format_total_spend(now.runs, now.runs_without_cost, now.spend_usd), spend_note.map(|n| (n, false)), t).help(format::spend_help()),
     ];
-    tile_rows(tiles, columns(p.width)).key("analytics-tiles")
+    col().key("analytics-tiles").w_full().gap(12.0).child(tile_rows(conversations, 3)).child(tile_rows(board, columns(p.width)))
 }
 
 fn tile(key: &str, name: &str, value: String, note: Option<(String, bool)>, t: &Tokens) -> El {

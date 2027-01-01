@@ -16,6 +16,9 @@ fn open(s: &mut State) {
 
 fn totals() -> AnalyticsTotals {
     AnalyticsTotals {
+        sessions: 21,
+        workstreams: 6,
+        threads: 34,
         cards_created: 18,
         cards_completed: 12,
         stage_moves: 57,
@@ -51,6 +54,9 @@ fn buckets(values: &[u64]) -> Vec<AnalyticsBucket> {
         .enumerate()
         .map(|(i, v)| AnalyticsBucket {
             start: format!("{}T00:00:00.000Z", super::format::iso_date(start + i as i64 * DAY_MS)),
+            sessions: (v + i as u64 * 2) % 4,
+            workstreams: u64::from(i % 5 == 2),
+            threads: v + (i as u64 % 3),
             completed: *v,
             created: (v + i as u64) % 3,
             stage_moves: v * 2 + (i as u64 % 4),
@@ -73,7 +79,7 @@ fn sample() -> ProjectAnalytics {
             bucket_unit: BucketUnit::Day,
         },
         totals: totals(),
-        previous: AnalyticsTotals { cards_completed: 8, cards_created: 20, ..totals() },
+        previous: AnalyticsTotals { cards_completed: 8, cards_created: 20, sessions: 15, threads: 30, ..totals() },
         buckets: buckets(&values),
         by_stage: stages([14, 16, 9, 6, 12], [2, 4, 1, 3, 12]),
         by_feature: vec![
@@ -92,7 +98,7 @@ fn empty() -> ProjectAnalytics {
     let mut d = sample();
     d.totals = zero.clone();
     d.previous = zero;
-    d.buckets = buckets(&[0; 31]).into_iter().map(|b| AnalyticsBucket { created: 0, stage_moves: 0, runs: 0, ..b }).collect();
+    d.buckets = buckets(&[0; 31]).into_iter().map(|b| AnalyticsBucket { sessions: 0, workstreams: 0, threads: 0, created: 0, stage_moves: 0, runs: 0, ..b }).collect();
     d.by_stage = stages([0; 5], [0, 0, 0, 0, 0]);
     d.by_feature.clear();
     d.by_swarm.clear();
