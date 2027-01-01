@@ -236,7 +236,7 @@ pub fn view(s: &State, t: &Tokens, k: &Kit) -> El {
     let c = &s.settings.agents.connections;
     let mut p = panel("agents-subscriptions", t)
         .child(title_row("Subscriptions", None, t))
-        .child(note("Runs you start use your own plan before API keys. Nobody else on the team can use it.", t));
+        .child(note("Agents you start use your own plan before API keys. Nobody else on the team can use it.", t));
     if let Some(e) = &c.error {
         p = p.child(label(e.clone(), 12.5, 450.0, t.failed).wrap().selectable(true).key("subscription-error"));
     }

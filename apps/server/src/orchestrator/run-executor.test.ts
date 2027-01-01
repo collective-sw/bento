@@ -352,5 +352,5 @@ test("a CLI missing from this computer says to install it, not to wait for a rei
 
   const hosted = missingToolMessage("sprite", "pi", "pi");
   assert.match(hosted, /^pi is not installed in this sandbox/);
-  assert.match(hosted, /the next run installs it again/);
+  assert.match(hosted, /the next agent to start installs it again/);
 });

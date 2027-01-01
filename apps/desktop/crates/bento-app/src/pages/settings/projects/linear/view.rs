@@ -96,7 +96,7 @@ fn inbound(s: &State, project: &Project, st: &LinearStatus, t: &Tokens, k: &Kit,
         s,
         Choice {
             id: "project-linear-import-team",
-            name: "Linear team cards come from",
+            name: "Linear team sessions come from",
             none: NO_TEAM,
             options: teams(s, team_id, &l.linear_import_team_key, &l.linear_import_team_name),
             current: team_id,
@@ -110,7 +110,7 @@ fn inbound(s: &State, project: &Project, st: &LinearStatus, t: &Tokens, k: &Kit,
         s,
         Choice {
             id: "project-linear-import-project",
-            name: "Linear project cards come from",
+            name: "Linear project sessions come from",
             none: NO_PROJECT,
             options: linear_projects(s, team_id, l.linear_import_project_id.as_deref(), &l.linear_import_project_name),
             current: l.linear_import_project_id.as_deref(),
@@ -122,15 +122,15 @@ fn inbound(s: &State, project: &Project, st: &LinearStatus, t: &Tokens, k: &Kit,
     );
     panel("project-linear-inbound", t)
         .child(title_row("Issues from Linear", None, t))
-        .child(note("Open issues in the Linear project below become cards here. Until one is chosen, nothing arrives.", t))
+        .child(note("Open issues in the Linear project below become sessions here. Until one is chosen, nothing arrives.", t))
         .child(field("project-linear-import-team-field", "Team", "", team, t))
         .child(field("project-linear-import-project-field", "Linear project", "", linear_project, t))
 }
 
 fn outbound(s: &State, project: &Project, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
     let c = panel("project-linear-outbound", t)
-        .child(title_row("Cards created in Bento", None, t))
-        .child(note("A card created here files a Linear issue, which then follows the card: its state changes as the card moves.", t));
+        .child(title_row("Sessions created in Bento", None, t))
+        .child(note("A session created here files a Linear issue, which then follows the session: its state changes as the session moves.", t));
     let st = match &s.settings.projects.linear.status {
         Load::Failed(_) => {
             return c.child(label("Could not reach the server, so this cannot say whether Linear is connected.", 12.5, 450.0, t.failed).wrap().key("project-linear-failed"));
@@ -149,14 +149,14 @@ fn outbound(s: &State, project: &Project, t: &Tokens, k: &Kit, layer: &mut Vec<E
     let on = l.linear_create_issues;
     let mut c = c.child(
         Checkbox::new(on)
-            .label("File a Linear issue for every card created in this project")
+            .label("File a Linear issue for every session created in this project")
             .disabled(disabled)
             .on_toggle(move |s: &mut State| save(s, pid.clone(), ProjectLinearPatch { create_issues: Some(!on), ..Default::default() }))
             .build(k)
             .key("project-linear-create-issues"),
     );
     if on && !mapped && team_id.is_none() {
-        c = c.child(note("No team yet, so cards here file nothing. Choose one below.", t).key("project-linear-no-team"));
+        c = c.child(note("No team yet, so sessions here file nothing. Choose one below.", t).key("project-linear-no-team"));
     }
     let team = choice(
         s,

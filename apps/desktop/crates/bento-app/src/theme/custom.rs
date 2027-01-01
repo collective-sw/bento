@@ -15,8 +15,8 @@ pub const STYLES: [(&str, &str, &str); 11] = [
     ("dim", "Secondary text", "Labels, hints and timestamps"),
     ("accent", "Accent", "The primary key, selection and links"),
     ("blue", "Running", "Agents at work and focus rings"),
-    ("green", "Succeeded", "Finished runs and merged work"),
-    ("red", "Failed", "Errors and failed runs"),
+    ("green", "Succeeded", "Finished and merged work"),
+    ("red", "Failed", "Errors and failures"),
     ("yellow", "Waiting", "Cards waiting on a person"),
 ];
 

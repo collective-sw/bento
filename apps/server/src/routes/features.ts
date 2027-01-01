@@ -6,7 +6,7 @@ import { NOT_COORDINATOR, coordinatorFollowUp, isCoordinatorCard, personWroteToC
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { attachToMessage, messageAttachments, stashMessageInputs, type RunInputFile } from "../message-attachments.js";
+import { attachToMessage, messageAttachments, stashMessageInputs, stashRunInputs, type MessageAttachment, type RunInputFile } from "../message-attachments.js";
 import { z } from "zod";
 import { continuedRunIds, parentDeleteRefusal, withoutBootSteps, type AgentEvent } from "@bento/core";
 import {
@@ -36,8 +36,9 @@ import { driverForSandbox, SandboxDriverUnavailable } from "../orchestrator/sand
 import { childCount, parentRefusal, relatedGroup } from "../feature-tree.js";
 import { getBetaTester, runsForCaller } from "../feature-flags.js";
 import { finishFeature, reopenFeature } from "../orchestrator/feature-lifecycle.js";
-import { ACTIVE_RUN_STATUSES, CARD_BUSY_ARCHIVE, CARD_BUSY_DELETE, NO_REPOSITORIES, projectHasRepositories, startRunIfIdle } from "../orchestrator/start-run.js";
+import { ACTIVE_RUN_STATUSES, CARD_BUSY, CARD_BUSY_ARCHIVE, CARD_BUSY_DELETE, NO_REPOSITORIES, projectHasRepositories, startRunIfIdle } from "../orchestrator/start-run.js";
 import { enqueueRun } from "../orchestrator/queue.js";
+import { NO_AGENT_TO_START, laneForRun, latestProjectAgent, nameBranch, openingPrompt } from "../orchestrator/first-run.js";
 import { liveDeliveryOf, nudgeAndAwaitSent } from "../orchestrator/remote-live.js";
 import { queueLinearIssueCreate } from "../orchestrator/linear-sync.js";
 import {
@@ -49,7 +50,6 @@ import {
 import { latestConversationRun } from "../orchestrator/conversation-run.js";
 import { releaseHeldRuns } from "../orchestrator/held-run.js";
 import { AGENT_SWITCH_WHILE_WORKING, UNKNOWN_AGENT, ownedProfile, switchedFollowUp } from "../orchestrator/agent-switch.js";
-import { isSessionCard } from "../orchestrator/session-card.js";
 import { asPipelineRun } from "../orchestrator/pipeline-run.js";
 import { buildCiFixPrompt, buildConflictResolutionPrompt, buildRebaseForPublishPrompt } from "../orchestrator/prompt.js";
 import { finishMergedSession, recordEnded } from "../orchestrator/project-pulls.js";
@@ -264,6 +264,51 @@ class SandboxDestroyFailed extends Error {
 /** Events returned per finished run by the conversation route: the tail. */
 export const CONVERSATION_EVENTS_PER_RUN = 200;
 
+/** The first message on a session nobody started, such as an imported Linear issue: it starts the agent. */
+async function startOnMessage(
+  ctx: AppContext,
+  c: Context,
+  feature: typeof features.$inferSelect,
+  message: { text: string; attachments?: MessageAttachment[] | undefined; agentProfileId?: string | undefined },
+  /** Reopens a finished session, or answers why not. Called only once nothing refuses the message. */
+  reopen: () => Promise<Response | null>,
+): Promise<Response> {
+  const tx = db(c, ctx);
+  if (!(await projectHasRepositories(tx, feature.projectId))) return c.json({ error: NO_REPOSITORIES }, 409);
+  if (message.attachments?.length && !ctx.artifacts) {
+    return c.json({ error: "This server has no file storage, so it cannot take files with a first message." }, 409);
+  }
+  const agentProfileId = message.agentProfileId ?? (await latestProjectAgent(tx, feature.projectId));
+  if (!agentProfileId) return c.json({ error: NO_AGENT_TO_START }, 400);
+  const stageId = await laneForRun(tx, feature);
+  if (!stageId) return c.json({ error: "This project's board has no lane, so no agent can start. Add one in Settings." }, 400);
+  const [project] = await tx.select().from(projects).where(eq(projects.id, feature.projectId)).limit(1);
+  const executor = project?.executor ?? "server";
+  const refused = await reopen();
+  if (refused) return refused;
+  await nameBranch(tx, feature);
+  const run = await startRunIfIdle(tx, {
+    type: "pipeline" as const,
+    featureId: feature.id,
+    stageId,
+    agentProfileId,
+    prompt: openingPrompt(feature, message.text),
+    ...(message.text ? { shownPrompt: message.text } : {}),
+    cliSessionId: null,
+    executor,
+    startedBy: actor(c),
+  }, ctx.analytics, (task) => deferAfterCommit(c, async () => task()));
+  if (run === "busy") return c.json({ error: CARD_BUSY }, 409);
+  if (run === "gone") return c.json({ error: "not found" }, 404);
+  if ("outOfCompute" in run) return c.json({ error: run.outOfCompute, code: "PLAN_LIMIT" }, 402);
+  if (message.attachments?.length) {
+    const inputFiles = await stashRunInputs(ctx, run.id, message.attachments);
+    await tx.update(agentRuns).set({ inputFiles }).where(eq(agentRuns.id, run.id));
+  }
+  if (executor === "server") await enqueueRun(ctx, run.id);
+  return c.json({ queued: false as const, run }, 201);
+}
+
 export function featureRoutes(ctx: AppContext) {
   return new Hono()
     .get("/", async (c) => {
@@ -305,7 +350,7 @@ export function featureRoutes(ctx: AppContext) {
           ...(body.parentId ? { parentId: body.parentId } : {}),
         })
         .returning();
-      if (!feature) return c.json({ error: "something went wrong saving the card; try again" }, 500);
+      if (!feature) return c.json({ error: "something went wrong saving the session; try again" }, 500);
       // Mirror the card into Linear. Queued so a slow Linear never blocks the
       // card, and after the commit (like the metric) so the card exists.
       const createdBy = actor(c);
@@ -406,7 +451,7 @@ export function featureRoutes(ctx: AppContext) {
             } catch (err) {
               if (err instanceof SandboxDriverUnavailable) {
                 throw new SandboxDestroyFailed(
-                  `No ${err.provider} driver is configured on this server, so the sandbox cannot be destroyed from here. The card was not deleted.`,
+                  `No ${err.provider} driver is configured on this server, so the sandbox cannot be destroyed from here. The session was not deleted.`,
                   true,
                 );
               }
@@ -446,7 +491,7 @@ export function featureRoutes(ctx: AppContext) {
       if (outcome instanceof SandboxDestroyFailed) {
         if (outcome.permanent) return c.json({ error: outcome.message }, 409);
         return c.json(
-          { error: `the sandbox could not be destroyed (${outcome.message}). The card was not deleted; try again` },
+          { error: `the sandbox could not be destroyed (${outcome.message}). The session was not deleted; try again` },
           502,
         );
       }
@@ -636,13 +681,14 @@ export function featureRoutes(ctx: AppContext) {
       // A chat's coordinator keeps its own agent: `/agent-<name>` there starts a thread (POST /api/projects/:id/chat/threads).
       if (switchTo && isCoordinatorCard(feature)) return c.json({ error: "In a project chat, naming an agent starts a thread on it." }, 400);
       // A session finished by its merge is reopened by the next message; any other finished card is reopened by hand.
-      const reopens = feature.status === "done" && isSessionCard(feature) && !isCoordinatorCard(feature) && Boolean(body.text.trim() || body.attachments?.length);
+      const reopens = feature.status === "done" && !isCoordinatorCard(feature) && Boolean(body.text.trim() || body.attachments?.length);
       if (feature.status === "cancelled" || (feature.status === "done" && !reopens)) {
         return c.json({ error: `feature is ${feature.status}; reopen it first` }, 409);
       }
-      if (reopens) {
-        if (!(await reopenFeature(ctx, feature.id, actor(c)))) return c.json({ error: "the card moved while you were looking at it" }, 409);
-      }
+      const reopen = async () =>
+        reopens && !(await reopenFeature(ctx, feature.id, actor(c)))
+          ? c.json({ error: "the session moved while you were looking at it" }, 409)
+          : null;
       let text = body.text.trim();
       if (!text && !body.attachments?.length) return c.json({ error: "Enter a message or attach a file." }, 400);
       const newestRun = () =>
@@ -664,9 +710,7 @@ export function featureRoutes(ctx: AppContext) {
         }
         [newest] = await newestRun();
       }
-      if (!newest) {
-        return c.json({ error: "no agent has run on this card yet; start one first" }, 400);
-      }
+      if (!newest) return startOnMessage(ctx, c, feature, { text, attachments: body.attachments, agentProfileId: switchTo?.id }, reopen);
       const latest = asPipelineRun(newest);
       const working =
         latest.status === "queued" || latest.status === "starting" || latest.status === "running";
@@ -674,6 +718,8 @@ export function featureRoutes(ctx: AppContext) {
       if (!working && !(await projectHasRepositories(db(c, ctx), feature.projectId))) {
         return c.json({ error: NO_REPOSITORIES }, 409);
       }
+      const refused = await reopen();
+      if (refused) return refused;
 
       const messageId = randomUUID();
       let inputFiles: RunInputFile[] | undefined;
@@ -866,9 +912,9 @@ export function featureRoutes(ctx: AppContext) {
     .post("/:id/back", async (c) => {
       const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
       if (!feature) return c.json({ error: "not found" }, 404);
-      if (feature.status !== "done") return c.json({ error: "only a finished card can be reopened" }, 409);
+      if (feature.status !== "done") return c.json({ error: "only a finished session can be reopened" }, 409);
       const result = await reopenFeature(ctx, feature.id, actor(c));
-      if (!result) return c.json({ error: "the card changed while you were looking at it" }, 409);
+      if (!result) return c.json({ error: "the session changed while you were looking at it" }, 409);
       const [updated] = await db(c, ctx).select().from(features).where(eq(features.id, feature.id));
       return c.json(updated);
     })
@@ -879,7 +925,7 @@ export function featureRoutes(ctx: AppContext) {
       if (feature.status === "done") return c.json({ error: "feature is already done" }, 409);
       if (feature.status === "cancelled") return c.json({ error: "feature is cancelled; reopen it first" }, 409);
       const result = await finishFeature(ctx, feature.id, actor(c));
-      if (!result) return c.json({ error: "the card changed while you were looking at it" }, 409);
+      if (!result) return c.json({ error: "the session changed while you were looking at it" }, 409);
       const [updated] = await db(c, ctx).select().from(features).where(eq(features.id, feature.id));
       return c.json(updated);
     })
@@ -896,7 +942,7 @@ export function featureRoutes(ctx: AppContext) {
             .select({ id: stages.id })
             .from(stages)
             .where(and(eq(stages.id, target), eq(stages.pipelineId, feature.pipelineId)));
-          if (!stage) return c.json({ error: "that lane is not on this card's board" }, 400);
+          if (!stage) return c.json({ error: "that lane is not on this session's board" }, 400);
         }
         const [updated] = await db(c, ctx)
           .update(features)
@@ -983,7 +1029,7 @@ export function featureRoutes(ctx: AppContext) {
       const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
       if (!feature) return c.json({ error: "not found" }, 404);
       const rows = await featurePullRequestTargets(db(c, ctx), feature);
-      if (rows.length === 0) return c.json({ error: "This card has no open pull request." }, 409);
+      if (rows.length === 0) return c.json({ error: "This session has no open pull request." }, 409);
       const connection = await githubConnectionFor(ctx);
       const merge = connection?.mergePullRequest?.bind(connection);
       if (!merge) return c.json({ error: "Connect GitHub to merge from Bento." }, 409);
@@ -1006,7 +1052,7 @@ export function featureRoutes(ctx: AppContext) {
         // A pull request closed without merging is not waited for: another repository's may carry the work.
         const live = results.filter((r) => !("closed" in r && r.closed));
         let finished = false;
-        if (live.length > 0 && live.every((r) => r.merged) && feature.status !== "cancelled" && isSessionCard(feature) && !isCoordinatorCard(feature)) {
+        if (live.length > 0 && live.every((r) => r.merged) && feature.status !== "cancelled" && !isCoordinatorCard(feature)) {
           const agent = await releaseHeldRuns(ctx, feature.id);
           finished = agent === "idle" && (await finishFeature(ctx, feature.id, by)) !== null;
         }
@@ -1022,11 +1068,11 @@ export function featureRoutes(ctx: AppContext) {
         return c.json({ error: `feature is ${feature.status}; reopen it first` }, 409);
       }
       if (!feature.branchName) {
-        return c.json({ error: "this card has no branch yet; run an agent on it first" }, 409);
+        return c.json({ error: "this session has no branch yet; send it a message to start an agent first" }, 409);
       }
       const rows = await featurePullRequestTargets(db(c, ctx), feature);
       if (rows.length === 0) {
-        return c.json({ error: "this card has no pull request yet; publish it first" }, 409);
+        return c.json({ error: "this session has no pull request yet; publish it first" }, 409);
       }
       const connection = await githubConnectionFor(ctx);
       if (!connection) {
@@ -1038,10 +1084,10 @@ export function featureRoutes(ctx: AppContext) {
         return c.json(
           {
             error: states.some((pr) => pr.state === "unknown")
-              ? "GitHub check status could not be read for this card's pull requests. Try again in a moment."
+              ? "GitHub check status could not be read for this session's pull requests. Try again in a moment."
               : states.some((pr) => pr.state === "pending")
-                ? "CI checks are still running on this card's pull requests."
-                : "GitHub reports no failing CI checks on this card's pull requests",
+                ? "CI checks are still running on this session's pull requests."
+                : "GitHub reports no failing CI checks on this session's pull requests",
           },
           409,
         );
@@ -1077,11 +1123,11 @@ export function featureRoutes(ctx: AppContext) {
         return c.json({ error: `feature is ${feature.status}; reopen it first` }, 409);
       }
       if (!feature.branchName) {
-        return c.json({ error: "this card has no branch yet; run an agent on it first" }, 409);
+        return c.json({ error: "this session has no branch yet; send it a message to start an agent first" }, 409);
       }
       const rows = await featurePullRequestTargets(db(c, ctx), feature);
       if (rows.length === 0) {
-        return c.json({ error: "this card has no pull request yet; publish it first" }, 409);
+        return c.json({ error: "this session has no pull request yet; publish it first" }, 409);
       }
       const connection = await githubConnectionFor(ctx);
       if (!connection) {
@@ -1095,8 +1141,8 @@ export function featureRoutes(ctx: AppContext) {
         return c.json(
           {
             error: states.some((pr) => pr.state === "unknown")
-              ? "GitHub has not finished computing mergeability for this card's pull requests, or the state could not be read. Try again in a moment."
-              : "GitHub reports no merge conflicts on this card's pull requests",
+              ? "GitHub has not finished computing mergeability for this session's pull requests, or the state could not be read. Try again in a moment."
+              : "GitHub reports no merge conflicts on this session's pull requests",
           },
           409,
         );

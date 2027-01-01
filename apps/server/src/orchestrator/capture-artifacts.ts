@@ -121,7 +121,7 @@ export async function captureRunArtifacts(ctx: AppContext, args: CaptureArgs): P
         : { swarm_id: args.owner.swarmId }),
       source: "artifact_capture",
     });
-    await args.say(`Could not save this run's artifacts: ${err instanceof Error ? err.message : String(err)}`).catch(() => {});
+    await args.say(`Could not save the agent's artifacts: ${err instanceof Error ? err.message : String(err)}`).catch(() => {});
   }
 }
 
@@ -226,7 +226,7 @@ async function capture(ctx: AppContext, args: CaptureArgs): Promise<void> {
       latest.size === data.byteLength &&
       latest.content === data.toString("utf8")
     ) {
-      // Already on the card, but the file still leaves the artifacts
+      // Already on the session, but the file still leaves the artifacts
       // directory, or every later run would read it again.
       if (candidate.fromArtifactDir) captured.push({ abs: candidate.abs });
       continue;
@@ -283,7 +283,7 @@ async function capture(ctx: AppContext, args: CaptureArgs): Promise<void> {
   if (kept.length > 0) {
     const named = kept.slice(0, 5).map((a) => a.path).join(", ");
     await (args.sayKept ?? args.say)(
-      `Kept ${kept.length} artifact${kept.length === 1 ? "" : "s"} from this run: ${named}${kept.length > 5 ? ", ..." : ""}. They are on the card under Artifacts.`,
+      `Kept ${kept.length} artifact${kept.length === 1 ? "" : "s"}: ${named}${kept.length > 5 ? ", ..." : ""}. They are on the card under Artifacts.`,
       kept,
     );
   }

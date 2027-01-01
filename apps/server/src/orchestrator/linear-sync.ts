@@ -232,15 +232,15 @@ export async function handleLinearOutbound(
     stageName = stage?.name ?? null;
   }
   const comment = stageName
-    ? `Bento moved this card to the ${stageName} stage.`
+    ? `Bento moved this session to the ${stageName} stage.`
     : status === "done"
       // Not "every stage is complete": a card can be marked done from any
       // stage.
-      ? "Bento finished this card."
+      ? "Bento finished this session."
       : status === "cancelled"
-        ? "Bento cancelled this card."
+        ? "Bento cancelled this session."
         : status === "backlog"
-          ? "Bento returned this card to the backlog."
+          ? "Bento returned this session to the backlog."
           : null;
   if (comment) {
     await connection.client.createComment(link.linearIssueId, comment);

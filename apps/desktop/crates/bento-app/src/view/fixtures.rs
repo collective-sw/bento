@@ -8,14 +8,14 @@ pub const ANSWER: &str = r#"Every run gets its machine through `provisionWorkspa
 <Grid columns={3}>
   <Stat label="Drivers" value="2" hint="Docker and local process" />
   <Stat label="Restarts" value="3" hint="Before the planner is told" tone="info" />
-  <Stat label="Idle reap" value="5 days" hint="A card left on the board" />
+  <Stat label="Idle reap" value="5 days" hint="A session left on the board" />
 </Grid>
 
 <Tabs>
   <Tab label="Docker">
     <Keys>
       <Key label="Setting">`BENTO_SANDBOX_DRIVER=docker`, the default</Key>
-      <Key label="Machine">One container per card, kept until the card is done</Key>
+      <Key label="Machine">One container per session, kept until it is done</Key>
       <Key label="Keys">Provider keys stay on the server. The sandbox holds a run token.</Key>
     </Keys>
   </Tab>

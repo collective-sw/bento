@@ -22,7 +22,6 @@ pub(crate) fn card(id: &str, title: &str, note: &str, status: Status) -> Card {
         run_id: run_status.map(|_| format!("run-{id}")),
         run_status,
         pr: None,
-        session: true,
         machine: None,
         held: false,
     }

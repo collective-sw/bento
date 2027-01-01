@@ -208,14 +208,9 @@ export const features = pgTable(
    */
   parentId: uuid("parent_id").references((): AnyPgColumn => features.id),
   /**
-   * A session started from the Sessions tab, with no stage. Moving it into a
-   * stage makes it an ordinary card, so ask `isSessionCard`, not this column
-   * alone.
-   */
-  standalone: boolean("standalone").notNull().default(false),
-  /**
-   * "coordinator" is a project's chat: a session that is never a card, so it
-   * stays off the board, Sessions and analytics. Ask `isCoordinatorCard`.
+   * "card" is a session, whoever started it. "coordinator" is a project's
+   * chat, which stays off the board, Sessions and analytics. Ask
+   * `isCoordinatorCard`.
    */
   kind: text("kind", { enum: ["card", "coordinator"] }).notNull().default("card"),
   /** The project whose coordinator started this session. */

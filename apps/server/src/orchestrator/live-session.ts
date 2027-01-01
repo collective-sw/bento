@@ -357,10 +357,7 @@ export function cardConversation(
     featureId: string;
     runId: string;
     role: string;
-    gateType: string;
     idleSec: number;
-    /** A session card: held whatever its stage's gate says. */
-    session?: boolean;
     /** Puts stashed files into this run's workspace and returns where they went. */
     placeInputs?: (files: RunInputFile[]) => Promise<string[]>;
   },
@@ -406,9 +403,7 @@ export function cardConversation(
       shouldHoldLiveSession({
         ok,
         role: input.role,
-        gateType: input.gateType,
         idleSec: input.idleSec,
-        session: input.session === true,
       })
         ? input.idleSec
         : 0,

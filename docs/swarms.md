@@ -37,7 +37,7 @@ The Swarms tab opens on the composer when a project has no swarms yet; otherwise
 
 ## Following a swarm
 
-The title row shows the status and the branch (with a button that copies it), and the figures under it show tasks done, agent time, spend, workers, how long the swarm has run, and which agents it uses. The goal card below folds out of the way, and lists what the plan was built from. Artifacts and the pull request sit beside each other under it; an artifact opens in a drawer from the left, where the arrow keys step through them. Switch the diagram between **Tree** and **Outline**. In the tree, **Search nodes by title or ID** finds a task anywhere in the plan, including folded parts; Enter and Shift+Enter step through matches.
+The title row shows the status and the branch (with a button that copies it), and the figures under it show tasks done, agent time, spend, workers, how long the swarm has run, and which agents it uses. The goal below folds out of the way, and lists what the plan was built from. Artifacts and the pull request sit beside each other under it; an artifact opens in a drawer from the left, where the arrow keys step through them. Switch the diagram between **Tree** and **Outline**. In the tree, **Search nodes by title or ID** finds a task anywhere in the plan, including folded parts; Enter and Shift+Enter step through matches.
 
 When nothing is moving, the header says why: a report waiting for the planner, failed tasks to retry, tasks waiting on a task they depend on, or no worker agent set. A swarm that says it is waiting for you highlights the tasks that need you. When the planner asks a question, it appears above the diagram; answer it there.
 

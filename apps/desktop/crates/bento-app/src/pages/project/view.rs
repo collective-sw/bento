@@ -552,16 +552,14 @@ fn pull_row(pr: &ProjectPull, p: &super::PageState, now: i64, t: &Tokens, k: &Ki
             .build(k)
             .key(format!("pull-open-{}", pr.id)),
     );
-    if pr.thread {
-        let thread = pr.feature_id.clone();
-        tools = tools.child(
-            icons::button(&icons::CHAT, "Show its thread")
-                .control_size(ControlSize::Small)
-                .on_press(move |s: &mut State| super::show_thread(s, &thread))
-                .build(k)
-                .key(format!("pull-thread-{}", pr.id)),
-        );
-    }
+    let thread = pr.feature_id.clone();
+    tools = tools.child(
+        icons::button(&icons::CHAT, "Show its thread")
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut State| super::show_thread(s, &thread))
+            .build(k)
+            .key(format!("pull-thread-{}", pr.id)),
+    );
     let mut body = col()
         .key(format!("project-pull-{}", pr.id))
         .w_full()

@@ -35,7 +35,7 @@ enum Surface {
 
 fn pane(s: &State, t: &Tokens, k: &Kit, mut layer: Option<&mut Vec<El>>, surface: Surface) -> El {
     let Some(c) = s.selected.as_deref().and_then(|id| s.card(id)) else {
-        return col().key("inspector").w_full().h_full().center().child(label("Select a card", 13.0, 400.0, t.faint));
+        return col().key("inspector").w_full().h_full().center().child(label("Select a session", 13.0, 400.0, t.faint));
     };
     // The open drawer hears each turn; the board's word stands in until its detail loads.
     let open = s.card.detail.as_ref().is_some_and(|d| d.feature.id == c.id);
