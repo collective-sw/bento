@@ -215,6 +215,8 @@ pub struct Desk {
     pub copied: Option<(String, Option<f64>)>,
     /// What is open or picked in the views on screen (`view`).
     pub views: std::rc::Rc<crate::view::Shown>,
+    /// The image open over this window.
+    pub viewer: crate::media::Viewer,
     next_toast: u64,
     /// Which example an empty composer shows (`suggestions.rs`).
     pub suggestion: usize,
@@ -265,6 +267,7 @@ impl Desk {
             theme_notice: None,
             copied: None,
             views: Default::default(),
+            viewer: Default::default(),
             next_toast: 0,
             suggestion: 0,
             sessions: Default::default(),
