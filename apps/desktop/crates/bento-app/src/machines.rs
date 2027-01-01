@@ -316,6 +316,8 @@ pub fn apply(s: &mut State, m: Msg) {
                     link.client = Client::new(&format!("http://127.0.0.1:{port}")).ok().map(|c| c.with_token(link.token.clone()));
                     link.checking = false;
                 }
+                // Each tunnel has its own port, so a stream from before it is dead.
+                s.each_window(|s| s.machine_streams.retain(|(m, ..), _| *m != id));
                 check(s, &id);
             }
             tunnel::Event::Down { failure, retry_in } => {
@@ -362,6 +364,7 @@ pub fn apply(s: &mut State, m: Msg) {
                 s.machines.sessions.insert(id, groups);
             }
             say_remote(s);
+            s.each_window(crate::placement::join_boards);
             if s.machines.status.values().any(|st| *st == Status::Connected) {
                 crate::handoff::resume(s);
             }
@@ -613,6 +616,71 @@ mod tests {
         assert!(private_address("172.31.0.1"));
         assert!(private_address("::ffff:10.0.0.1"));
         assert!(!private_address("::ffff:8.8.8.8"));
+    }
+
+    fn board_waiting_for(client: Client, mine: &crate::placement::Catalogued) -> State {
+        let mut s = State::new();
+        s.settings.beta = true;
+        s.machines.started = true;
+        s.machines.list = vec![Machine { id: "m".into(), name: "devbox".into(), kind: Kind::Direct { host: "127.0.0.1".into(), port: 1 } }];
+        s.machines.links.insert("m".into(), Link { token: String::new(), client: Some(client), tunnel: None, generation: 1, checking: false });
+        s.machines.local = vec![crate::placement::Catalogued { id: "mine".into(), ..mine.clone() }];
+        s.project = Some("mine".into());
+        crate::placement::refresh_boards(&mut s);
+        assert!(s.machine_streams.is_empty(), "nothing is known of the machine yet");
+        s
+    }
+
+    fn answered(projects: Vec<crate::placement::Catalogued>) -> Msg {
+        let info = serde_json::from_value(serde_json::json!({ "hostname": "devbox" })).unwrap();
+        Msg::Checked { id: "m".into(), generation: 1, result: Box::new(Ok(info)), sessions: None, projects: Some(Ok(projects)) }
+    }
+
+    #[test]
+    fn a_machine_that_connects_after_the_board_opened_joins_it() {
+        let theirs = crate::placement::Catalogued {
+            id: "theirs".into(),
+            name: "app".into(),
+            repositories: vec![bento_client::RepositoryIdentity { id: "r".into(), name: "app".into(), key: Some("github.com/acme/app".into()), remote: None, default_branch: None }],
+        };
+        let mut s = board_waiting_for(Client::new("http://127.0.0.1:1").unwrap(), &theirs);
+        apply(&mut s, answered(vec![theirs.clone()]));
+        let followed = ("m".to_owned(), "mine".to_owned(), "theirs".to_owned());
+        assert!(s.machine_streams.contains_key(&followed));
+        apply(&mut s, Msg::Tunnel { id: "m".into(), generation: 1, event: tunnel::Event::Up(1) });
+        assert!(s.machine_streams.is_empty(), "the old tunnel's stream is let go");
+        apply(&mut s, answered(vec![theirs]));
+        assert!(s.machine_streams.contains_key(&followed), "and opened on the new one");
+    }
+
+    /// Against a real server with a project whose repository has a remote:
+    /// BENTO_PLACEMENT_TEST_REMOTE and BENTO_PLACEMENT_TEST_TOKEN.
+    #[test]
+    fn a_session_started_on_a_real_machine_shows_on_the_board() {
+        let (Ok(url), Ok(token)) = (std::env::var("BENTO_PLACEMENT_TEST_REMOTE"), std::env::var("BENTO_PLACEMENT_TEST_TOKEN")) else { return };
+        let remote = Client::new(&url).unwrap().with_token(token);
+        let list = crate::placement::catalogue(&remote).unwrap();
+        let theirs = list.iter().find(|p| p.repositories.iter().any(|r| r.key.is_some())).expect("a project with a remote").clone();
+        let start = |title: &str| {
+            let input = bento_client::NewSession { cli: "fake".into(), model: "fake".into(), prompt: "say hello".into(), title: Some(title.into()), attachments: Vec::new(), agent_profile_id: None, browser: None };
+            remote.start_session(&theirs.id, &input).unwrap().feature_id
+        };
+        let shows = |s: &mut State, id: &str| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !s.lanes.iter().flat_map(|l| &l.cards).any(|c| c.id == id && c.machine.as_deref() == Some("m")) {
+                assert!(std::time::Instant::now() < end, "the session is on the board");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                crate::data::drain(s);
+            }
+        };
+        let before = start("Started before the app connected");
+        let mut s = board_waiting_for(remote.clone(), &theirs);
+        let mut empty = remote.board(&theirs.id).unwrap();
+        empty.features.clear();
+        s.local_board = Some(empty);
+        apply(&mut s, answered(list));
+        shows(&mut s, &before);
+        shows(&mut s, &start("Started while the board is open"));
     }
 
     #[test]

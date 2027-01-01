@@ -376,25 +376,43 @@ pub fn refresh_boards(s: &mut State) {
     s.machine_boards.retain(|_, b| b.local == project);
     s.machine_streams.retain(|(_, l, _), _| *l == project);
     for (machine, remote) in placed(s, &project) {
-        let Some(client) = s.machines.client(&machine) else { continue };
-        let stream_key = (machine.clone(), project.clone(), remote.clone());
-        if !s.machine_streams.contains_key(&stream_key) {
-            let (bus, owned) = (s.conn.bus.clone(), machine.clone());
-            if let Ok(h) = client.stream_board(&remote, move |update| bus.send(Msg::BoardStream { machine: owned.clone(), update })) {
-                s.machine_streams.insert(stream_key, h);
-            }
-        }
-        let (local, m) = (project.clone(), machine.clone());
-        s.conn.spawn_on(Some(client), move |c| {
-            let result = c.board(&remote).and_then(|b| Ok((b, c.profiles()?))).map_err(err);
-            Msg::Board { machine: m, project: local, result }
-        });
+        read_board(s, &machine, &project, &remote);
     }
+}
+
+/// Puts connected machines on the board that are not on it yet: the board opens before they answer.
+pub fn join_boards(s: &mut State) {
+    let Some(project) = s.project.clone().filter(|_| active(s)) else { return };
+    for (machine, remote) in placed(s, &project) {
+        let read = s.machine_boards.get(&machine).is_some_and(|b| b.local == project && b.project == remote);
+        if !read || !s.machine_streams.contains_key(&(machine.clone(), project.clone(), remote.clone())) {
+            read_board(s, &machine, &project, &remote);
+        }
+    }
+}
+
+fn read_board(s: &mut State, machine: &str, project: &str, remote: &str) {
+    let Some(client) = s.machines.client(machine) else { return };
+    let stream_key = (machine.to_owned(), project.to_owned(), remote.to_owned());
+    if !s.machine_streams.contains_key(&stream_key) {
+        let (bus, owned) = (s.conn.bus.clone(), machine.to_owned());
+        if let Ok(h) = client.stream_board(remote, move |update| bus.send(Msg::BoardStream { machine: owned.clone(), update })) {
+            s.machine_streams.insert(stream_key, h);
+        }
+    }
+    let (local, remote, m) = (project.to_owned(), remote.to_owned(), machine.to_owned());
+    s.conn.spawn_on(Some(client), move |c| {
+        let result = c.board(&remote).and_then(|b| Ok((b, c.profiles()?))).map_err(err);
+        Msg::Board { machine: m, project: local, result }
+    });
 }
 
 pub fn apply(s: &mut State, m: Msg) {
     match m {
-        Msg::Local(Ok(list)) => s.machines.local = list,
+        Msg::Local(Ok(list)) => {
+            s.machines.local = list;
+            s.each_window(join_boards);
+        }
         Msg::Local(Err(_)) => {}
         Msg::Step { machine, project, step } => {
             let key = (machine.clone(), project.clone());
@@ -459,11 +477,8 @@ pub fn apply(s: &mut State, m: Msg) {
 
 fn refresh_board_of(s: &mut State, machine: &str) {
     let Some(b) = s.machine_boards.get(machine) else { return };
-    let (local, remote, m) = (b.local.clone(), b.project.clone(), machine.to_owned());
-    s.conn.spawn_on(s.machines.client(machine), move |c| {
-        let result = c.board(&remote).and_then(|b| Ok((b, c.profiles()?))).map_err(err);
-        Msg::Board { machine: m, project: local, result }
-    });
+    let (local, remote) = (b.local.clone(), b.project.clone());
+    read_board(s, machine, &local, &remote);
 }
 
 /// Streams of remote boards, by machine, this Mac's project and the machine's project.
