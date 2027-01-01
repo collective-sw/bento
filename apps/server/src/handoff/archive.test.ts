@@ -155,7 +155,7 @@ test("a bundle, artifact or session the manifest does not list is refused, and a
   await refused([...standard().slice(0, 2), { header: { name: "end" } }], /missing/);
   const m = manifest();
   m.sessions.push({ sessionId: "nobody-used-this", cli: "claude-code", cwd: "/x" });
-  await refused(standard(m), /session no run/);
+  await refused(standard(m), /this one never used/);
 });
 
 test("a truncated archive or bytes past its end are refused", async () => {
