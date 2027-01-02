@@ -73,6 +73,7 @@ An agent is a harness, a model, and a **skill**. The skill is its standing instr
 | [Security](./docs/security.md)             | Proxy tokens, the MCP gateway, git access, network access                 |
 | [Pull requests](./docs/pull-requests.md)   | Publishing, what stays out of the diff, connecting GitHub                 |
 | [Swarms](./docs/swarms.md)                 | A planner and workers on one feature tree, the merge queue, publishing    |
+| [Connect to a server](./docs/remote-machines.md) | Running agents on a server from the desktop app, step by step (beta)     |
 | [Desktop app](./apps/desktop/scripts/README.md) | Native Mac and Linux app packaging, signing, and updates                |
 
 
