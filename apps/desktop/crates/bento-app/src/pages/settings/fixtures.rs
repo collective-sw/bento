@@ -245,6 +245,22 @@ pub fn servers_github(s: &mut State) {
     s.machines.github = Some(crate::screens::github_access::Form::new("gpu"));
 }
 
+pub fn server_edit(s: &mut State) {
+    servers(s);
+    crate::machines::edit(s, "gpu");
+}
+
+pub fn server_edit_token(s: &mut State) {
+    servers(s);
+    s.machines.status.insert("devbox".into(), crate::machines::Status::TokenRefused);
+    crate::machines::edit(s, "devbox");
+}
+
+pub fn server_edit_direct(s: &mut State) {
+    servers(s);
+    crate::machines::edit(s, "nas");
+}
+
 pub fn servers_none(s: &mut State) {
     server(s);
     s.settings.beta = true;

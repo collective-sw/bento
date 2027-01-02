@@ -67,8 +67,8 @@ impl Status {
             Status::Connected => "Connected.".into(),
             Status::Unreachable { reason, retrying: true } => format!("{reason} Trying again."),
             Status::Unreachable { reason, .. } => reason.clone(),
-            Status::TokenRefused => "The machine did not accept its access token. Run bento remote token --rotate there and paste the new one.".into(),
-            Status::NoToken => "No access token is saved for this machine. Remove it and add it again.".into(),
+            Status::TokenRefused => "The server did not accept its access token. Run bento remote token --rotate there, then edit the server in Settings, Server and paste the new one.".into(),
+            Status::NoToken => "No access token is saved for this server. Edit it in Settings, Server and paste one.".into(),
         }
     }
 }
@@ -118,6 +118,56 @@ impl AddForm {
     }
 }
 
+/// A saved server's settings being changed. Its token is never filled in: an empty field keeps it.
+#[derive(Default)]
+pub struct EditForm {
+    pub machine: String,
+    pub via: Via,
+    pub name: TextEdit,
+    pub target: TextEdit,
+    pub host: TextEdit,
+    pub port: TextEdit,
+    pub token: TextEdit,
+    pub revealed: bool,
+    /// The saved token is missing or was refused, so the form asks for a new one.
+    pub needs_token: bool,
+    pub error: Option<String>,
+}
+
+impl EditForm {
+    pub fn new(m: &Machine, status: &Status) -> EditForm {
+        let (via, target, host, port) = match &m.kind {
+            Kind::Ssh { target, port } => (Via::Ssh, target.as_str(), "", port),
+            Kind::Direct { host, port } => (Via::Direct, "", host.as_str(), port),
+        };
+        let mut f = EditForm {
+            machine: m.id.clone(),
+            via,
+            name: TextEdit::new(m.name.as_str()),
+            target: TextEdit::new(target),
+            host: TextEdit::new(host),
+            port: TextEdit::new(port.to_string()),
+            needs_token: matches!(status, Status::TokenRefused | Status::NoToken),
+            ..EditForm::default()
+        };
+        match via {
+            _ if f.needs_token => f.token.focused = true,
+            Via::Ssh => f.target.focused = true,
+            Via::Direct => f.host.focused = true,
+        }
+        f
+    }
+
+    pub fn ready(&self) -> bool {
+        let address = match self.via {
+            Via::Ssh => &self.target,
+            Via::Direct => &self.host,
+        };
+        let pasted = self.via == Via::Direct && address.text.contains('#');
+        !address.text.trim().is_empty() && (!self.needs_token || pasted || !self.token.text.trim().is_empty())
+    }
+}
+
 #[derive(Default)]
 pub struct Machines {
     pub list: Vec<Machine>,
@@ -137,6 +187,7 @@ pub struct Machines {
     /// This app's version, to say when a machine runs another.
     pub app_version: String,
     pub form: Option<AddForm>,
+    pub edit: Option<EditForm>,
     /// The GitHub token being saved on a server.
     pub github: Option<crate::screens::github_access::Form>,
     next_check: f64,
@@ -401,6 +452,9 @@ pub fn remove(s: &mut State, id: &str) {
     s.machines.sessions.remove(id);
     s.machines.catalog.remove(id);
     s.machines.list.retain(|m| m.id != id);
+    if s.machines.edit.as_ref().is_some_and(|f| f.machine == id) {
+        s.machines.edit = None;
+    }
     say_remote(s);
     keychain::remove(id);
     if let Err(e) = save(&s.machines.list) {
@@ -421,23 +475,113 @@ pub fn remove(s: &mut State, id: &str) {
     });
 }
 
+fn parse_port(text: &str) -> Result<u16, String> {
+    match text.trim() {
+        "" => Ok(DEFAULT_PORT),
+        port => port.parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(|| "The Bento port is a number from 1 to 65535.".into()),
+    }
+}
+
+fn ssh_kind(target: &str, port: &str) -> Result<Kind, String> {
+    let target = target.trim().to_owned();
+    if target.is_empty() {
+        return Err("Type the SSH address, as you would after ssh in Terminal.".into());
+    }
+    if !tunnel::valid_target(&target) {
+        return Err("That SSH address has a space in it or starts with a dash.".into());
+    }
+    Ok(Kind::Ssh { target, port: parse_port(port)? })
+}
+
+/// What a server is called until the person names it.
+fn host_name(kind: &Kind) -> String {
+    match kind {
+        Kind::Ssh { target, .. } => {
+            let host = tunnel::split_target(target).0;
+            host.rsplit('@').next().unwrap_or(host).to_owned()
+        }
+        Kind::Direct { host, .. } => host.clone(),
+    }
+}
+
+/// What the edit form says: the address, and the new token when one was typed.
+fn parse_edit(f: &EditForm) -> Result<(Kind, Option<String>), String> {
+    let typed = Some(f.token.text.trim().to_owned()).filter(|t| !t.is_empty());
+    let (kind, token) = match f.via {
+        Via::Ssh => (ssh_kind(&f.target.text, &f.port.text)?, typed),
+        Via::Direct if f.host.text.trim().starts_with("bento://") => {
+            let c = parse_connection(f.host.text.trim())?;
+            if typed.is_some_and(|t| t != c.token) {
+                return Err("The connection string carries its own token. Leave the token field empty.".into());
+            }
+            (Kind::Direct { host: c.host, port: c.port }, Some(c.token))
+        }
+        Via::Direct => {
+            let (host, port) = parse_address(f.host.text.trim())?;
+            (Kind::Direct { host, port: port.map_or_else(|| parse_port(&f.port.text), Ok)? }, typed)
+        }
+    };
+    if token.as_ref().is_some_and(|t| !keychain::valid_token(t)) {
+        return Err("That is not a Bento access token. It starts with bnt_.".into());
+    }
+    if token.is_none() && f.needs_token {
+        return Err("Paste the access token that bento remote token --rotate printed.".into());
+    }
+    Ok((kind, token))
+}
+
+pub fn edit(s: &mut State, id: &str) {
+    let Some(machine) = s.machines.list.iter().find(|m| m.id == id) else { return };
+    s.machines.edit = Some(EditForm::new(machine, s.machines.status_of(id)));
+}
+
+/// Saves the edited server under its own id, so its sessions and the projects placed on it stay,
+/// and connects again when its address or token changed.
+pub fn save_edit(s: &mut State) {
+    let Some(form) = s.machines.edit.as_mut() else { return };
+    let (kind, token) = match parse_edit(form) {
+        Ok(v) => v,
+        Err(e) => {
+            form.error = Some(e);
+            return;
+        }
+    };
+    let id = form.machine.clone();
+    let name = Some(form.name.text.trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| host_name(&kind));
+    if s.machines.list.iter().any(|m| m.id != id && m.kind == kind) {
+        form.error = Some("Another server in the list has that address.".into());
+        return;
+    }
+    let mut list = s.machines.list.clone();
+    let Some(machine) = list.iter_mut().find(|m| m.id == id) else {
+        s.machines.edit = None;
+        return;
+    };
+    let reconnect = token.is_some() || machine.kind != kind;
+    machine.name = name;
+    machine.kind = kind;
+    let saved = token.map_or(Ok(()), |t| keychain::save(&id, &t)).and_then(|()| save(&list));
+    if let Err(e) = saved {
+        form.error = Some(e);
+        return;
+    }
+    s.machines.list = list;
+    s.machines.edit = None;
+    if reconnect {
+        // A stream opened with the old address or token is dead.
+        s.each_window(|s| s.machine_streams.retain(|(m, ..), _| *m != id));
+        connect(s, &id);
+    }
+}
+
 /// What the form says, as a machine and its token, or why it cannot be added.
 pub fn parse_form(f: &AddForm) -> Result<(Machine, String), String> {
     let token = f.token.text.trim().to_owned();
     let (kind, fallback) = match f.via {
         Via::Ssh => {
-            let target = f.target.text.trim().to_owned();
-            if target.is_empty() {
-                return Err("Type the SSH address, as you would after ssh in Terminal.".into());
-            }
-            if !tunnel::valid_target(&target) {
-                return Err("That SSH address has a space in it or starts with a dash.".into());
-            }
-            let port = f.port.text.trim();
-            let port = if port.is_empty() { DEFAULT_PORT } else { port.parse::<u16>().ok().filter(|p| *p > 0).ok_or("The Bento port is a number from 1 to 65535.")? };
-            let host = tunnel::split_target(&target).0;
-            let name = host.rsplit('@').next().unwrap_or(host).to_owned();
-            (Kind::Ssh { target, port }, name)
+            let kind = ssh_kind(&f.target.text, &f.port.text)?;
+            let name = host_name(&kind);
+            (kind, name)
         }
         Via::Direct => {
             let c = parse_connection(f.connection.text.trim())?;
@@ -500,30 +644,37 @@ pub struct Connection {
 pub fn parse_connection(input: &str) -> Result<Connection, String> {
     let rest = input.strip_prefix("bento://").ok_or("Paste the bento:// line that bento serve --remote printed.")?;
     let (address, token) = rest.split_once('#').ok_or("The connection string is missing its token after #.")?;
+    let (host, port) = parse_address(address)?;
+    Ok(Connection { host, port: port.unwrap_or(DEFAULT_PORT), token: token.trim().to_owned() })
+}
+
+/// `host` or `host:port`, refused unless it is a private address: the connection is plain http.
+fn parse_address(address: &str) -> Result<(String, Option<u16>), String> {
     let address = address.trim_end_matches('/');
     let (host, port) = match address.strip_prefix('[') {
         Some(v6) => {
             let (host, after) = v6.split_once(']').ok_or("That address is not one this app can read.")?;
             (host, after.strip_prefix(':'))
         }
+        None if address.parse::<Ipv6Addr>().is_ok() => (address, None),
         None => match address.rsplit_once(':') {
             Some((h, p)) => (h, Some(p)),
             None => (address, None),
         },
     };
     let port = match port {
-        Some(p) => p.parse::<u16>().ok().filter(|p| *p > 0).ok_or("The port in that connection string is not a number.")?,
-        None => DEFAULT_PORT,
+        Some(p) => Some(p.parse::<u16>().ok().filter(|p| *p > 0).ok_or("The port in that address is not a number.")?),
+        None => None,
     };
     if host.is_empty() {
-        return Err("The connection string has no host.".into());
+        return Err("Type the server's address on your network.".into());
     }
     if !private_address(host) {
         return Err(format!(
             "{host} is a public address, and this connection is not encrypted. Reach the machine over SSH instead: run bento remote setup on it, then add it with its SSH address."
         ));
     }
-    Ok(Connection { host: host.to_ascii_lowercase(), port, token: token.trim().to_owned() })
+    Ok((host.to_ascii_lowercase(), port))
 }
 
 /// Loopback, the private ranges, link local, CGNAT (where Tailscale lives), and `.local` names.
@@ -760,6 +911,62 @@ mod tests {
         assert!(!retrying && reason.contains("ssh me@devbox"), "{reason}");
     }
 
+    fn two_servers() -> State {
+        let mut s = State::new();
+        s.machines.started = true;
+        s.machines.list = vec![
+            Machine { id: "a".into(), name: "devbox".into(), kind: Kind::Ssh { target: "me@devbox".into(), port: 4410 } },
+            Machine { id: "b".into(), name: "nas".into(), kind: Kind::Direct { host: "127.0.0.1".into(), port: 1 } },
+        ];
+        s
+    }
+
+    #[test]
+    fn the_edit_form_opens_on_what_is_saved_and_asks_for_a_token_only_when_one_is_needed() {
+        let mut s = two_servers();
+        s.machines.status.insert("a".into(), Status::Connected);
+        edit(&mut s, "a");
+        let f = s.machines.edit.as_ref().unwrap();
+        assert_eq!((f.target.text.as_str(), f.port.text.as_str(), f.token.text.as_str()), ("me@devbox", "4410", ""));
+        assert!(f.ready() && f.target.focused);
+        assert_eq!(parse_edit(f).unwrap(), (s.machines.list[0].kind.clone(), None));
+        s.machines.status.insert("a".into(), Status::TokenRefused);
+        edit(&mut s, "a");
+        let f = s.machines.edit.as_mut().unwrap();
+        assert!(!f.ready() && f.token.focused);
+        assert!(parse_edit(f).is_err());
+        f.token = TextEdit::new("bnt_0123456789abcdef");
+        assert_eq!(parse_edit(f).unwrap().1.as_deref(), Some("bnt_0123456789abcdef"));
+    }
+
+    #[test]
+    fn an_edited_network_address_stays_private_and_may_be_a_pasted_connection_string() {
+        let form = |host: &str, token: &str| EditForm { via: Via::Direct, host: TextEdit::new(host), port: TextEdit::new("4401"), token: TextEdit::new(token), ..EditForm::default() };
+        let direct = |host: &str, port: u16| Kind::Direct { host: host.into(), port };
+        assert_eq!(parse_edit(&form("10.0.0.5", "")).unwrap(), (direct("10.0.0.5", 4401), None));
+        assert_eq!(parse_edit(&form("10.0.0.5:4500", "")).unwrap().0, direct("10.0.0.5", 4500));
+        assert_eq!(parse_edit(&form("fd7a:115c::1", "")).unwrap().0, direct("fd7a:115c::1", 4401));
+        let pasted = form("bento://10.0.0.6:4400#bnt_0123456789abcdef", "");
+        assert_eq!(parse_edit(&pasted).unwrap(), (direct("10.0.0.6", 4400), Some("bnt_0123456789abcdef".into())));
+        assert!(parse_edit(&form("bento://10.0.0.6:4400#bnt_0123456789abcdef", "bnt_another_token")).is_err());
+        assert!(parse_edit(&form("8.8.8.8", "")).unwrap_err().contains("SSH"));
+        assert!(parse_edit(&form("", "")).is_err());
+    }
+
+    #[test]
+    fn an_edit_that_takes_another_servers_address_changes_nothing() {
+        let mut s = two_servers();
+        let before = s.machines.list.clone();
+        edit(&mut s, "a");
+        let f = s.machines.edit.as_mut().unwrap();
+        f.via = Via::Direct;
+        f.host = TextEdit::new("127.0.0.1");
+        f.port = TextEdit::new("1");
+        save_edit(&mut s);
+        assert!(s.machines.edit.as_ref().unwrap().error.as_ref().unwrap().contains("Another server"));
+        assert_eq!(s.machines.list, before);
+    }
+
     /// Only with BENTO_MACHINE_TEST_TARGET (an SSH address), BENTO_MACHINE_TEST_PORT and
     /// BENTO_MACHINE_TEST_TOKEN naming a `bento serve --remote` there.
     #[test]
@@ -787,6 +994,34 @@ mod tests {
         }
         assert!(!s.machines.info[&id].hostname.is_empty());
         assert!(s.machines.client(&id).is_some_and(|c| c.base_url().starts_with("http://127.0.0.1:")));
+        let token = keychain::read(&id).unwrap();
+        let wait = |s: &mut State, want: Status| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(40);
+            while *s.machines.status_of(&id) != want {
+                assert!(std::time::Instant::now() < until, "{:?}", s.machines.status_of(&id));
+                if let Some(AppMsg::Machines(m)) = s.conn.next(std::time::Duration::from_secs(1)) {
+                    apply(s, m);
+                }
+            }
+        };
+        edit(&mut s, &id);
+        s.machines.edit.as_mut().unwrap().token = TextEdit::new("bnt_0123456789abcdef");
+        save_edit(&mut s);
+        wait(&mut s, Status::TokenRefused);
+        edit(&mut s, &id);
+        let f = s.machines.edit.as_mut().unwrap();
+        assert!(f.needs_token);
+        f.token = TextEdit::new(token);
+        f.name = TextEdit::new("renamed");
+        save_edit(&mut s);
+        wait(&mut s, Status::Connected);
+        assert_eq!(load(), s.machines.list);
+        assert_eq!((load()[0].id.as_str(), load()[0].name.as_str()), (id.as_str(), "renamed"));
+        let generation = s.machines.links[&id].generation;
+        edit(&mut s, &id);
+        s.machines.edit.as_mut().unwrap().name = TextEdit::new("again");
+        save_edit(&mut s);
+        assert_eq!(s.machines.links[&id].generation, generation, "a new name keeps the connection");
         remove(&mut s, &id);
         assert!(keychain::read(&id).is_none());
         let _ = std::fs::remove_dir_all(dir);
