@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
-import { reservePort } from "./reserve.js";
+import { reservePort } from "./reserve-port.js";
 
 test("a request before the app takes the port is answered as starting, not left open", async () => {
   const http = await reservePort(0);
@@ -21,10 +21,11 @@ test("a request before the app takes the port is answered as starting, not left 
   }
 });
 
-test("a taken port falls back to a free one", async () => {
+test("a taken port is refused, or falls back to a free one when asked", async () => {
   const first = await reservePort(0);
   const { port } = first.address() as AddressInfo;
-  const second = await reservePort(port);
+  await assert.rejects(reservePort(port), { code: "EADDRINUSE" });
+  const second = await reservePort(port, { orAnyFree: true });
   try {
     assert.notEqual((second.address() as AddressInfo).port, port);
   } finally {

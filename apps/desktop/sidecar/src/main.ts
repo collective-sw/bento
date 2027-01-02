@@ -4,7 +4,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { EmbeddedPostgres, RunningServer } from "@bento/server";
 import { readConfig, type SidecarConfig } from "./config.js";
-import { reservePort } from "./reserve.js";
 import { claimStdout } from "./protocol.js";
 import { ensureStateKey } from "./state-key.js";
 
@@ -18,7 +17,7 @@ let starting: Promise<void> | undefined;
 let stopping = false;
 
 async function start(config: SidecarConfig): Promise<void> {
-  const { ensureEmbeddedPostgres, startServer } = await import("@bento/server");
+  const { ensureEmbeddedPostgres, reservePort, startServer } = await import("@bento/server");
   await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
 
   if (config.sandbox === "docker") await prepareDocker(config);
@@ -37,7 +36,7 @@ async function start(config: SidecarConfig): Promise<void> {
   }
 
   emit({ event: "progress", message: "Setting up the database and starting Bento." });
-  listener = await reservePort(config.port);
+  listener = await reservePort(config.port, { orAnyFree: true });
   const address = listener.address();
   if (!address || typeof address === "string") throw new Error("Could not open the local server port.");
   const env: Record<string, string> = {

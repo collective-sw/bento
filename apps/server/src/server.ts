@@ -18,7 +18,8 @@ import {
 import { EventBus, recordedRunEvent } from "./events.js";
 import { loadEnv, remoteAccessEnabled, runSlots, type Env } from "./env.js";
 import { prepareLocalTools } from "./free-models.js";
-import { hasRemoteToken, remoteAccessFile, remoteAccessVerifier, writeLocalKey } from "./remote-access.js";
+import { hasRemoteToken, newLocalKey, remoteAccessFile, remoteAccessVerifier, writeLocalKey } from "./remote-access.js";
+import { lockDatabase } from "./server-lock.js";
 import { registerJobs } from "./orchestrator/run-executor.js";
 import { releaseOwnedRuns } from "./orchestrator/run-ownership.js";
 import { refreshModelCatalog } from "./orchestrator/model-catalog.js";
@@ -36,6 +37,11 @@ export interface StartOptions {
   initialShareAgentAuth?: boolean;
   /** An embedded caller can reserve its HTTP port before booting the stack. */
   listener?: Server;
+  /**
+   * For a command that starts the stack for a moment to ask it something, and
+   * may do that beside a running server. A server takes the database alone.
+   */
+  besideAnotherServer?: boolean;
   /** Reported by GET /api/machine, so a client can compare it with its own. */
   version?: string;
 }
@@ -65,9 +71,17 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
   prepareLocalTools({ env });
   await applyInitialAgentAuthSharing({ env }, options.initialShareAgentAuth);
 
-  // Migrations hold a session advisory lock, which a transaction mode pooler
-  // cannot carry, so the direct URL is used when set.
-  if (options.migrate) await runMigrations(env.BENTO_DIRECT_DATABASE_URL ?? env.DATABASE_URL);
+  // Migrations and the server's own lock are session advisory locks, which a
+  // transaction mode pooler cannot carry, so the direct URL is used when set.
+  const directUrl = env.BENTO_DIRECT_DATABASE_URL ?? env.DATABASE_URL;
+  const port = reservedAddress && typeof reservedAddress !== "string" ? reservedAddress.port : env.PORT;
+  const lock = options.besideAnotherServer ? null : await lockDatabase(directUrl, port);
+  try {
+    if (options.migrate) await runMigrations(directUrl);
+  } catch (err) {
+    await lock?.release();
+    throw err;
+  }
 
   // Before anything logs: the export wraps console.
   const logExport = startLogExport(env);
@@ -110,6 +124,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
     );
 
     const artifacts = createArtifactStore(env);
+    const localKey = remoteAccessEnabled(env) ? newLocalKey() : null;
     const ctx: AppContext = {
       env,
       db,
@@ -124,9 +139,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
       liveInputs: new Map(),
       userId,
       draining: false,
-      ...(remoteAccessEnabled(env)
-        ? { remoteAccess: remoteAccessVerifier(env.BENTO_DATA_DIR, writeLocalKey(env.BENTO_DATA_DIR)) }
-        : {}),
+      ...(localKey ? { remoteAccess: remoteAccessVerifier(env.BENTO_DATA_DIR, localKey) } : {}),
       ...(options.version ? { version: options.version } : {}),
     };
     // A sandbox that cannot start here fails the boot, not every run after it.
@@ -179,6 +192,8 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
         handle.once("error", reject);
       });
 
+    if (localKey) writeLocalKey(env.BENTO_DATA_DIR, localKey);
+
     // An agent on this machine reaches the server (thread commands, the model
     // proxy) at this address, and the default names a port nobody chose.
     if (!rawEnv.BETTER_AUTH_URL) {
@@ -225,10 +240,12 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
         await logExport?.stop().catch(() => {});
         await bossPool.end().catch(() => {});
         await pool.end().catch(() => {});
+        await lock?.release();
       },
     };
   } catch (err) {
     await logExport?.stop().catch(() => {});
+    await lock?.release();
     throw err;
   }
 }

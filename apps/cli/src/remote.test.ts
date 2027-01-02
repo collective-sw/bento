@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { connectionLines, remoteEnv, serveCommand, systemdUnit } from "./remote.js";
+import { connectionLines, remoteEnv, serveCommand, systemdUnit, waitForService } from "./remote.js";
 
 test("the service runs this CLI's serve --remote with the chosen port and data", () => {
   const command = serveCommand({ port: 4410, dataDir: "/home/me/.bento", sandbox: "docker" });
@@ -23,6 +23,7 @@ test("the unit restarts on failure, keeps the PATH, and quotes what needs it", (
   assert.match(unit, /^ExecStart=\/usr\/bin\/node "\/opt\/bento cli\/cli\.js" serve --remote$/m);
   assert.match(unit, /^Environment=PATH=\/usr\/bin:\/home\/me\/\.local\/bin$/m);
   assert.match(unit, /^Restart=on-failure$/m);
+  assert.match(unit, /^KillMode=mixed$/m);
   assert.match(unit, /^WantedBy=default\.target$/m);
 });
 
@@ -37,4 +38,13 @@ test("the connection lines name the SSH login, the port, and a connection string
 test("the service leaves the sandbox open when nobody chose one", () => {
   const command = serveCommand({ port: 4400, dataDir: "/d", sandbox: "docker", sandboxChosen: false });
   assert.equal(command.includes("--sandbox"), false);
+});
+
+test("setup waits for the service to answer, and stops waiting once it ended", async () => {
+  let asked = 0;
+  const never = async () => false;
+  assert.equal(await waitForService({ ready: async () => ++asked === 3, failed: never }, 1_000, 1), "ready");
+  assert.equal(asked, 3);
+  assert.equal(await waitForService({ ready: never, failed: async () => true }, 1_000, 1), "failed");
+  assert.equal(await waitForService({ ready: never, failed: never }, 5, 1), "waiting");
 });

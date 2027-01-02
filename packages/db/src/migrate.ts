@@ -1,3 +1,4 @@
+import { DrizzleQueryError } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
@@ -54,6 +55,20 @@ export async function migrationStatus(pool: pg.Pool): Promise<MigrationStatus> {
   return { applied: applied.length, known: entries.length, latest: applied.at(-1)?.tag ?? null };
 }
 
+/**
+ * Drizzle's error is the whole statement, with the database's reason only in
+ * `cause`. This one says which migration failed and why.
+ */
+function migrationFailure(err: unknown, pending: string[]): unknown {
+  if (!(err instanceof DrizzleQueryError) || !err.cause) return err;
+  const tag = pending.find((name) => fs.readFileSync(path.join(migrationsFolder, `${name}.sql`), "utf8").includes(err.query));
+  // Every pending migration runs in one transaction, so a failure undoes them all.
+  return new Error(
+    `The database update${tag ? ` ${tag}` : ""} failed: ${err.cause.message}. The database was left as it was.`,
+    { cause: err },
+  );
+}
+
 export async function runMigrations(databaseUrl: string): Promise<void> {
   const pool = createPool(databaseUrl);
   try {
@@ -77,7 +92,9 @@ export async function runMigrations(databaseUrl: string): Promise<void> {
         console.log(`  will apply ${entry.tag} (generated ${new Date(entry.when).toISOString()})`);
       }
 
-      await migrate(db, { migrationsFolder });
+      await migrate(db, { migrationsFolder }).catch((err: unknown) => {
+        throw migrationFailure(err, pending.map((entry) => entry.tag));
+      });
 
       console.log(
         pending.length > 0 ? `applied ${pending.length} migration${pending.length === 1 ? "" : "s"}` : "nothing to apply",
