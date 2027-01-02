@@ -51,6 +51,8 @@ The server listens on loopback only, so nothing on the network can reach it, and
 
 **Bento app.** Turn on beta features, then open Settings, Server and press the plus. Type the SSH address (`you@devbox`, or `you@devbox:2222` for another SSH port), the Bento port if it is not 4400, and the token. The app opens `ssh -N -L` to the machine on a free local port, reconnects with backoff when the connection drops, and stops trying when the host key changed or the machine refused your keys, because only you can fix those. A first connection to a host trusts its key the way answering "yes" in Terminal would. Each server on the page has a heartbeat that follows a check every 15 seconds: it beats while the server answers and goes flat when it does not.
 
+To change a server, press the pencil on its card: its address, port, name and access token can all change, and it keeps its sessions. Leave the token empty to keep the saved one. After `bento remote token --rotate`, this is where the new token goes. Use it when the same server has a new address; add a different server with the plus instead.
+
 **GitHub (optional).** With git access alone, the machine pushes a session's branch and Bento gives you GitHub's page to open the pull request yourself. To let Bento and its agents open pull requests there, press the plus beside GitHub on the machine's card in Settings, Server, and paste a fine grained token with Contents and Pull requests write access. The token is kept encrypted on that machine. The one saved under Settings, GitHub is for this computer only and is not copied.
 
 **Terminal.**
@@ -69,7 +71,7 @@ On a home network or a private VPN such as Tailscale, the server can listen on t
 bento serve --remote --host 0.0.0.0
 ```
 
-It prints a connection string such as `bento://devbox:4400#bnt_...`; put the machine's private address in place of its name when your Mac cannot resolve it. Paste it into the Bento app (Add a machine, Connection string) or `bento login --server 'bento://10.0.0.5:4400#bnt_...'`.
+It prints a connection string such as `bento://devbox:4400#bnt_...`; put the machine's private address in place of its name when your Mac cannot resolve it. Paste it into the Bento app (Settings, Server, the plus, then Connection string) or `bento login --server 'bento://10.0.0.5:4400#bnt_...'`.
 
 This connection is plain HTTP, so the token and everything else travel unencrypted. Both the app and the CLI refuse a connection string with a public address and say to use SSH instead. Loopback, the private ranges (10/8, 172.16/12, 192.168/16), link local, 100.64/10 (Tailscale), private IPv6 and `.local` names are accepted.
 

@@ -224,4 +224,29 @@ mod tests {
         assert!(rt.state.machines.form.is_some());
         assert!(rt.find("machines-add").is_some() && rt.find("machines-add-open").is_none());
     }
+
+    #[test]
+    fn the_pencil_turns_a_servers_card_into_its_settings_and_back() {
+        let mut s = State::new();
+        crate::pages::settings::fixtures::servers(&mut s);
+        let see = |s: &State, _: &mut rune::Cx<State>| {
+            let t = crate::theme::tokens("bento", true, &[]);
+            view(s, &t, &crate::theme::kit(&t))
+        };
+        let mut rt = rune::Runtime::new(s, see, (640.0, 1400.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.016);
+        for (i, key) in ["machine-edit-gpu", "machine-edit-cancel"].into_iter().enumerate() {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.1 + i as f64);
+            rt.frame(0.2 + i as f64);
+            let editing = i == 0;
+            assert_eq!(rt.state.machines.edit.is_some(), editing);
+            assert_eq!(rt.find("machine-edit-target").is_some(), editing);
+            assert_eq!(rt.find("machine-edit-gpu").is_none(), editing);
+            assert!(rt.find("machine-edit-devbox").is_some(), "the other cards stay");
+        }
+    }
 }
