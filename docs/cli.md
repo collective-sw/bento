@@ -111,6 +111,31 @@ Without Docker, `--sandbox sandbox-runtime` (on `bento serve` and `bento runner`
 
 To let agents use the Claude, Codex, Cursor, opencode, pi or Muse Code login already on this machine instead of an API key, add `--share-agent-auth`. Share credentials only with trusted repositories; agents can read them.
 
+## See and stop a server
+
+`bento status` says whether Bento is running on this machine, however it was started: in a terminal, as the service `bento remote setup` installs, or by the Bento app.
+
+```text
+$ bento status
+Bento is running on http://127.0.0.1:4400
+  Started by     systemd, as the user service bento.service
+  Process        25116, up 2 hours
+  Version        v0.3.27
+  Remote access  on, every request needs the access token
+  Agents run     as ordinary processes, with no sandbox
+  Database       Bento's own Postgres, in the data folder
+  Data folder    /home/you/.bento
+  Log            journalctl --user-unit=bento.service -n 20
+```
+
+It exits 1 when nothing is running, so a script can ask it. To stop the server:
+
+```sh
+bento stop
+```
+
+It waits until the server has closed its database, and interrupts agents that are working. With several servers running, `--port <number>` picks one and `--all` stops every one. The service comes back when the machine restarts, unless you turn it off with `systemctl --user disable bento.service`. To stop the server of the Bento app, quit the app.
+
 ## Serve this machine to another one
 
 A VM or a second computer can run Bento for you: its own database, sandboxes and agent logins, reached from this machine. On that machine:

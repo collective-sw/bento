@@ -13,7 +13,7 @@ import {
   remoteConnectionString,
   rotateRemoteToken,
 } from "@bento/server/remote-access";
-import { REMOTE_DEFAULT_PORT, type CliOptions } from "./cli-options.js";
+import type { CliOptions } from "./cli-options.js";
 
 const run = promisify(execFile);
 
@@ -104,7 +104,7 @@ export function systemdUnit(command: string[], env: NodeJS.ProcessEnv = process.
   ].join("\n");
 }
 
-async function hasSystemd(): Promise<boolean> {
+export async function hasSystemd(): Promise<boolean> {
   if (process.platform !== "linux" || !existsSync("/run/systemd/system")) return false;
   try {
     await run("systemctl", ["--user", "show-environment"], { timeout: 5_000 });
@@ -184,11 +184,6 @@ async function serviceLog(since: number): Promise<string> {
   return stdout.trim() || `(nothing found. Try: journalctl --user-unit=${SERVICE_NAME})`;
 }
 
-/** The command that asks the server on this port what it is. */
-export function statusCommand(port: number): string {
-  return `bento remote status${port === REMOTE_DEFAULT_PORT ? "" : ` --port ${port}`}`;
-}
-
 async function setup(options: CliOptions): Promise<void> {
   const created = ensureRemoteToken(options.dataDir);
   const command = serveCommand(options);
@@ -220,7 +215,7 @@ async function setup(options: CliOptions): Promise<void> {
           : `Bento has not answered on 127.0.0.1:${options.port} yet. What it said so far:`,
       );
       console.error(await serviceLog(since));
-      console.error(`Check on it with: ${statusCommand(options.port)}`);
+      console.error("Check on it with: bento status");
     }
     const user = os.userInfo().username;
     // Without this the service stops when the person logs out.
@@ -261,11 +256,11 @@ async function printStatus(options: CliOptions): Promise<void> {
       signal: AbortSignal.timeout(15_000),
     });
   } catch {
-    throw new Error(`No Bento server answered on ${base}. Start one with \`bento serve --remote\` or \`bento remote setup\`.`);
+    throw new Error(`No Bento server answered on ${base}. Run \`bento status\` to see what is running on this machine.`);
   }
   if (res.status === 503) throw new Error(`The server on ${base} is still starting. Try again in a moment.`);
   if (res.status === 401) {
-    throw new Error(`The server on ${base} refused this machine's key. Is it using another --data-dir than ${options.dataDir}?`);
+    throw new Error(`The server on ${base} refused this machine's key. It may use another --data-dir than ${options.dataDir}: run \`bento status\` to see.`);
   }
   if (!res.ok) throw new Error(`The server on ${base} answered ${res.status}.`);
   const info = (await res.json()) as MachineInfo;

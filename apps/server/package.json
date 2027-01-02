@@ -52,6 +52,10 @@
     "./remote-access": {
       "types": "./dist/remote-access.d.ts",
       "default": "./dist/remote-access.js"
+    },
+    "./server-records": {
+      "types": "./dist/server-records.d.ts",
+      "default": "./dist/server-records.js"
     }
   },
   "optionalDependencies": {

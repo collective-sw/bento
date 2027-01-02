@@ -48,6 +48,9 @@ if (options.command === "update") {
     console.error(`Uninstall failed: ${(error as Error).message}`);
     process.exitCode = 1;
   }
+} else if (options.command === "status" || options.command === "stop") {
+  const { runStatus, runStop } = await import("./servers.js");
+  await (options.command === "status" ? runStatus(options) : runStop(options));
 } else if (options.command === "serve") {
   await runServe(options);
 } else if (options.command === "runner") {

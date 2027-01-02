@@ -83,6 +83,15 @@ test("serve --remote defaults to a fixed port and stays on loopback unless --hos
   assert.throws(() => parseCliOptions(["--remote"]), /bento serve/);
 });
 
+test("status and stop look at every port unless one is named, and --all is only for stop", () => {
+  assert.equal(parseCliOptions(["status"]).port, 0);
+  assert.equal(parseCliOptions(["stop", "--port", "4500"]).port, 4500);
+  assert.equal(parseCliOptions(["stop", "--all"]).all, true);
+  assert.throws(() => parseCliOptions(["status", "--all"]), /bento stop/);
+  assert.match(HELP, /^ {2}status /m);
+  assert.match(HELP, /^ {2}stop /m);
+});
+
 test("remote takes setup, token and status, and --rotate only with token", () => {
   assert.equal(parseCliOptions(["remote", "setup"]).command, "remote");
   assert.deepEqual(parseCliOptions(["remote", "status", "--port", "4500"]).positionals, ["status"]);

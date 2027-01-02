@@ -48,7 +48,7 @@ test("a second server says Bento is already running, and leaves the first one's 
     const options = parseCliOptions(["serve", "--remote", "--port", String(port), "--data-dir", dataDir]);
     const said: string[] = [];
     await assert.rejects(startEmbedded(options, (line) => said.push(line)), {
-      message: `Bento is already running on http://127.0.0.1:${port}, so there is no need to start it again. Check on it with: bento remote status --port ${port}`,
+      message: `Bento is already running on http://127.0.0.1:${port}, so there is no need to start it again. See it with \`bento status\`, or stop it with \`bento stop\`.`,
     });
     assert.deepEqual(said, [], "no database was started and no migration ran");
   });
