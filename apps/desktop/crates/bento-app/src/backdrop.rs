@@ -1,8 +1,9 @@
 //! What the window shows behind everything: Bento's own color, Liquid Glass over the desktop, or
-//! a picture. The frame and the panes take the theme's color at the chosen opacity over it.
+//! a picture, clear or frosted like glass. The frame and the panes take the theme's color at the chosen opacity over it.
 //!
 //! Unsplash pictures are downloaded into `mac-app/backgrounds` and reused from disk.
 
+mod frost;
 pub mod local;
 mod unsplash;
 
@@ -162,6 +163,8 @@ impl Default for Picture {
 /// How much of the theme's color covers the glass or the picture, 0 to 1.
 pub const GLASS_TINT: f32 = 0.6;
 pub const IMAGE_TINT: f32 = 0.7;
+/// Lower than a clear picture's: frosted, it has no detail left to fight the text.
+pub const FROSTED_TINT: f32 = 0.45;
 /// The longest side a picture is downloaded at, in pixels: the widest Mac display's.
 const PICTURE_PX: u32 = 6016;
 /// The longest side pictures were once downloaded at. One this size is fetched again.
@@ -219,6 +222,9 @@ pub struct Backdrop {
     pub kind: Kind,
     pub glass_tint: f32,
     pub image_tint: f32,
+    /// Whether the picture shows through frosted glass, and the theme's color over it then.
+    pub frosted: bool,
+    pub frosted_tint: f32,
     pub scene_tint: f32,
     pub fps: u32,
     /// The background an animated theme took over, which leaving the theme brings back.
@@ -253,6 +259,8 @@ pub struct Backdrop {
 struct Full {
     /// Empty until decoded.
     pixels: Pixels,
+    /// The same picture through glass, filled with it.
+    frosted: Pixels,
     /// The window it was decoded for.
     window: [f32; 2],
     /// The latest decode asked for. An older one that finishes late is dropped.
@@ -271,6 +279,8 @@ impl Default for Backdrop {
             kind: Kind::Solid,
             glass_tint: GLASS_TINT,
             image_tint: IMAGE_TINT,
+            frosted: false,
+            frosted_tint: FROSTED_TINT,
             scene_tint: SCENE_TINT,
             fps: FPS[0],
             before_scene: Kind::Solid,
@@ -341,6 +351,7 @@ impl Backdrop {
         match kind {
             Kind::Solid => 1.0,
             Kind::Glass => self.glass_tint,
+            Kind::Image if self.frosted => self.frosted_tint,
             Kind::Image => self.image_tint,
             Kind::Scene => self.scene_tint,
         }
@@ -391,12 +402,14 @@ impl Backdrop {
 fn decode(s: &mut State, path: PathBuf, bytes: Arc<[u8]>, from: Option<String>) {
     let cache = image_cache(s).clone();
     let window = s.backdrop.window;
-    let full = s.backdrop.pictures.entry(path.clone()).or_insert_with(|| Full { pixels: Pixels::new(), window, turn: Arc::default() });
+    let full = s.backdrop.pictures.entry(path.clone()).or_insert_with(|| Full { pixels: Pixels::new(), frosted: Pixels::new(), window, turn: Arc::default() });
     full.window = window;
-    let (pixels, turn) = (full.pixels.clone(), full.turn.clone());
+    let (pixels, frosted, turn) = (full.pixels.clone(), full.frosted.clone(), full.turn.clone());
     let mine = turn.fetch_add(1, Ordering::Relaxed) + 1;
     let show = move |cache: &ImageCache, image: &rune::Image| {
         if turn.load(Ordering::Relaxed) == mine && let Some((w, h, rgba)) = image.to_rgba() {
+            let (fw, fh, glass) = frost::frost(w, h, &rgba);
+            cache.rgba_into(&frosted, fw, fh, glass);
             cache.rgba_into(&pixels, w, h, rgba);
         }
     };
@@ -669,6 +682,7 @@ pub fn choose_tint(s: &mut State, tint: f32, done: bool) {
     let tint = tint.clamp(0.0, 1.0);
     match s.backdrop.kind {
         Kind::Glass => s.backdrop.glass_tint = tint,
+        Kind::Image if s.backdrop.frosted => s.backdrop.frosted_tint = tint,
         Kind::Image => s.backdrop.image_tint = tint,
         Kind::Scene => s.backdrop.scene_tint = tint,
         Kind::Solid => {}
@@ -676,6 +690,11 @@ pub fn choose_tint(s: &mut State, tint: f32, done: bool) {
     if done {
         save(s);
     }
+}
+
+pub fn choose_frosted(s: &mut State, on: bool) {
+    s.backdrop.frosted = on;
+    save(s);
 }
 
 fn keep_background(s: &mut State) {
@@ -734,6 +753,8 @@ pub fn load(s: &mut State) {
     let tint = |key: &str, or: f32| v[key].as_f64().map_or(or, |t| (t as f32).clamp(0.0, 1.0));
     b.glass_tint = tint("glassTint", GLASS_TINT);
     b.image_tint = tint("imageTint", IMAGE_TINT);
+    b.frosted = v["imageGlass"].as_bool().unwrap_or(false);
+    b.frosted_tint = tint("imageGlassTint", FROSTED_TINT);
     b.scene_tint = tint("sceneTint", SCENE_TINT);
     b.fps = fps_setting(&v);
     b.unsplash_pictures = read_imports(&v);
@@ -758,6 +779,8 @@ fn settings(b: &Backdrop) -> serde_json::Value {
         "kindBeforeScene": name(b.before_scene),
         "glassTint": b.glass_tint,
         "imageTint": b.image_tint,
+        "imageGlass": b.frosted,
+        "imageGlassTint": b.frosted_tint,
         "sceneTint": b.scene_tint,
         "sceneFps": b.fps,
         "unsplashPictures": b.unsplash_pictures.iter().map(|p| serde_json::json!({"id": p.id, "name": p.name})).collect::<Vec<_>>(),
@@ -842,7 +865,7 @@ pub fn layer(s: &State, under: Color, t: &Tokens, dark: bool, moving: bool) -> O
         Kind::Glass => Some(base.system_material_with(SystemMaterial::Glass, MaterialParams::new()).child(tint)),
         Kind::Image => {
             // The window itself is see through, so its own color always lies under the picture.
-            let picture = b.pictures.get(&b.picture_file()).map(|f| &f.pixels).filter(|p| p.size().0 > 0).map(|p| el().key("backdrop-picture").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).pixels_fit(p, SurfaceFit::Fill).image_filter(ImageFilter::Linear));
+            let picture = b.pictures.get(&b.picture_file()).map(|f| if b.frosted { &f.frosted } else { &f.pixels }).filter(|p| p.size().0 > 0).map(|p| el().key("backdrop-picture").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).pixels_fit(p, SurfaceFit::Fill).image_filter(ImageFilter::Linear));
             Some(base.fill(t.bg).children(picture).child(tint.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))))
         }
         Kind::Scene => {
@@ -904,7 +927,8 @@ pub mod fixtures {
                 }
             }
         }
-        s.backdrop.pictures.insert(path.to_owned(), Full { pixels: Pixels::from_rgba(w, h, px.clone()), window: [f32::INFINITY; 2], turn: Arc::default() });
+        let (fw, fh, glass) = frost::frost(w, h, &px);
+        s.backdrop.pictures.insert(path.to_owned(), Full { pixels: Pixels::from_rgba(w, h, px.clone()), frosted: Pixels::from_rgba(fw, fh, glass), window: [f32::INFINITY; 2], turn: Arc::default() });
         let image = image_cache(s).rgba(w, h, px);
         let _ = image.wait();
         s.backdrop.images.insert(path.to_owned(), image);
@@ -949,6 +973,12 @@ pub mod fixtures {
         s.backdrop.picture = Picture::Art(art.id);
     }
 
+    /// A picture that ships with the app, through glass.
+    pub fn frosted(s: &mut State, id: &str) {
+        bundled(s, id);
+        s.backdrop.frosted = true;
+    }
+
     pub fn picture(s: &mut State) {
         pictures(s);
         s.backdrop.kind = Kind::Image;
@@ -978,6 +1008,16 @@ mod tests {
             assert_eq!(Picture::from_settings(&v), Some(b.picture.clone()));
         }
         assert_eq!(b.unsplash_pictures[0].name, "Côte at dusk");
+    }
+
+    #[test]
+    fn glass_over_a_picture_keeps_an_opacity_of_its_own() {
+        let mut b = Backdrop { kind: Kind::Image, ..Backdrop::default() };
+        assert_eq!(b.tint(), IMAGE_TINT);
+        b.frosted = true;
+        assert_eq!(b.tint(), FROSTED_TINT);
+        let v = settings(&b);
+        assert_eq!((&v["kind"], &v["imageGlass"]), (&json!("image"), &json!(true)));
     }
 
     #[test]

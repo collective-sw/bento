@@ -989,6 +989,7 @@ const SCENES: &[Scene] = &[
     ("settings/appearance-light", fixtures::appearance_light),
     ("settings/appearance-glass", fixtures::appearance_glass),
     ("settings/appearance-picture", fixtures::appearance_picture),
+    ("settings/appearance-picture-glass", fixtures::appearance_picture_glass),
     ("settings/appearance-animated", fixtures::appearance_animated),
     ("settings/appearance-animated-light", fixtures::appearance_animated_light),
     ("settings/appearance-icon", fixtures::appearance_icon),
