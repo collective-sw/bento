@@ -26,7 +26,7 @@ To update to the latest stable release, stop any running `bento serve` or `bento
 bento update
 ```
 
-Updates preserve your install location and Bento data. If agents run in Docker, rebuild the local sandbox image afterward. A server that `bento remote setup` keeps running has [its own steps](./remote-machines.md#update-the-machine). Source installations use Git instead.
+Updates preserve your install location and Bento data. If agents run in Docker, rebuild the local sandbox image afterward. A server that `bento remote setup` keeps running has [its own steps](./remote-machines.md#update-the-server). Source installations use Git instead.
 
 To uninstall a release installation, run:
 
@@ -157,7 +157,7 @@ bento login --server http://127.0.0.1:4400 --token bnt_...
 bento sessions --server http://127.0.0.1:4400
 ```
 
-`bento remote token --rotate` replaces the token, and `bento remote status` shows what the server reports. The full guide, updating included, is [remote-machines.md](./remote-machines.md).
+`bento remote token --rotate` replaces the token, and `bento remote status` shows what the server reports. For each step, and how to update the server, see [Connect Bento to a server](./remote-machines.md).
 
 ## Run agents for another server
 
