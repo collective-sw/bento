@@ -264,7 +264,7 @@ fn composer(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
     let empty = s.composer.text.trim().is_empty() && !crate::attach::has_files(s, crate::attach::Target::Card);
     let field = TextArea::new(&s.composer)
         .label("Send a message")
-        .placeholder("Send a message…")
+        .placeholder(crate::screens::parts::SEND_PLACEHOLDER)
         .width(None)
         .auto_grow(1, 6)
         .on_edit(|s: &mut State| &mut s.composer)

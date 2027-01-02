@@ -144,6 +144,9 @@ pub fn section(name: &str, t: &Tokens) -> El {
     el().key(format!("section-{name}")).pt(18.0).pb(6.0).px(10.0).child(label(name.to_owned(), 11.0, 500.0, t.faint))
 }
 
+/// A chat composer's placeholder, with the `/` hint for the person's agents.
+pub const SEND_PLACEHOLDER: &str = "Send a message…, / for agents";
+
 /// A chat composer's box: the attach plus, a plain `TextArea` grown from one
 /// line, and the send keys, under the files waiting to go. One line tall they
 /// share a center line; a longer message grows up from the buttons, which stay
