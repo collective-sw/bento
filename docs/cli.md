@@ -4,7 +4,7 @@ The `bento` command runs a Bento server, or a server's agents, on a machine you 
 
 ## Install
 
-Requirements: `curl`, `tar`, and **macOS or glibc Linux** (x64/ARM64). The release brings its own Node.js. Windows users can use [WSL 2](#windows-wsl-2); Alpine/musl is unsupported. A server on this machine, and agents on this machine, also need **Docker running**.
+Requirements: `curl`, `tar`, and **macOS or glibc Linux** (x64/ARM64). The release brings its own Node.js. Windows users can use [WSL 2](#windows-wsl-2); Alpine/musl is unsupported. Docker is optional: [without it](#run-a-server) a server runs its own database, and agents run as ordinary processes. A [runner](#run-agents-for-another-server) needs Docker unless you choose another `--sandbox`.
 
 ### Release installation
 
@@ -26,7 +26,7 @@ To update to the latest stable release, stop any running `bento serve` or `bento
 bento update
 ```
 
-Updates preserve your install location and Bento data. Rebuild the local sandbox image afterward. Source installations use Git instead.
+Updates preserve your install location and Bento data. If agents run in Docker, rebuild the local sandbox image afterward. A server that `bento remote setup` keeps running has [its own steps](./remote-machines.md#update-the-machine). Source installations use Git instead.
 
 To uninstall a release installation, run:
 
@@ -54,7 +54,7 @@ Bento runs inside Ubuntu on WSL 2. Native PowerShell and Command Prompt installa
   sudo apt-get install git curl
   ```
 
-3. For local agents, install [Docker Desktop on Windows](https://docs.docker.com/desktop/setup/install/windows-install/), enable **Use the WSL 2 based engine**, then enable **Settings → Resources → WSL Integration → Ubuntu**. See [Docker's WSL guide](https://docs.docker.com/desktop/features/wsl/). Or install Docker via PowerShell:
+3. To run local agents in containers, install [Docker Desktop on Windows](https://docs.docker.com/desktop/setup/install/windows-install/), enable **Use the WSL 2 based engine**, then enable **Settings → Resources → WSL Integration → Ubuntu**. See [Docker's WSL guide](https://docs.docker.com/desktop/features/wsl/). Or install Docker via PowerShell:
   ```powershell
    winget install Docker.DockerDesktop
   ```
@@ -94,20 +94,25 @@ The alias lasts for that terminal. After pulling updates, run `pnpm install` and
 
 ## Run a server
 
-Build the bundled agent image, then start the server:
+With Docker running, build the bundled agent image first, so each agent gets a container:
 
 ```sh
 docker build -t bento-sandbox:dev "$HOME/.local/lib/bento/sandbox"
+```
+
+Then start the server:
+
+```sh
 bento serve --port 4400
 ```
 
-Bento starts its API and PostgreSQL on this machine and prints the address. It listens on this machine only. Stop it with Ctrl+C, which waits for the sandboxes to close. Rebuild the sandbox image after upgrading.
+Bento starts its API and PostgreSQL on this machine and prints the address. It listens on this machine only. Stop it with Ctrl+C, which waits for the sandboxes to close. If you use Docker, rebuild the sandbox image after upgrading.
 
 State and worktrees live in `~/.bento`. Use `--data-dir <path>` to change this, or `--db <url>` for existing PostgreSQL. Without `--port`, Bento picks a free one.
 
 Agents in Docker sandboxes reach their model through Bento's model proxy, so the container contains a proxy token rather than your provider key. To give sandboxes the raw keys instead, start Bento with `BENTO_MODEL_PROXY=false` in its environment. On Linux, Docker sandboxes usually cannot reach a server on `127.0.0.1`, and those runs keep the raw keys with a note in the transcript. See [security.md](./security.md#model-keys-stay-encrypted-in-bento).
 
-Without Docker, `--sandbox sandbox-runtime` (on `bento serve` and `bento runner`) runs each agent on the machine itself inside the operating system's sandbox: Seatbelt on macOS, bubblewrap on Linux, which needs the `bubblewrap` and `socat` packages. An agent can write only its worktree and its own tool folders, and cannot read your SSH keys or cloud credentials. It runs as your own CLI with your own logins, so there is no model proxy, as with `--sandbox local-process`.
+Without Docker, `bento serve` runs its own Postgres from the data directory, and agents run as ordinary processes under your account with no sandbox around them. It says so when it starts. `--sandbox sandbox-runtime` (on `bento serve` and `bento runner`) runs each agent on the machine itself inside the operating system's sandbox: Seatbelt on macOS, bubblewrap on Linux, which needs the `bubblewrap` and `socat` packages. An agent can write only its worktree and its own tool folders, and cannot read your SSH keys or cloud credentials. It runs as your own CLI with your own logins, so there is no model proxy, as with `--sandbox local-process`.
 
 To let agents use the Claude, Codex, Cursor, opencode, pi or Muse Code login already on this machine instead of an API key, add `--share-agent-auth`. Share credentials only with trusted repositories; agents can read them.
 
@@ -152,7 +157,7 @@ bento login --server http://127.0.0.1:4400 --token bnt_...
 bento sessions --server http://127.0.0.1:4400
 ```
 
-`bento remote token --rotate` replaces the token, and `bento remote status` shows what the server reports. See [remote-machines.md](./remote-machines.md).
+`bento remote token --rotate` replaces the token, and `bento remote status` shows what the server reports. The full guide, updating included, is [remote-machines.md](./remote-machines.md).
 
 ## Run agents for another server
 

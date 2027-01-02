@@ -73,6 +73,7 @@ An agent is a harness, a model, and a **skill**. The skill is its standing instr
 | [Security](./docs/security.md)             | Proxy tokens, the MCP gateway, git access, network access                 |
 | [Pull requests](./docs/pull-requests.md)   | Publishing, what stays out of the diff, connecting GitHub                 |
 | [Swarms](./docs/swarms.md)                 | A planner and workers on one feature tree, the merge queue, publishing    |
+| [Remote machines](./docs/remote-machines.md) | Running Bento on a server or a second computer, and updating it (beta) |
 | [Desktop app](./apps/desktop/scripts/README.md) | Native Mac and Linux app packaging, signing, and updates                |
 
 
