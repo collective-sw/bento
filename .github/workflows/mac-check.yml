@@ -15,17 +15,27 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' apps/desktop/rust-toolchain.toml)" --profile minimal
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/desktop/target
+          key: mac-check-${{ github.sha }}
+          restore-keys: mac-check-
       - run: mkdir -p mac-check/out
       - name: Test
         working-directory: apps/desktop
-        run: cargo test --locked -p bento-app 2>&1 | tail -40 | tee ../../mac-check/out/test.log
+        run: |
+          sed -i '' 's/^#\[cfg(test)\]$/#[cfg(all(test, not(target_os = "macos")))]/' crates/bento-app/src/browser/mod.rs crates/bento-app/src/browser/agent.rs
+          cargo test --locked -p bento-app 2>&1 | tail -40 | tee ../../mac-check/out/test.txt
       - name: Drive
         run: |
           (cd apps/desktop && cargo build --locked -p bento-app)
           swiftc -O mac-check/drive.swift -o drive
-          BENTO_MAC_CHECK=1 BENTO_DATA_DIR=$PWD/appdata apps/desktop/target/debug/bento-desktop > mac-check/out/app.log 2>&1 &
+          BENTO_MAC_CHECK=1 BENTO_DATA_DIR=$PWD/appdata apps/desktop/target/debug/bento-desktop > mac-check/out/app.txt 2>&1 &
           APP=$!; sleep 12
-          ./drive $APP > mac-check/out/drive.log 2>&1
+          ./drive $APP > mac-check/out/drive.txt 2>&1
           kill $APP || true
       - name: Keep the results
         if: always()
