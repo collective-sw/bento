@@ -5,8 +5,9 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { ServerAlreadyRunningError } from "@bento/server";
 import { parseCliOptions } from "./cli-options.js";
-import { portTakenMessage, servePlan, startEmbedded } from "./embedded.js";
+import { databaseTakenMessage, portTakenMessage, servePlan, startEmbedded } from "./embedded.js";
 
 const base = { sandbox: "docker" as const, sandboxChosen: false, dataDir: "/d" };
 
@@ -63,4 +64,14 @@ test("a taken port names a Bento that is still starting, or another program", as
   await answering({ hello: "world" }, async (port) => {
     assert.match(await portTakenMessage(port, "0.0.0.0"), /in use by another program/);
   });
+});
+
+test("a taken database names the server that has it and how to stop it", () => {
+  const holder = { port: 4401, pid: 12, host: "devbox", local: true };
+  assert.equal(
+    databaseTakenMessage(new ServerAlreadyRunningError(holder)),
+    "Bento is already running on http://127.0.0.1:4401 (process 12) with this database, and a database takes one server at a time. To stop that one: kill 12",
+  );
+  assert.match(databaseTakenMessage(new ServerAlreadyRunningError({ ...holder, local: false })), /on devbox, port 4401 .* Stop that one on devbox first\.$/);
+  assert.match(databaseTakenMessage(new ServerAlreadyRunningError(null)), /^Bento is already running with this database/);
 });

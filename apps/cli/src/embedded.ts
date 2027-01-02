@@ -4,11 +4,13 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { createDockerClient } from "@bento/sandbox";
 import {
+  databaseHolder,
   embeddedPostgresInUse,
   ensureEmbeddedPostgres,
   ensureLocalPostgres,
   recordServer,
   reservePort,
+  ServerAlreadyRunningError,
   startServer,
   type RunningServer,
   type ServerRecordHandle,
@@ -83,6 +85,18 @@ export async function portTakenMessage(port: number, host = "127.0.0.1"): Promis
   return `Bento is already ${answer === "starting" ? "starting" : "running"} on ${base}, so there is no need to start it again. See it with \`bento status\`, or stop it with \`bento stop\`.`;
 }
 
+/** What to do about a database another server holds. */
+export function databaseTakenMessage(error: ServerAlreadyRunningError): string {
+  const { holder } = error;
+  if (!holder) return `${error.message} Stop that one first.`;
+  return `${error.message} ${holder.local ? `To stop that one: ${stopCommand(holder)}` : `Stop that one on ${holder.host} first.`}`;
+}
+
+/** SIGTERM is the clean stop, for the systemd service too. */
+function stopCommand(server: { pid: number }): string {
+  return `kill ${server.pid}`;
+}
+
 /** Runs the whole stack inside the CLI process, bound to a loopback port. */
 export async function startEmbedded(
   options: CliOptions,
@@ -135,11 +149,8 @@ async function startOn(
     if (plan.sandbox !== options.sandbox) onProgress(NO_DOCKER_AGENTS_NOTE);
     sandbox = plan.sandbox;
     if (plan.database === "own") {
-      if (await embeddedPostgresInUse(options.dataDir)) {
-        throw new Error(
-          `Bento is already running with the data in ${options.dataDir}. Stop it first, or give this one a folder of its own with --data-dir.`,
-        );
-      }
+      const inUse = await embeddedPostgresInUse(options.dataDir);
+      if (inUse) throw new Error(databaseTakenMessage(new ServerAlreadyRunningError(await databaseHolder(inUse))));
       onProgress("Starting the local database...");
       const postgres = await ensureEmbeddedPostgres(options.dataDir);
       databaseUrl = postgres.databaseUrl;
@@ -162,6 +173,7 @@ async function startOn(
       migrate: true,
       quiet: true,
       listener,
+      besideAnotherServer: options.command !== "serve",
       version: cliVersion(),
       ...(options.shareAgentAuth !== undefined ? { initialShareAgentAuth: options.shareAgentAuth } : {}),
       env: {
@@ -176,6 +188,7 @@ async function startOn(
     });
   } catch (err) {
     await stopDatabase?.().catch(() => {});
+    if (err instanceof ServerAlreadyRunningError) throw new Error(databaseTakenMessage(err));
     throw new Error(`could not start the local server: ${(err as Error).message}`);
   }
 
