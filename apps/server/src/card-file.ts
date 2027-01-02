@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { type FileHandle, lstat, open, realpath } from "node:fs/promises";
+import { type FileHandle, lstat, open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { AppContext } from "./context.js";
@@ -186,7 +186,8 @@ export async function cardFolder(ctx: AppContext, session: Card): Promise<string
   const checkouts = roots.filter((root) => root !== null && root !== "gone");
   if (checkouts.length > 0) return repositories.length === 1 ? checkouts[0]! : workspace;
   for (const { localPath } of repositories) {
-    if (await lstat(localPath).then((found) => found.isDirectory(), () => false)) return localPath;
+    // The person's own path, which may be a link. Only a checkout is an agent's to replace with one.
+    if (await stat(localPath).then((found) => found.isDirectory(), () => false)) return localPath;
   }
   return null;
 }

@@ -173,10 +173,11 @@ fn function(n: u8, m: Mods) -> Option<Vec<u8>> {
 }
 
 /// Pasted text as the program should get it. A program that asked to be told of a paste gets it
-/// between marks, which the text itself cannot end.
+/// between marks, which the text itself cannot end: not with the mark, nor with the Ctrl+C that
+/// stops a shell reading it.
 pub fn pasted(text: &str, mode: TermMode) -> Vec<u8> {
     if mode.contains(TermMode::BRACKETED_PASTE) {
-        let text = text.replace('\x1b', "").replace("\r\n", "\n").replace('\n', "\r");
+        let text = text.replace(['\x1b', '\x03'], "").replace("\r\n", "\n").replace('\n', "\r");
         return format!("\x1b[200~{text}\x1b[201~").into_bytes();
     }
     text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
@@ -274,7 +275,7 @@ mod tests {
     #[test]
     fn a_paste_cannot_end_its_own_marks() {
         assert_eq!(pasted("a\r\nb\n", TermMode::NONE), b"a\rb\r");
-        assert_eq!(pasted("a\x1b[201~\nrm", TermMode::BRACKETED_PASTE), b"\x1b[200~a[201~\rrm\x1b[201~");
+        assert_eq!(pasted("a\x1b[201~\x03\nrm", TermMode::BRACKETED_PASTE), b"\x1b[200~a[201~\rrm\x1b[201~");
     }
 
     #[test]

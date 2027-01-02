@@ -202,9 +202,14 @@ fn on_window_event(s: &mut State, _: &rune::WindowEvent, tx: &mut Tx) -> bool {
 }
 
 fn on_focus(s: &mut State, focused: bool, tx: &mut Tx) {
+    let id = state::window_id(tx.window_key());
     if focused {
-        s.focused = state::window_id(tx.window_key());
-        s.enter(s.focused);
+        s.focused = id;
+    }
+    s.enter(id);
+    // A window that is closing has no desk left to enter.
+    if s.window() == id {
+        s.browser.window_changed(focused);
     }
 }
 

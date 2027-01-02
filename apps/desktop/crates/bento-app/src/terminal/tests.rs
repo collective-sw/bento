@@ -98,3 +98,43 @@ fn a_shells_title_is_cut_to_its_folder_and_a_programs_is_kept() {
         assert_eq!(short_title(title), name);
     }
 }
+
+#[test]
+fn an_empty_paste_does_not_hold_up_what_is_typed_next() {
+    let mut terminal = running(&State::new(), "/");
+    terminal.type_in(Vec::new());
+    terminal.type_in(b"echo $((40 + 2))\r".to_vec());
+    wait(&mut terminal, |t, _| on_screen(t).contains("42"));
+}
+
+/// Runs `stty raw` and prints what the program is sent, `count` bytes of it, with ESC as `^[`.
+fn listen(terminal: &mut Terminal, asks: &str, count: usize) {
+    let line = format!("stty raw -echo; printf '{asks}ready'; head -c {count} | cat -v; stty sane; echo; echo over\r");
+    terminal.type_in(line.into_bytes());
+}
+
+#[test]
+fn a_program_gets_its_answers_in_the_order_it_asked() {
+    let mut terminal = running(&State::new(), "/");
+    terminal.look.set(Some(view::look(1.0, &crate::theme::tokens("", true, &[]))));
+    listen(&mut terminal, r"\033]11;?\033\\\033[c", 30);
+    wait(&mut terminal, |t, _| on_screen(t).contains("\nover"));
+    let said = on_screen(&terminal).replace('\n', "");
+    let (color, attributes) = (said.find("^[]11;rgb:").expect(&said), said.find("^[[?6").expect(&said));
+    assert!(color < attributes, "{said}");
+}
+
+#[test]
+fn a_program_hears_when_its_tab_or_its_window_is_left() {
+    let mut terminal = running(&State::new(), "/");
+    listen(&mut terminal, r"\033[?1004h", 12);
+    wait(&mut terminal, |t, _| t.mode().contains(TermMode::FOCUS_IN_OUT));
+    terminal.focus_changed(true);
+    terminal.window_changed(true);
+    terminal.window_changed(false);
+    terminal.window_changed(false);
+    terminal.window_changed(true);
+    terminal.focus_changed(false);
+    terminal.window_changed(false);
+    wait(&mut terminal, |t, _| on_screen(t).contains("^[[I^[[O^[[I^[[O"));
+}

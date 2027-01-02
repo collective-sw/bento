@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::os::fd::AsRawFd;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -65,7 +65,10 @@ pub enum Host {
 pub enum News {
     Title(Option<String>),
     Copy(String),
+    /// A question only the theme can answer.
     Color(usize, Arc<dyn Fn(Rgb) -> String + Sync + Send>),
+    /// An answer that waits its turn behind a colour's.
+    Reply(String),
     Bell,
     Ended(Option<i32>),
 }
@@ -79,6 +82,9 @@ pub struct Events {
     bus: Bus,
     /// Answers the program's questions without waiting for a frame.
     input: Arc<OnceLock<EventLoopSender>>,
+    /// Answers the app still has to send. Later ones wait behind them, since a program reads
+    /// its answers in the order it asked.
+    owed: Arc<AtomicUsize>,
 }
 
 impl Events {
@@ -92,6 +98,11 @@ impl Events {
         let _ = self.news.send(news);
         self.wake();
     }
+
+    fn owe(&self, news: News) {
+        self.owed.fetch_add(1, Ordering::AcqRel);
+        self.tell(news);
+    }
 }
 
 impl EventListener for Events {
@@ -101,10 +112,11 @@ impl EventListener for Events {
             Event::Title(title) => self.tell(News::Title(Some(title))),
             Event::ResetTitle => self.tell(News::Title(None)),
             Event::ClipboardStore(_, text) => self.tell(News::Copy(text)),
-            Event::ColorRequest(index, answer) => self.tell(News::Color(index, answer)),
+            Event::ColorRequest(index, answer) => self.owe(News::Color(index, answer)),
             Event::Bell => self.tell(News::Bell),
             Event::ChildExit(status) => self.tell(News::Ended(status.code())),
             Event::Exit => self.tell(News::Ended(None)),
+            Event::PtyWrite(text) if self.owed.load(Ordering::Acquire) > 0 => self.owe(News::Reply(text)),
             Event::PtyWrite(text) => {
                 if let Some(input) = self.input.get() {
                     let _ = input.send(Msg::Input(text.into_bytes().into()));
@@ -120,6 +132,7 @@ pub struct Shell {
     input: EventLoopSender,
     news: Receiver<News>,
     changed: Arc<AtomicBool>,
+    owed: Arc<AtomicUsize>,
     master: Option<File>,
     host: Host,
     started: Instant,
@@ -145,18 +158,29 @@ impl Shell {
         let (news, heard) = channel();
         let changed = Arc::new(AtomicBool::new(false));
         let input = Arc::new(OnceLock::new());
-        let events = Events { news, changed: changed.clone(), bus: bus.clone(), input: input.clone() };
+        let owed = Arc::new(AtomicUsize::new(0));
+        let events = Events { news, changed: changed.clone(), bus: bus.clone(), input: input.clone(), owed: owed.clone() };
         let config = Config { scrolling_history: SCROLLBACK, osc52: Osc52::OnlyCopy, ..Config::default() };
         let term = Arc::new(FairMutex::new(Term::new(config, &size, events.clone())));
         let master = pty.file().try_clone().ok();
         let io = EventLoop::new(term.clone(), events, pty, true, false)?;
         let _ = input.set(io.channel());
-        let shell = Shell { term, input: io.channel(), news: heard, changed, master, host: host.clone(), started: Instant::now() };
+        let shell = Shell { term, input: io.channel(), news: heard, changed, owed, master, host: host.clone(), started: Instant::now() };
         Ok((shell, io))
     }
 
     pub fn write(&self, bytes: impl Into<Vec<u8>>) {
-        let _ = self.input.send(Msg::Input(bytes.into().into()));
+        let bytes = bytes.into();
+        // The event loop waits forever on an empty write, and everything typed later waits behind it.
+        if !bytes.is_empty() {
+            let _ = self.input.send(Msg::Input(bytes.into()));
+        }
+    }
+
+    /// Sends what the app owed the program: the answer to a `News::Color` or a `News::Reply`.
+    pub fn answer(&self, text: String) {
+        self.write(text);
+        self.owed.fetch_sub(1, Ordering::AcqRel);
     }
 
     pub fn resize(&self, size: Size) {

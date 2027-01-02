@@ -484,6 +484,25 @@ test("a card's committed changes and artifacts can be read back", async () => {
   assert.equal((await file("docs/bento/product-investigation.md")).status, 200, "the branch stands in once the checkout is gone");
 });
 
+test("a terminal beside a session with no checkout opens in a project added through a link", async () => {
+  const linked = `${repoDir}-linked`;
+  await symlink(repoDir, linked);
+  try {
+    const project = await json<{ id: string }>(
+      await app.request("/api/projects", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Linked", localPath: linked }),
+      }),
+    );
+    const session = await createSession(project.id, "Nothing checked out");
+    const opened = await json<{ path: string | null }>(await app.request(`/api/sessions/${session.id}/folder`));
+    assert.deepEqual(opened, { path: linked });
+  } finally {
+    await rm(linked);
+  }
+});
+
 /** The diff base is the fork point, not the default branch's merge-base. */
 /** Real capture, store and routes, with headers that keep agent bytes inert. */
 test("a run's artifacts are captured, listed, and served safely", { timeout: 90_000 }, async () => {

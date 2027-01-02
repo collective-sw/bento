@@ -244,6 +244,27 @@ impl Browser {
         }
     }
 
+    /// Closes the tab of a shell that ended by itself. What is shown next takes the keyboard only
+    /// if the shell had it, since the person may be typing in the composer.
+    fn shell_ended(&mut self, id: &str) {
+        let in_front = self.tab().is_some_and(|t| t.id == id);
+        let had_keyboard = self.terminal(id).is_some_and(|t| t.has_keyboard());
+        self.close_tab(id);
+        if in_front && !had_keyboard {
+            self.address.focused = false;
+            if let Some(terminal) = self.front_terminal() {
+                terminal.leave_keyboard();
+            }
+        }
+    }
+
+    /// Tells the terminals that their window came to the front or left it.
+    pub fn window_changed(&mut self, in_front: bool) {
+        for terminal in self.tabs.iter_mut().filter_map(Tab::terminal_mut) {
+            terminal.window_changed(in_front);
+        }
+    }
+
     fn position(&self, id: &str) -> Option<usize> {
         self.tabs.iter().position(|t| t.id == id)
     }
@@ -536,7 +557,7 @@ fn poll_terminals(s: &mut State, tx: &mut Tx) -> bool {
         changed = true;
     }
     for id in over {
-        b.close_tab(&id);
+        b.shell_ended(&id);
     }
     changed
 }
@@ -607,7 +628,6 @@ mod tests {
         assert!(!b.is_open() && b.tabs.is_empty());
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn each_button_shows_its_kind_of_tab_and_closes_the_panel_from_it() {
         let mut s = State::new();
@@ -627,6 +647,46 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_that_ends_by_itself_hands_the_keyboard_on_only_if_it_had_it() {
+        for typing_in_it in [true, false] {
+            let mut s = State::new();
+            new_terminal(&mut s);
+            new_terminal(&mut s);
+            let b = &mut s.browser;
+            let [first, second] = [0, 1].map(|n: usize| b.tabs[n].id.clone());
+            b.terminal(&first).unwrap().leave_keyboard();
+            if !typing_in_it {
+                b.terminal(&second).unwrap().leave_keyboard();
+            }
+            b.shell_ended(&second);
+            assert_eq!((b.tabs.len(), b.active), (1, 0));
+            assert_eq!(b.terminal(&first).unwrap().has_keyboard(), typing_in_it);
+        }
+    }
+
+    #[test]
+    fn a_terminal_left_for_another_knows_it_lost_the_keyboard() {
+        let mut state = State::new();
+        new_terminal(&mut state);
+        new_terminal(&mut state);
+        let view = |s: &State, _: &mut rune::Cx<State>| {
+            let t = crate::theme::tokens("", true, &[]);
+            crate::terminal::screen(s.browser.tab().and_then(Tab::terminal).expect("a terminal"), &t, &crate::theme::kit(&t))
+        };
+        let mut rt = rune::Runtime::new(state, view, (600.0, 400.0), rune::Env::new(true, 1.0));
+        for (n, front) in [1, 0, 1].into_iter().enumerate() {
+            rt.state.browser.show(front);
+            rt.state.browser.tabs.iter_mut().filter_map(Tab::terminal_mut).for_each(Terminal::leave_keyboard);
+            rt.frame(n as f64);
+            rt.pointer_down(300.0, 200.0);
+            rt.pointer_up(300.0, 200.0);
+            rt.frame(n as f64 + 0.5);
+            let had = rt.state.browser.tabs.iter().map(|t| t.terminal().unwrap().has_keyboard()).collect::<Vec<_>>();
+            assert_eq!(had, [front == 0, front == 1]);
+        }
+    }
+
+    #[test]
     fn another_conversation_gets_a_terminal_of_its_own() {
         let mut s = State::new();
         s.screen = Screen::Board;
@@ -642,6 +702,7 @@ mod tests {
         assert_eq!((s.browser.tabs.len(), s.browser.active), (2, 0));
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_window_a_page_opens_is_a_tab_that_closes_back_to_it() {
         let mut b = Browser::default();

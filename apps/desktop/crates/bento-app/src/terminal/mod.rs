@@ -74,6 +74,8 @@ pub struct Terminal {
     /// Its element, which has the keyboard while the person types in it. One per tab, so that
     /// a tab shown in another's place is laid out and focused on its own.
     screen: String,
+    /// The id of its tab.
+    tab: String,
     host: Host,
     folder: Folder,
     shell: Option<Shell>,
@@ -88,6 +90,8 @@ pub struct Terminal {
     look: Cell<Option<Look>>,
     rows: RefCell<Rows>,
     focused: bool,
+    /// The person is in another window or app.
+    away: bool,
     /// Takes the keyboard when it is next on screen.
     wants_focus: bool,
     /// What an input method is composing, and its caret in bytes.
@@ -129,6 +133,7 @@ impl Terminal {
         Terminal {
             beside,
             screen: format!("terminal-screen-{tab}"),
+            tab: tab.to_owned(),
             host,
             folder: Folder::Asked,
             shell: None,
@@ -140,6 +145,7 @@ impl Terminal {
             look: Cell::new(None),
             rows: RefCell::default(),
             focused: false,
+            away: false,
             wants_focus: true,
             composing: None,
             wheel: 0.0,
@@ -190,6 +196,14 @@ impl Terminal {
         self.wants_focus = true;
     }
 
+    pub fn leave_keyboard(&mut self) {
+        self.wants_focus = false;
+    }
+
+    pub fn has_keyboard(&self) -> bool {
+        self.focused || self.wants_focus
+    }
+
     pub fn poll(&mut self, tx: &mut Tx) -> Seen {
         let Some(shell) = &self.shell else { return Seen::Same };
         if !shell.take_changed() {
@@ -201,11 +215,10 @@ impl Terminal {
                 News::Title(title) => self.title = title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()),
                 News::Copy(text) => tx.copy(text),
                 News::Color(index, answer) => {
-                    if let Some(look) = self.look.get() {
-                        let color = look.colors.numbered(index, shell.term.lock().colors());
-                        shell.write(answer(colors::answer(color)));
-                    }
+                    let color = self.look.get().map(|look| look.colors.numbered(index, shell.term.lock().colors()));
+                    shell.answer(color.map(|c| answer(colors::answer(c))).unwrap_or_default());
                 }
+                News::Reply(text) => shell.answer(text),
                 News::Bell => seen = Seen::Rang,
                 News::Ended(_) if self.failure.is_some() => {}
                 News::Ended(code) => match shell.failure(code) {
@@ -442,6 +455,20 @@ impl Terminal {
     fn focus_changed(&mut self, focused: bool) {
         self.focused = focused;
         self.composing = None;
+        if !self.away {
+            self.tell_focus(focused);
+        }
+    }
+
+    /// The window came to the front or left it, which an element's own focus does not follow.
+    pub fn window_changed(&mut self, in_front: bool) {
+        let was_away = std::mem::replace(&mut self.away, !in_front);
+        if self.focused && was_away == in_front {
+            self.tell_focus(in_front);
+        }
+    }
+
+    fn tell_focus(&self, focused: bool) {
         if self.mode().contains(TermMode::FOCUS_IN_OUT)
             && let Some(shell) = &self.shell
         {

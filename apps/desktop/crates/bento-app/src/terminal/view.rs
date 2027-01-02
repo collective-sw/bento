@@ -38,7 +38,7 @@ pub fn cell(scale: f32) -> [f32; 2] {
     [whole(advance()), whole(SIZE * LINE)]
 }
 
-fn look(scale: f32, t: &Tokens) -> Look {
+pub(super) fn look(scale: f32, t: &Tokens) -> Look {
     let cell = cell(scale);
     Look { colors: Colors::of(t), style: face().lh(cell[1]).tracking(cell[0] - advance()), cell, scale }
 }
@@ -56,6 +56,7 @@ pub fn screen(terminal: &Terminal, t: &Tokens, k: &Kit) -> El {
 }
 
 fn cells(terminal: &Terminal, look: &Look, t: &Tokens) -> El {
+    let tab = terminal.tab.clone();
     let area = el()
         .key(terminal.screen.as_str())
         .label("Terminal")
@@ -71,7 +72,12 @@ fn cells(terminal: &Terminal, look: &Look, t: &Tokens) -> El {
             let (bus, scale) = (s.conn.bus.clone(), tx.scale());
             on(s, |terminal| terminal.laid_out([w, h], scale, &bus));
         })
-        .on_focus_change(|s: &mut State, focused, _| on(s, |terminal| terminal.focus_changed(focused)))
+        .on_focus_change(move |s: &mut State, focused, _| {
+            // By its tab, since another one is already in front when this loses the keyboard to it.
+            if let Some(terminal) = s.browser.terminal(&tab) {
+                terminal.focus_changed(focused);
+            }
+        })
         .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| s.browser.front_terminal().is_some_and(|terminal| !crate::shortcuts::for_the_app(ev, tx) && terminal.key(ev, tx)))
         .on_drag(dragged)
         .on_secondary_press_local(menu)
@@ -97,7 +103,7 @@ fn cells(terminal: &Terminal, look: &Look, t: &Tokens) -> El {
     let cursor = on_screen(content.cursor.point).filter(|_| !ended).map(|at| [PAD + at.column.0 as f32 * w, PAD + at.line as f32 * h]);
     area.child(grid)
         .children(terminal.link.as_ref().map(|link| underline(link, back, term.columns(), look)))
-        .children(cursor.filter(|_| terminal.composing.is_none()).and_then(|at| caret(&content.cursor, at, terminal.focused, look)))
+        .children(cursor.filter(|_| terminal.composing.is_none()).and_then(|at| caret(&content.cursor, at, terminal.focused && !terminal.away, look)))
         .children(cursor.filter(|_| terminal.focused).map(|at| composing(terminal, at, look)))
         .children(thumb(back, term.history_size(), term.screen_lines(), terminal.area, t))
 }
@@ -139,6 +145,7 @@ fn menu(s: &mut State, at: PointerEvent, tx: &mut Tx) {
         .separator()
         .item(PopupItem::new("clear", "Clear"));
     tx.popup_menu(menu, at.window(), move |s: &mut State, picked, tx| {
+        s.enter_window(tx);
         match (picked, &link) {
             (Some("open-link"), Some(url)) => return crate::browser::open_link(s, tx, url),
             (Some("copy-link"), Some(url)) => tx.copy(url.clone()),
