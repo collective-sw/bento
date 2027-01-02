@@ -165,6 +165,14 @@ impl Browser {
         self.tabs.iter_mut().find(|t| t.id == id)?.terminal_mut()
     }
 
+    /// Opens or closes the new tab menu. Closed, it hands the keyboard back to the terminal in front.
+    fn choose(&mut self, open: bool) {
+        self.choosing = open;
+        if !open && let Some(terminal) = self.front_terminal() {
+            terminal.take_keyboard();
+        }
+    }
+
     fn new_id(&mut self) -> String {
         self.next_tab += 1;
         format!("tab-{}", self.next_tab)

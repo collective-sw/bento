@@ -84,10 +84,10 @@ fn new_tab(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         return button("New terminal").on_press(super::new_terminal).build(k).key("browser-new-tab");
     }
     let open = s.browser.choosing;
-    let trigger = button("New tab").pressed(open).on_press(move |s: &mut State| s.browser.choosing = !open).build(k).key("browser-new-tab");
+    let trigger = button("New tab").pressed(open).on_press(move |s: &mut State| s.browser.choose(!open)).build(k).key("browser-new-tab");
     let item = |name: &str, icon, act: fn(&mut State)| {
         MenuItem::new(name).key(name).icon(icon).on_select_tx(move |s: &mut State, _: &mut Tx| {
-            s.browser.choosing = false;
+            s.browser.choose(false);
             act(s);
         })
     };
@@ -100,7 +100,7 @@ fn new_tab(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .padding(5.0)
         .inner_border(1.0)
         .open(open)
-        .on_close(|s: &mut State| s.browser.choosing = false)
+        .on_close(|s: &mut State| s.browser.choose(false))
         .item(item("Terminal", &icons::TERMINAL, super::new_terminal))
         .item(item("Browser", &icons::GLOBE, |s| s.browser.new_tab()))
         .build(k, layer)
