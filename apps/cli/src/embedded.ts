@@ -89,12 +89,7 @@ export async function portTakenMessage(port: number, host = "127.0.0.1"): Promis
 export function databaseTakenMessage(error: ServerAlreadyRunningError): string {
   const { holder } = error;
   if (!holder) return `${error.message} Stop that one first.`;
-  return `${error.message} ${holder.local ? `To stop that one: ${stopCommand(holder)}` : `Stop that one on ${holder.host} first.`}`;
-}
-
-/** SIGTERM is the clean stop, for the systemd service too. */
-function stopCommand(server: { pid: number }): string {
-  return `kill ${server.pid}`;
+  return `${error.message} ${holder.local ? `To stop that one: bento stop --port ${holder.port}` : `Stop that one on ${holder.host} first.`}`;
 }
 
 /** Runs the whole stack inside the CLI process, bound to a loopback port. */

@@ -70,7 +70,7 @@ test("a taken database names the server that has it and how to stop it", () => {
   const holder = { port: 4401, pid: 12, host: "devbox", local: true };
   assert.equal(
     databaseTakenMessage(new ServerAlreadyRunningError(holder)),
-    "Bento is already running on http://127.0.0.1:4401 (process 12) with this database, and a database takes one server at a time. To stop that one: kill 12",
+    "Bento is already running on http://127.0.0.1:4401 (process 12) with this database, and a database takes one server at a time. To stop that one: bento stop --port 4401",
   );
   assert.match(databaseTakenMessage(new ServerAlreadyRunningError({ ...holder, local: false })), /on devbox, port 4401 .* Stop that one on devbox first\.$/);
   assert.match(databaseTakenMessage(new ServerAlreadyRunningError(null)), /^Bento is already running with this database/);
