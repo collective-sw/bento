@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use rune::{El, FileDialogOptions, SurfaceFit, Tx, col, el, row, spacer};
-use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Slider, Spinner, TextInput};
+use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Slider, Spinner, Switch, TextInput};
 
 use super::{note, panel, title_row};
 use crate::backdrop::{self, ART, Kind, Picture};
@@ -53,6 +53,7 @@ pub fn view(s: &State, t: &Tokens, k: &Kit) -> El {
         p = p.child(fps_row(s, t, k));
     }
     if shown == Kind::Image {
+        p = p.child(glass_row(s, t, k));
         p = p.child(pictures(s, t, k));
         if let Some(picture) = b.selected_local() {
             p = p.child(rename_photo(s, &picture.name, t, k));
@@ -68,6 +69,7 @@ fn tint_row(s: &State, t: &Tokens, k: &Kit) -> El {
     let name = "Opacity";
     let help = match b.kind {
         Kind::Glass => "How much of your theme's color covers the glass. Lower shows more of your desktop.",
+        Kind::Image if b.frosted => "How much of your theme's color covers the glass. Lower shows more of the picture.",
         Kind::Scene => "How much of your theme's color covers the moving background. Higher keeps text easier to read.",
         _ => "How much of your theme's color covers the picture. Higher keeps text easier to read.",
     };
@@ -92,6 +94,25 @@ fn tint_row(s: &State, t: &Tokens, k: &Kit) -> El {
         .child(slider)
         .child(spacer())
         .child(label(percent, 12.5, 450.0, t.dim).w(40.0).a11y_hidden())
+}
+
+/// Whether the picture shows through frosted glass.
+fn glass_row(s: &State, t: &Tokens, k: &Kit) -> El {
+    let on = s.backdrop.frosted;
+    let switch = Switch::new(on)
+        .label("Glass over the picture")
+        .hide_label()
+        .on_toggle(move |s: &mut State| backdrop::choose_frosted(s, !on))
+        .build(k)
+        .key("background-picture-glass");
+    row()
+        .key("background-picture-glass-row")
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .help("Shows the picture softly blurred, as if through frosted glass.".to_owned())
+        .child(label("Glass", 12.5, 450.0, t.text).w(84.0).a11y_hidden())
+        .child(switch)
 }
 
 /// How often the moving background draws.

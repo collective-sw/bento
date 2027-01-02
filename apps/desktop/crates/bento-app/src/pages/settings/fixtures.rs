@@ -313,6 +313,12 @@ pub fn appearance_picture(s: &mut State) {
     crate::backdrop::fixtures::picture(s);
 }
 
+pub fn appearance_picture_glass(s: &mut State) {
+    appearance_picture(s);
+    s.backdrop.picture = crate::backdrop::Picture::Art("bento-dark");
+    s.backdrop.frosted = true;
+}
+
 /// The window under animated theme `id`, its moving background on.
 pub fn animated(s: &mut State, id: &str, mode: Mode) {
     s.settings.mode = mode;

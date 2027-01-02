@@ -318,6 +318,8 @@ const SCENES: &[pages::Scene] = &[
     ("readme-light", readme_light),
     ("no-inspector", fixtures::no_inspector),
     ("board-glass", board_glass),
+    ("board-picture-glass", board_picture_glass),
+    ("board-picture-glass-light", board_picture_glass_light),
     ("board-picture", board_picture),
     ("board-own-scene", board_own_scene),
     ("board-shader-aurora", board_shader_aurora),
@@ -377,6 +379,17 @@ fn readme_light(s: &mut State) {
 fn board_glass(s: &mut State) {
     fixtures::board(s);
     backdrop::fixtures::glass(s);
+}
+
+fn board_picture_glass(s: &mut State) {
+    fixtures::board(s);
+    backdrop::fixtures::frosted(s, "bento-dark");
+}
+
+fn board_picture_glass_light(s: &mut State) {
+    fixtures::board(s);
+    backdrop::fixtures::frosted(s, "bento-light");
+    s.settings.mode = pages::settings::Mode::Light;
 }
 
 fn board_picture(s: &mut State) {
