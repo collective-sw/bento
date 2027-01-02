@@ -82,18 +82,22 @@ export async function ensureEmbeddedPostgres(
 }
 
 /**
- * Whether a Bento that is still running owns the Postgres on this data folder.
- * Starting another there stops the first one's, so a caller asks before it does.
+ * The database URL of the Postgres on this data folder when a Bento that is
+ * still running owns it, else null. Starting another there stops the first
+ * one's, so a caller asks before it does.
  */
-export async function embeddedPostgresInUse(dataDir: string): Promise<boolean> {
+export async function embeddedPostgresInUse(dataDir: string): Promise<string | null> {
   const contents = await fs.readFile(path.join(dataDir, "postgres", "postmaster.pid"), "utf8").catch(() => "");
-  const pid = Number(contents.split("\n")[0]);
-  if (!Number.isInteger(pid) || pid <= 0) return false;
+  const lines = contents.split("\n");
+  const pid = Number(lines[0]);
+  if (!Number.isInteger(pid) || pid <= 0) return null;
   const [parent, command] = await Promise.all(["ppid=", "args="].map((field) =>
     execFileAsync("ps", ["-ww", "-p", String(pid), "-o", field]).then((r) => r.stdout.trim(), () => ""),
   ));
   // An orphan was handed to another parent, so its starter's pid no longer matches.
-  return Boolean(parent) && command!.split(" ").includes(`cluster_name=${clusterName(Number(parent))}`);
+  if (!parent || !command!.split(" ").includes(`cluster_name=${clusterName(Number(parent))}`)) return null;
+  const password = await fs.readFile(path.join(dataDir, "postgres-password"), "utf8").catch(() => "");
+  return urlFor(password.trim(), Number(lines[3]), DATABASE);
 }
 
 function clusterName(ownerPid: number): string {

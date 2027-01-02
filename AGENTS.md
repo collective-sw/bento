@@ -1411,9 +1411,14 @@ database when Docker appears later.
 `bento serve` takes its port before it touches the database
 (`reservePort`), and the key file is written only after that, so a second
 one stops with "Bento is already running" and changes nothing of the first
-one's. One on another port with the same bundled Postgres is refused too
-(`embeddedPostgresInUse`), because starting that Postgres again stops it
-under the server using it. `bento remote setup` waits for the key its own
+one's. A database takes one server, whatever the port and data folder
+(`lockDatabase` in `server-lock.ts`: an advisory lock taken before the
+migrations, on a connection whose name carries the server's port and
+process id, which is how the refusal names it). Docker's database is the
+same one for every `--data-dir`. Only a CLI command that starts the stack
+for a moment goes beside a running server (`besideAnotherServer`). The
+bundled Postgres is asked first (`embeddedPostgresInUse`), because
+starting it again stops it under the server using it. `bento remote setup` waits for the key its own
 service writes, since another Bento can be the one answering on the port.
 
 The server names itself by the port it bound (`BETTER_AUTH_URL`, unless
