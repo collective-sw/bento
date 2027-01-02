@@ -14,8 +14,6 @@ ssh you@devbox
 
 Use an ordinary account, not root, because Claude Code refuses to run as root.
 
-> **It worked if** you are logged in and were not asked for a password. If you were, log out, run `ssh-copy-id you@devbox`, and try again.
-
 ## Step 2: Install Bento on the server
 
 ```bash
@@ -24,13 +22,13 @@ curl -fsSL https://usebento.ai/install.sh | sh
 
 If it prints a PATH instruction, follow it.
 
-> **It worked if** `bento --version` prints a version, such as `v0.3.27`.
+> **Verify:** `bento --version` prints a version, such as `v0.3.27`.
 
 ## Step 3: Sign in to your agents on the server
 
 Install each agent you want to use there and sign in. For example, run `claude` or `codex` and follow its prompts. Sign ins are not copied from your computer.
 
-> **It worked if** the agent answers a message in the server's terminal.
+> **Verify:** The agent answers a message in the server's terminal.
 
 ## Step 4: Start Bento on the server
 
@@ -42,13 +40,13 @@ Copy the access token it prints. It starts with `bnt_` and is shown only once.
 
 On a Mac, or Linux without systemd, `setup` also prints a command to start Bento. Run that command and leave it running.
 
-> **It worked if** `bento remote status` lists your agents as "signed in".
+> **Verify:** `bento remote status` lists your agents as "signed in".
 
 ## Step 5: Turn on beta features in the app
 
 On your computer, open **Settings → Local Bento**, turn on **Try beta and experimental features**, and press **Restart**.
 
-> **It worked if** **Settings → Server** now has a plus button.
+> **Verify:** **Settings → Server** now has a plus button.
 
 ## Step 6: Add the server in the app
 
@@ -56,7 +54,7 @@ In **Settings → Server**, press the plus. Enter the SSH address from step 1 an
 
 ![The Add a server form, with the SSH address and access token filled in](./images/server-add.png)
 
-> **It worked if** the server says **Connected**, its heartbeat is moving, and your agents are listed.
+> **Verify:** The server says **Connected**, its heartbeat is moving, and your agents are listed.
 
 ![A connected server in Settings, with its heartbeat and its agents](./images/server-connected.png)
 
@@ -66,7 +64,7 @@ Start a new session, choose the server in the **Machine** menu, and send a messa
 
 If the app says the server can't read your repository, press **Add key to GitHub**, paste the key on the page that opens, then press **Try again**. You do this once per server.
 
-> **It worked if** the agent answers and the line under the message box names your server.
+> **Verify:** The agent answers, and the line under the message box names your server.
 
 ## Update the server
 
@@ -79,12 +77,13 @@ bento remote setup
 
 If you gave `setup` options such as `--port` the first time, give them again. If you start Bento yourself, without systemd, stop it, run `bento update`, and start it again.
 
-> **It worked if** **Settings → Server** shows the new version with no warning under it.
+> **Verify:** **Settings → Server** shows the new version with no warning under it.
 
 ## Fix a problem
 
 | What you see | What to do |
 |---|---|
+| SSH asks for a password | Run `ssh-copy-id you@devbox` on your computer. The app needs SSH to connect without one. |
 | No plus in Settings → Server | Turn on beta features (step 5). |
 | "Bento is not answering on port 4400" | Run `bento remote setup` on the server. |
 | "Token refused", or you lost the token | Run `bento remote token --rotate` on the server. Remove the server in the app and add it again with the new token. |
