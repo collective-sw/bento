@@ -453,11 +453,12 @@ pub fn new_chat(s: &mut State) {
 
 /// Opens a thread in place of the thread list, or goes back to the list when it is the one open.
 pub fn open_thread(s: &mut State, id: &str) {
-    if thread_open(s) == Some(id) && !s.covered() {
+    if thread_open(s) == Some(id) && !s.covered() && s.chat.side.thread.is_open() {
         return close_thread(s);
     }
     s.chat.form = None;
     s.chat.drawer = Some(id.to_owned());
+    s.chat.side.thread.set_open(true);
     let machine = s.chat.machine.clone();
     crate::data::select_card_on(s, machine.as_deref(), id);
 }
@@ -476,6 +477,7 @@ pub fn thread_open(s: &State) -> Option<&str> {
 }
 
 fn open_brief(p: &mut PageState) {
+    p.side.list.set_open(true);
     if p.form.is_none() && let Some(chat) = p.chat.as_ref() {
         p.form = Some(Form { brief: true, ..Form::new(chat) });
         p.briefed = true;
@@ -517,8 +519,15 @@ pub fn keep_link(s: &mut State) {
     }
 }
 
+/// Brings the settings' panel on screen. True when it was hidden or covered.
+fn reveal_side(s: &mut State) -> bool {
+    let hidden = !s.chat.side.list.is_open();
+    s.chat.side.list.set_open(true);
+    crate::browser::uncover(s) || hidden
+}
+
 pub fn toggle_form(s: &mut State) {
-    if crate::browser::uncover(s) && s.chat.form.is_some() {
+    if reveal_side(s) && s.chat.form.is_some() {
         return;
     }
     s.chat.form = match (&s.chat.form, &s.chat.chat) {
@@ -529,7 +538,7 @@ pub fn toggle_form(s: &mut State) {
 
 pub fn toggle_settings(s: &mut State) {
     if s.chat.form.as_ref().is_some_and(|f| f.brief) {
-        if !crate::browser::uncover(s) {
+        if !reveal_side(s) {
             form_mut(s).brief = false;
         }
     } else {

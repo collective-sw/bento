@@ -580,6 +580,12 @@ pub(crate) fn open_on(s: &mut State, machine: Option<&str>, feature: &str) {
     s.conn.release(home(s), Some("run"));
     // What the reader shows came from the conversation being left.
     s.reader.close();
+    // The details show for each conversation opened; hiding them lasts while it stays open.
+    if s.screen == Screen::Project {
+        s.chat.side.list.set_open(true);
+    } else {
+        s.session_inspector.set_open(true);
+    }
     let mut open = Open::new(feature);
     open.machine = machine.map(str::to_owned);
     page!(s).open = Some(open);

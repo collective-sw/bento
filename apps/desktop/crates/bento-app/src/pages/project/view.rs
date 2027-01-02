@@ -1106,6 +1106,7 @@ pub fn toolbar(s: &State, _cx: &mut Cx<State>, _t: &Tokens, k: &Kit) -> Option<E
     }
     s.chat.chat.as_ref()?;
     let name = match (&s.chat.form, &s.chat.page.open) {
+        _ if !s.chat.side.list.is_open() => "Project settings",
         (Some(f), _) if f.brief => "Project settings",
         (Some(_), Some(_)) => "Show threads",
         (Some(_), None) => "Close project settings",
