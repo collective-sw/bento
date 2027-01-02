@@ -36,7 +36,20 @@ export async function runServe(options: CliOptions): Promise<void> {
   try {
     // Made before the server starts, which refuses remote access without one.
     const created = options.remote ? ensureRemoteToken(options.dataDir) : null;
-    const handle = await startEmbedded(options, (message) => emit("status", message));
+    const starting = startEmbedded(options, (message) => emit("status", message));
+    let stopping = false;
+    // From the first moment, so a stop while it starts still closes its database. A second Ctrl-C does not wait.
+    const shutdown = async () => {
+      if (stopping) process.exit(1);
+      stopping = true;
+      emit("stopping");
+      await starting.then((running) => running.stop()).catch(() => {});
+      process.exit(0);
+    };
+    process.on("SIGINT", () => void shutdown());
+    process.on("SIGTERM", () => void shutdown());
+    const handle = await starting;
+    if (stopping) return;
     emit("ready", handle.url);
     emit("sandbox", handle.sandbox);
     if (options.remote) {
@@ -44,14 +57,6 @@ export async function runServe(options: CliOptions): Promise<void> {
       if (created) for (const line of connectionLines(created, handle.port, options.host)) emit("status", line);
       else emit("status", tokenKeptLine());
     }
-
-    const shutdown = async () => {
-      emit("stopping");
-      await handle.stop().catch(() => {});
-      process.exit(0);
-    };
-    process.on("SIGINT", () => void shutdown());
-    process.on("SIGTERM", () => void shutdown());
 
     // Hold the process open; the server owns its own handles.
     await new Promise(() => {});

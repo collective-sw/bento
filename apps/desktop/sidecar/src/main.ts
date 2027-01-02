@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises";
 import type { Server } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { EmbeddedPostgres, RunningServer } from "@bento/server";
+import type { EmbeddedPostgres, RunningServer, ServerRecordHandle } from "@bento/server";
 import { readConfig, type SidecarConfig } from "./config.js";
 import { claimStdout } from "./protocol.js";
 import { ensureStateKey } from "./state-key.js";
@@ -13,11 +13,12 @@ const SHUTDOWN_LIMIT_MS = 12_000;
 let server: RunningServer | undefined;
 let listener: Server | undefined;
 let postgres: EmbeddedPostgres | undefined;
+let record: ServerRecordHandle | undefined;
 let starting: Promise<void> | undefined;
 let stopping = false;
 
 async function start(config: SidecarConfig): Promise<void> {
-  const { ensureEmbeddedPostgres, reservePort, startServer } = await import("@bento/server");
+  const { ensureEmbeddedPostgres, recordServer, reservePort, startServer } = await import("@bento/server");
   await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
 
   if (config.sandbox === "docker") await prepareDocker(config);
@@ -39,6 +40,15 @@ async function start(config: SidecarConfig): Promise<void> {
   listener = await reservePort(config.port, { orAnyFree: true });
   const address = listener.address();
   if (!address || typeof address === "string") throw new Error("Could not open the local server port.");
+  record = await recordServer({
+    port: address.port,
+    host: "127.0.0.1",
+    dataDir: config.dataDir,
+    startedBy: "app",
+    remote: false,
+    sandbox: config.sandbox,
+    database: postgres ? "own" : "given",
+  });
   const env: Record<string, string> = {
     BENTO_MODE: "local",
     BENTO_HOST: "127.0.0.1",
@@ -124,6 +134,7 @@ async function shutdown(reason: string, code: number): Promise<void> {
     await new Promise<void>((resolve) => listener!.close(() => resolve()));
   }
   await postgres?.stop().catch((err: unknown) => process.stderr.write(`postgres stop failed: ${String(err)}\n`));
+  record?.remove();
   clearTimeout(force);
   emit({ event: "stopped", code });
   process.exit(code);

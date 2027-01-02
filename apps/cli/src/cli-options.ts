@@ -7,7 +7,7 @@ import path from "node:path";
 export type Mode = "client" | "runner" | "local";
 
 /** "help" is what a bare `bento` runs. */
-export type Command = "help" | "serve" | "runner" | "login" | "update" | "uninstall" | "repos" | "agents" | "spend" | "sessions" | "mcp" | "swarm" | "remote";
+export type Command = "help" | "serve" | "status" | "stop" | "runner" | "login" | "update" | "uninstall" | "repos" | "agents" | "spend" | "sessions" | "mcp" | "swarm" | "remote";
 
 /** The port `bento serve --remote` and `bento remote setup` use unless told otherwise. */
 export const REMOTE_DEFAULT_PORT = 4400;
@@ -48,6 +48,8 @@ export interface CliOptions {
   token?: string;
   /** For `remote token`. */
   rotate: boolean;
+  /** For `stop`: every server, not just the one. */
+  all: boolean;
   quiet: boolean;
   help: boolean;
   version: boolean;
@@ -57,6 +59,8 @@ export const HELP = `bento - run a Bento server and its agents from the terminal
 
 Usage
   bento serve                              Run the server on this machine
+  bento status                             Show the servers running here
+  bento stop                               Stop the server running here
   bento runner --server <url>              Run a server's agents on this machine
   bento <command> [--server <url>]         Manage a project from a script
 
@@ -65,6 +69,14 @@ The Bento app is where you work with agents: https://usebento.ai/download
 Commands
   serve                Run the stack with no interface and print its URL, to
                        keep a server up on a machine you own.
+  status [--port <number>]
+                       Whether a Bento server is running on this machine, and
+                       for each one its address, how it was started, its
+                       process, version, and data folder. Exits 1 when none is.
+  stop [--port <number>] [--all]
+                       Stop it, and wait until it has. With several running,
+                       --port picks one and --all stops every one. Agents
+                       that are working are interrupted.
   runner --server <url>
                        Execute agent runs this server holds for this machine.
   update               Install the latest stable CLI release in place.
@@ -137,7 +149,8 @@ Options
                        machine with no Docker, one it runs from the data folder.
   --data-dir <path>    Where worktrees and state live (default ~/.bento)
   --port <number>      Port for the local server (default: any free port, or
-                       ${REMOTE_DEFAULT_PORT} with --remote)
+                       ${REMOTE_DEFAULT_PORT} with --remote). For status and stop, the server
+                       to show or stop.
   --host <address>     Address serve --remote binds (default 127.0.0.1)
   --token <token>      A remote server's access token, for login
   --share-agent-auth   Let agents use the Claude, Codex, Cursor, opencode,
@@ -207,6 +220,8 @@ export function parseCliOptions(argv: string[]): CliOptions {
   if (first && !first.startsWith("-")) {
     if (
       first !== "serve" &&
+      first !== "status" &&
+      first !== "stop" &&
       first !== "runner" &&
       first !== "login" &&
       first !== "update" &&
@@ -220,7 +235,7 @@ export function parseCliOptions(argv: string[]): CliOptions {
       first !== "remote"
     ) {
       throw new Error(
-        `unknown command "${first}". Use serve, runner, login, update, uninstall, repos, agents, spend, sessions, mcp, or remote.`,
+        `unknown command "${first}". Use serve, status, stop, runner, login, update, uninstall, repos, agents, spend, sessions, mcp, or remote.`,
       );
     }
     command = first;
@@ -275,6 +290,7 @@ export function parseCliOptions(argv: string[]): CliOptions {
       host: { type: "string" },
       token: { type: "string" },
       rotate: { type: "boolean" },
+      all: { type: "boolean" },
     },
     allowPositionals: false,
   });
@@ -300,6 +316,7 @@ export function parseCliOptions(argv: string[]): CliOptions {
   if (values.rotate && !(command === "remote" && positionals[0] === "token")) {
     throw new Error("--rotate applies to bento remote token");
   }
+  if (values.all && command !== "stop") throw new Error("--all applies to bento stop");
   if (command === "remote" && !["setup", "token", "status"].includes(positionals[0] ?? "")) {
     throw new Error("remote needs an action: bento remote setup, bento remote token, or bento remote status");
   }
@@ -350,6 +367,7 @@ export function parseCliOptions(argv: string[]): CliOptions {
     ...(values.host ? { host: values.host } : {}),
     ...(token ? { token } : {}),
     rotate: values.rotate ?? false,
+    all: values.all ?? false,
     positionals,
     quiet: values.quiet ?? false,
     help: values.help ?? false,

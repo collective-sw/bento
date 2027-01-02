@@ -8,13 +8,15 @@ import {
   embeddedPostgresInUse,
   ensureEmbeddedPostgres,
   ensureLocalPostgres,
+  recordServer,
   reservePort,
   ServerAlreadyRunningError,
   startServer,
   type RunningServer,
+  type ServerRecordHandle,
 } from "@bento/server";
 import type { CliOptions } from "./cli-options.js";
-import { remoteEnv, statusCommand } from "./remote.js";
+import { remoteEnv } from "./remote.js";
 import { cliVersion } from "./version.js";
 
 export interface EmbeddedHandle {
@@ -51,29 +53,43 @@ async function dockerAnswers(): Promise<boolean> {
   }
 }
 
+/** The address this machine reaches a server on, given the one it binds. */
+export function localUrl(port: number, host = "127.0.0.1"): string {
+  const reachable = host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "::1" : host;
+  return `http://${reachable.includes(":") ? `[${reachable}]` : reachable}:${port}`;
+}
+
+export type ServerAnswer = "running" | "starting" | "database down" | "another program" | "nothing";
+
+/** What answers at a server's address. The health route needs no token. */
+export async function askServer(base: string): Promise<ServerAnswer> {
+  let health: { ok?: unknown; mode?: unknown; starting?: unknown } | null;
+  try {
+    const res = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(5_000) });
+    health = await res.json().catch(() => null) as typeof health;
+  } catch {
+    return "nothing";
+  }
+  if (health?.starting === true) return "starting";
+  if (health?.mode !== undefined) return "running";
+  return health?.ok === false ? "database down" : "another program";
+}
+
 /** Why a taken port was taken, in words that say what to do about it. */
 export async function portTakenMessage(port: number, host = "127.0.0.1"): Promise<string> {
-  const reachable = host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "::1" : host;
-  const base = `http://${reachable.includes(":") ? `[${reachable}]` : reachable}:${port}`;
-  const health = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(5_000) })
-    .then((res) => res.json() as Promise<{ mode?: unknown; starting?: unknown } | null>)
-    .catch(() => null);
-  if (!health || (health.mode === undefined && health.starting !== true)) {
+  const base = localUrl(port, host);
+  const answer = await askServer(base);
+  if (answer === "another program" || answer === "nothing") {
     return `Port ${port} is in use by another program. Stop that program, or choose another port with --port.`;
   }
-  return `Bento is already ${health.starting ? "starting" : "running"} on ${base}, so there is no need to start it again. Check on it with: ${statusCommand(port)}`;
+  return `Bento is already ${answer === "starting" ? "starting" : "running"} on ${base}, so there is no need to start it again. See it with \`bento status\`, or stop it with \`bento stop\`.`;
 }
 
 /** What to do about a database another server holds. */
 export function databaseTakenMessage(error: ServerAlreadyRunningError): string {
   const { holder } = error;
   if (!holder) return `${error.message} Stop that one first.`;
-  return `${error.message} ${holder.local ? `To stop that one: ${stopCommand(holder)}` : `Stop that one on ${holder.host} first.`}`;
-}
-
-/** SIGTERM is the clean stop, for the systemd service too. */
-function stopCommand(server: { pid: number }): string {
-  return `kill ${server.pid}`;
+  return `${error.message} ${holder.local ? `To stop that one: bento stop --port ${holder.port}` : `Stop that one on ${holder.host} first.`}`;
 }
 
 /** Runs the whole stack inside the CLI process, bound to a loopback port. */
@@ -89,9 +105,21 @@ export async function startEmbedded(
     if ((err as NodeJS.ErrnoException).code === "EADDRINUSE") throw new Error(await portTakenMessage(options.port, options.host));
     throw new Error(`could not start the local server: ${(err as Error).message}`);
   }
+  const record =
+    options.command === "serve"
+      ? await recordServer({
+          port: (listener.address() as AddressInfo).port,
+          host: options.host ?? "127.0.0.1",
+          dataDir: path.resolve(options.dataDir),
+          startedBy: "serve",
+          remote: options.remote,
+          version: cliVersion(),
+        })
+      : undefined;
   try {
-    return await startOn(listener, options, onProgress);
+    return await startOn(listener, options, onProgress, record);
   } catch (err) {
+    record?.remove();
     listener.close();
     listener.closeAllConnections();
     throw err;
@@ -102,6 +130,7 @@ async function startOn(
   listener: Server,
   options: CliOptions,
   onProgress: (message: string) => void,
+  record?: ServerRecordHandle,
 ): Promise<EmbeddedHandle> {
   let databaseUrl = options.db;
   let sandbox = options.sandbox;
@@ -158,6 +187,7 @@ async function startOn(
     throw new Error(`could not start the local server: ${(err as Error).message}`);
   }
 
+  record?.update({ sandbox: server.sandboxDriver, database: options.db ? "given" : stopDatabase ? "own" : "docker" });
   onProgress("Ready.");
   return {
     url: server.url,
@@ -167,6 +197,7 @@ async function startOn(
     stop: async () => {
       await server.stop();
       await stopDatabase?.();
+      record?.remove();
     },
   };
 }

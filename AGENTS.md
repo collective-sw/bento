@@ -1421,6 +1421,15 @@ bundled Postgres is asked first (`embeddedPostgresInUse`), because
 starting it again stops it under the server using it. `bento remote setup` waits for the key its own
 service writes, since another Bento can be the one answering on the port.
 
+`bento status` and `bento stop` (`apps/cli/src/servers.ts`) find a server
+by the record it writes in `~/.bento/servers/<pid>.json` once it holds its
+port (`recordServer`, called by `bento serve` and the desktop sidecar),
+joined with what systemd says about `bento.service` and with whatever
+answers on the usual port. A record counts only while the process with
+that pid still has the command line it was written with, so a killed
+server leaves no ghost and `stop` never signals a stranger. A server the
+service runs is stopped through systemctl, and the app's is refused.
+
 The server names itself by the port it bound (`BETTER_AUTH_URL`, unless
 one was given), because a coordinator's thread commands and the model
 proxy are called at that address, and `bento serve --port` once left it
