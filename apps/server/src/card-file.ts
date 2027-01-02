@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { type FileHandle, lstat, open, realpath } from "node:fs/promises";
+import { type FileHandle, lstat, open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { AppContext } from "./context.js";
@@ -172,4 +172,22 @@ export async function readCardImage(ctx: AppContext, session: Card, asked: strin
     return mime ? { mime, bytes } : null;
   });
   return found?.read ?? null;
+}
+
+/**
+ * Where a terminal beside the card opens: its one repository's checkout, the
+ * workspace when it has several, and the project's own repository when the
+ * card has no checkout. Null when none of them is on this machine.
+ */
+export async function cardFolder(ctx: AppContext, session: Card): Promise<string | null> {
+  const repositories = await projectRepositories(ctx, session.projectId);
+  const workspace = ctx.worktrees.workspacePath(session.id);
+  const roots = await Promise.all(repositories.map((repository) => checkoutRoot(workspace, repository.name)));
+  const checkouts = roots.filter((root) => root !== null && root !== "gone");
+  if (checkouts.length > 0) return repositories.length === 1 ? checkouts[0]! : workspace;
+  for (const { localPath } of repositories) {
+    // The person's own path, which may be a link. Only a checkout is an agent's to replace with one.
+    if (await stat(localPath).then((found) => found.isDirectory(), () => false)) return localPath;
+  }
+  return null;
 }

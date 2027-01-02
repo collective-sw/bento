@@ -196,7 +196,7 @@ fn shell(s: &State, cx: &mut Cx<State>, t: &Tokens, k: &Kit, layer: &mut Vec<El>
         let open: fn(&mut State, &mut Tx) = |s, _| new_card::open(s);
         toolbar = toolbar.trailing(icons::key(&icons::PLUS, "New session", metal::KEY, t, Some(open)).key("new-card"));
     }
-    for item in trailing(s, pages::toolbar(s, cx, t, k), crate::browser::globe(s, t, k)) {
+    for item in trailing(s, pages::toolbar(s, cx, t, k), crate::browser::buttons(s, t, k)) {
         toolbar = toolbar.trailing(item);
     }
     let main = if s.projects.is_empty() && s.screen != Screen::Settings {
@@ -212,7 +212,7 @@ fn shell(s: &State, cx: &mut Cx<State>, t: &Tokens, k: &Kit, layer: &mut Vec<El>
     let (reading, browsing) = (s.reader.is_open(), s.browser.is_open());
     let side = match s.screen {
         _ if reading => Some(crate::reader::panel(s, t, k)),
-        _ if browsing => Some(crate::browser::panel(s, t, k)),
+        _ if browsing => Some(crate::browser::panel(s, t, k, layer)),
         Screen::Board if composing => None,
         Screen::Board => s.selected.as_deref().and_then(|id| s.card(id)).map(|_| inspector::inspector(s, t, k, layer)),
         _ => pages::inspector(s, cx, t, k, layer),
@@ -313,10 +313,11 @@ fn side_toggle(s: &State, k: &Kit) -> Option<El> {
     )
 }
 
-/// The page's toolbar item and the globe, in order: on a project the globe sits left of the settings gear.
-fn trailing<T>(s: &State, page: Option<T>, globe: Option<T>) -> Vec<T> {
-    let (first, second) = if s.screen == Screen::Project { (globe, page) } else { (page, globe) };
-    first.into_iter().chain(second).collect()
+/// The page's toolbar item and the browser panel's buttons, in order: on a project the panel's sit left of the settings gear.
+fn trailing<T>(s: &State, page: Option<T>, mut panel: Vec<T>) -> Vec<T> {
+    let at = if s.screen == Screen::Project { panel.len() } else { 0 };
+    panel.splice(at..at, page);
+    panel
 }
 
 #[cfg(test)]
@@ -336,7 +337,7 @@ mod tests {
             let s = scene(name);
             assert_eq!(s.screen, Screen::Project);
             assert!(!pages::project::workstreams::showing(&s.chat) && s.chat.chat.is_some(), "{name}: a workstream is open, so the gear shows");
-            assert_eq!(trailing(&s, Some("project-settings-toggle"), Some("browser-toggle")), ["browser-toggle", "project-settings-toggle"], "{name}");
+            assert_eq!(trailing(&s, Some("project-settings-toggle"), vec!["browser-toggle"]), ["browser-toggle", "project-settings-toggle"], "{name}");
         }
     }
 
@@ -344,14 +345,14 @@ mod tests {
     fn the_globe_stays_on_the_workstreams_list() {
         let s = scene("project/workstreams");
         assert!(pages::project::workstreams::showing(&s.chat), "the list shows no gear");
-        assert_eq!(trailing(&s, None, Some("browser-toggle")), ["browser-toggle"]);
+        assert_eq!(trailing(&s, None, vec!["browser-toggle"]), ["browser-toggle"]);
     }
 
     #[test]
     fn other_pages_keep_the_globe_last() {
         let mut s = scene("project/started-one");
         s.screen = Screen::Sessions;
-        assert_eq!(trailing(&s, Some("sessions-new"), Some("browser-toggle")), ["sessions-new", "browser-toggle"]);
+        assert_eq!(trailing(&s, Some("sessions-new"), vec!["browser-toggle"]), ["sessions-new", "browser-toggle"]);
     }
 
     #[test]

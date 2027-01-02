@@ -217,6 +217,12 @@ impl Client {
         self.get(&format!("/api/sessions/{}/file?path={}", encode(session_id), encode(path)))
     }
 
+    /// Where a terminal beside the card opens, on the server's machine. None when the card's
+    /// project has no folder there.
+    pub fn session_folder(&self, session_id: &str) -> Result<Option<String>> {
+        self.get::<CardFolder>(&format!("/api/sessions/{}/folder", encode(session_id))).map(|f| f.path)
+    }
+
     /// A picture in the card's work, by the path an agent wrote for it. 404 for anything that
     /// is not a PNG, JPEG, GIF or WebP inside the card's repositories.
     pub fn session_image(&self, session_id: &str, path: &str) -> Result<Vec<u8>> {

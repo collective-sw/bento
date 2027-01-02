@@ -31,6 +31,7 @@ serde_json = "1"
 scraper = { version = "0.24", default-features = false }
 tempfile = "3"
 url = "2"
+alacritty_terminal = "0.26.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Rune draws through Vulkan on Linux only when asked.

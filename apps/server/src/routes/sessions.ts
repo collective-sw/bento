@@ -65,7 +65,7 @@ import {
   type SessionPullRequestTarget,
 } from "../session-prs.js";
 import { collectSessionChanges } from "../session-changes.js";
-import { readCardFile, readCardImage } from "../card-file.js";
+import { cardFolder, readCardFile, readCardImage } from "../card-file.js";
 
 const createSession = z.object({
   projectId: z.string().uuid(),
@@ -864,6 +864,12 @@ export function sessionRoutes(ctx: AppContext) {
       const file = await readCardFile(ctx, session, c.req.query("path") ?? "");
       if (!file) return c.json({ error: "not found" }, 404);
       return c.json(file);
+    })
+    /** Where a terminal beside the card opens, on this machine. */
+    .get("/:id/folder", async (c) => {
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
+      return c.json({ path: await cardFolder(ctx, session) });
     })
     /**
      * A picture in the card's work, for a view's Image. Only the formats a

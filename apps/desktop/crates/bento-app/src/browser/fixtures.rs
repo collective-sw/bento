@@ -30,6 +30,13 @@ fn with_tabs(s: &mut State) {
     s.browser.set_open(true);
 }
 
+fn with_terminal(s: &mut State, terminal: fn(&State, &str) -> crate::terminal::Terminal) {
+    with_tabs(s);
+    let id = s.browser.new_id();
+    let terminal = terminal(s, &id);
+    s.browser.active = s.browser.add_terminal(id, terminal);
+}
+
 pub const SCENES: &[Scene] = &[
     ("browser", |s| {
         beside(s, "sessions");
@@ -48,13 +55,35 @@ pub const SCENES: &[Scene] = &[
         beside(s, "sessions");
         with_tabs(s);
         #[cfg(not(target_os = "macos"))]
-        s.browser.tabs[1].web.pretend(super::Shown { url: "http://localhost:3000/".into(), failure: Some("Could not connect to the server.".into()), ..Default::default() });
+        s.browser.tabs[1].page().expect("a page").web.pretend(super::Shown { url: "http://localhost:3000/".into(), failure: Some("Could not connect to the server.".into()), ..Default::default() });
         s.browser.show(1);
     }),
     ("browser/file", |s| {
         beside(s, "sessions");
         with_tabs(s);
         super::say_file(s, "https://a.test/report.zip");
+    }),
+    ("browser/terminal", |s| {
+        beside(s, "sessions");
+        with_terminal(s, crate::terminal::fixtures::working);
+    }),
+    ("browser/terminal-workstream", |s| {
+        beside(s, "project/started-one");
+        with_terminal(s, crate::terminal::fixtures::working);
+    }),
+    ("browser/terminal-light", |s| {
+        beside(s, "sessions");
+        s.settings.mode = crate::pages::settings::Mode::Light;
+        with_terminal(s, crate::terminal::fixtures::working);
+    }),
+    ("browser/terminal-lost", |s| {
+        beside(s, "sessions");
+        with_terminal(s, crate::terminal::fixtures::lost);
+    }),
+    ("browser/new-tab", |s| {
+        beside(s, "sessions");
+        with_terminal(s, crate::terminal::fixtures::working);
+        s.browser.choosing = true;
     }),
     ("browser/settings", |s| {
         beside(s, "settings/browser");
