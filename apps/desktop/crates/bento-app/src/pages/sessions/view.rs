@@ -672,7 +672,7 @@ fn place_line(s: &State, o: &Open, t: &Tokens) -> Option<El> {
 
 fn composer_bar(s: &State, o: &Open, agent: Option<El>, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
     let queues = o.run_active() && o.live_kind() != Some("steer");
-    let (placeholder, name) = if queues { ("Queue a message…", "Queue a message") } else { ("Send a message…", "Send a message") };
+    let (placeholder, name) = if queues { ("Queue a message…, / for agents", "Queue a message") } else { (crate::screens::parts::SEND_PLACEHOLDER, "Send a message") };
     let send = |s: &mut State, _: &mut Tx| super::send(s);
     // Stop and Send sit inside the field, at its bottom end; the editor wraps clear of them.
     let mut keys = row().gap(6.0).center_y();
