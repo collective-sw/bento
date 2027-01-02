@@ -76,7 +76,8 @@ fn a_drag_selects_and_typing_lets_go_of_it() {
     let mut terminal = running(&State::new(), "/");
     terminal.area = Some([600.0, 300.0]);
     terminal.type_in(b"PS1=; clear; printf 'one two\\n'\r".to_vec());
-    wait(&mut terminal, |t, _| on_screen(t).trim_start().starts_with("one two"));
+    // macOS's clear leaves the scrollback, which this reads too.
+    wait(&mut terminal, |t, _| on_screen(t).lines().any(|l| l.starts_with("one two")));
     let [w, h] = view::cell(1.0);
     let line = (0..SIZE.lines).find(|n| {
         let term = terminal.shell.as_ref().unwrap().term.lock();
