@@ -688,6 +688,11 @@ fn main() {
             DOCK.set(Some((window.clone(), 0)));
             let waker = handle.clone();
             handle.update(move |s, _| {
+                if std::env::var_os("BENTO_MAC_CHECK").is_some() {
+                    let (_, build) = pages::scenes().find(|(n, _)| *n == "sessions").unwrap();
+                    build(s);
+                    return;
+                }
                 data::start_once(s);
                 if s.updates.disabled().is_none() {
                     #[cfg(target_os = "linux")]
