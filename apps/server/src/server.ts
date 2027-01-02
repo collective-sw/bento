@@ -18,7 +18,7 @@ import {
 import { EventBus, recordedRunEvent } from "./events.js";
 import { loadEnv, remoteAccessEnabled, runSlots, type Env } from "./env.js";
 import { prepareLocalTools } from "./free-models.js";
-import { hasRemoteToken, remoteAccessFile, remoteAccessVerifier, writeLocalKey } from "./remote-access.js";
+import { hasRemoteToken, newLocalKey, remoteAccessFile, remoteAccessVerifier, writeLocalKey } from "./remote-access.js";
 import { registerJobs } from "./orchestrator/run-executor.js";
 import { releaseOwnedRuns } from "./orchestrator/run-ownership.js";
 import { refreshModelCatalog } from "./orchestrator/model-catalog.js";
@@ -110,6 +110,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
     );
 
     const artifacts = createArtifactStore(env);
+    const localKey = remoteAccessEnabled(env) ? newLocalKey() : null;
     const ctx: AppContext = {
       env,
       db,
@@ -124,9 +125,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
       liveInputs: new Map(),
       userId,
       draining: false,
-      ...(remoteAccessEnabled(env)
-        ? { remoteAccess: remoteAccessVerifier(env.BENTO_DATA_DIR, writeLocalKey(env.BENTO_DATA_DIR)) }
-        : {}),
+      ...(localKey ? { remoteAccess: remoteAccessVerifier(env.BENTO_DATA_DIR, localKey) } : {}),
       ...(options.version ? { version: options.version } : {}),
     };
     // A sandbox that cannot start here fails the boot, not every run after it.
@@ -178,6 +177,8 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
         );
         handle.once("error", reject);
       });
+
+    if (localKey) writeLocalKey(env.BENTO_DATA_DIR, localKey);
 
     // An agent on this machine reaches the server (thread commands, the model
     // proxy) at this address, and the default names a port nobody chose.

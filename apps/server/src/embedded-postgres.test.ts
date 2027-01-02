@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import pg from "pg";
-import { ensureEmbeddedPostgres } from "./embedded-postgres.js";
+import { embeddedPostgresInUse, ensureEmbeddedPostgres } from "./embedded-postgres.js";
 
 async function query(url: string, sql: string): Promise<pg.QueryResult> {
   const client = new pg.Client({ connectionString: url });
@@ -32,8 +32,10 @@ function alive(pid: number): boolean {
 test("embedded Postgres keeps its data across a clean stop and an orphaned server", { timeout: 180_000 }, async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "bento-embedded-pg-"));
   try {
+    assert.equal(await embeddedPostgresInUse(dataDir), false);
     const first = await ensureEmbeddedPostgres(dataDir);
     assert.equal(first.initialised, true);
+    assert.equal(await embeddedPostgresInUse(dataDir), true, "this process started it and is still here");
     assert.match(first.databaseUrl, /^postgres:\/\/postgres:[0-9a-f]+@127\.0\.0\.1:\d+\/app$/);
     await query(first.databaseUrl, "create table kept (v text); insert into kept values ('yes')");
     const version = await query(first.databaseUrl, "show server_version");
@@ -41,7 +43,7 @@ test("embedded Postgres keeps its data across a clean stop and an orphaned serve
     const listen = await query(first.databaseUrl, "show listen_addresses");
     assert.equal(listen.rows[0].listen_addresses, "127.0.0.1");
     await first.stop();
-    await first.stop();
+    assert.equal(await embeddedPostgresInUse(dataDir), false);
     await assert.rejects(fs.access(path.join(dataDir, "postgres", "postmaster.pid")));
 
     const second = await ensureEmbeddedPostgres(dataDir);

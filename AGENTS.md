@@ -1408,6 +1408,14 @@ was not given, the local process driver, and says so (`servePlan` in
 `apps/cli/src/embedded.ts`). A cluster it once made there stays the
 database when Docker appears later.
 
+`bento serve` takes its port before it touches the database
+(`reservePort`), and the key file is written only after that, so a second
+one stops with "Bento is already running" and changes nothing of the first
+one's. One on another port with the same bundled Postgres is refused too
+(`embeddedPostgresInUse`), because starting that Postgres again stops it
+under the server using it. `bento remote setup` waits for the key its own
+service writes, since another Bento can be the one answering on the port.
+
 The server names itself by the port it bound (`BETTER_AUTH_URL`, unless
 one was given), because a coordinator's thread commands and the model
 proxy are called at that address, and `bento serve --port` once left it

@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
-import { servePlan } from "./embedded.js";
+import { parseCliOptions } from "./cli-options.js";
+import { portTakenMessage, servePlan, startEmbedded } from "./embedded.js";
 
 const base = { sandbox: "docker" as const, sandboxChosen: false, dataDir: "/d" };
 
@@ -20,5 +26,41 @@ test("a sandbox someone chose is never swapped, and --db is always used", () => 
   assert.deepEqual(servePlan({ ...base, sandboxChosen: true, db: "postgres://x/app" }, false, false), {
     database: "given",
     sandbox: "docker",
+  });
+});
+
+async function answering(body: unknown, run: (port: number) => Promise<void>): Promise<void> {
+  const http = createServer((_req, res) => res.end(JSON.stringify(body)));
+  await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+  try {
+    await run((http.address() as AddressInfo).port);
+  } finally {
+    http.closeAllConnections();
+    await new Promise<void>((resolve) => http.close(() => resolve()));
+  }
+}
+
+test("a second server says Bento is already running, and leaves the first one's files alone", async () => {
+  const dataDir = mkdtempSync(path.join(tmpdir(), "bento-second-"));
+  const key = path.join(dataDir, "remote-local.key");
+  writeFileSync(key, "bnl_first\n");
+  await answering({ ok: true, mode: "local" }, async (port) => {
+    const options = parseCliOptions(["serve", "--remote", "--port", String(port), "--data-dir", dataDir]);
+    const said: string[] = [];
+    await assert.rejects(startEmbedded(options, (line) => said.push(line)), {
+      message: `Bento is already running on http://127.0.0.1:${port}, so there is no need to start it again. Check on it with: bento remote status --port ${port}`,
+    });
+    assert.deepEqual(said, [], "no database was started and no migration ran");
+  });
+  assert.equal(readFileSync(key, "utf8"), "bnl_first\n");
+  assert.deepEqual(readdirSync(dataDir), ["remote-local.key"]);
+});
+
+test("a taken port names a Bento that is still starting, or another program", async () => {
+  await answering({ ok: false, starting: true }, async (port) => {
+    assert.match(await portTakenMessage(port), /^Bento is already starting on /);
+  });
+  await answering({ hello: "world" }, async (port) => {
+    assert.match(await portTakenMessage(port, "0.0.0.0"), /in use by another program/);
   });
 });

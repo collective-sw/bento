@@ -81,19 +81,22 @@ function matches(storedHex: string, presented: string): boolean {
   return timingSafeEqual(Buffer.from(storedHex, "hex"), hashToken(presented));
 }
 
+export function newLocalKey(): string {
+  return `${LOCAL_KEY_PREFIX}${randomBytes(32).toString("base64url")}`;
+}
+
 /**
- * Writes this boot's local key. Reading it takes the same file access as
- * reading the server's data, so `bento remote status` needs no token.
+ * Saves a boot's local key, once that boot holds its port: written sooner, a
+ * second server that cannot start replaces the running one's key. Reading it
+ * takes the same file access as reading the server's data, so `bento remote status` needs no token.
  */
-export function writeLocalKey(dataDir: string): string {
-  const key = `${LOCAL_KEY_PREFIX}${randomBytes(32).toString("base64url")}`;
+export function writeLocalKey(dataDir: string, key: string): void {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const file = path.join(dataDir, LOCAL_KEY_FILE);
   const temp = `${file}.${process.pid}.tmp`;
   writeFileSync(temp, `${key}\n`, { mode: 0o600 });
   chmodSync(temp, 0o600);
   renameSync(temp, file);
-  return key;
 }
 
 export function readLocalKey(dataDir: string): string | null {

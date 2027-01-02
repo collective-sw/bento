@@ -1,9 +1,18 @@
 import { existsSync } from "node:fs";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { createDockerClient } from "@bento/sandbox";
-import { ensureEmbeddedPostgres, ensureLocalPostgres, startServer, type RunningServer } from "@bento/server";
+import {
+  embeddedPostgresInUse,
+  ensureEmbeddedPostgres,
+  ensureLocalPostgres,
+  reservePort,
+  startServer,
+  type RunningServer,
+} from "@bento/server";
 import type { CliOptions } from "./cli-options.js";
-import { remoteEnv } from "./remote.js";
+import { remoteEnv, statusCommand } from "./remote.js";
 import { cliVersion } from "./version.js";
 
 export interface EmbeddedHandle {
@@ -40,8 +49,43 @@ async function dockerAnswers(): Promise<boolean> {
   }
 }
 
+/** Why a taken port was taken, in words that say what to do about it. */
+export async function portTakenMessage(port: number, host = "127.0.0.1"): Promise<string> {
+  const reachable = host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "::1" : host;
+  const base = `http://${reachable.includes(":") ? `[${reachable}]` : reachable}:${port}`;
+  const health = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(5_000) })
+    .then((res) => res.json() as Promise<{ mode?: unknown; starting?: unknown } | null>)
+    .catch(() => null);
+  if (!health || (health.mode === undefined && health.starting !== true)) {
+    return `Port ${port} is in use by another program. Stop that program, or choose another port with --port.`;
+  }
+  return `Bento is already ${health.starting ? "starting" : "running"} on ${base}, so there is no need to start it again. Check on it with: ${statusCommand(port)}`;
+}
+
 /** Runs the whole stack inside the CLI process, bound to a loopback port. */
 export async function startEmbedded(
+  options: CliOptions,
+  onProgress: (message: string) => void,
+): Promise<EmbeddedHandle> {
+  // Before the database: a second server must stop here, having touched nothing of the first one's.
+  let listener: Server;
+  try {
+    listener = await reservePort(options.port, { host: options.host });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EADDRINUSE") throw new Error(await portTakenMessage(options.port, options.host));
+    throw new Error(`could not start the local server: ${(err as Error).message}`);
+  }
+  try {
+    return await startOn(listener, options, onProgress);
+  } catch (err) {
+    listener.close();
+    listener.closeAllConnections();
+    throw err;
+  }
+}
+
+async function startOn(
+  listener: Server,
   options: CliOptions,
   onProgress: (message: string) => void,
 ): Promise<EmbeddedHandle> {
@@ -57,6 +101,11 @@ export async function startEmbedded(
     if (plan.sandbox !== options.sandbox) onProgress(NO_DOCKER_AGENTS_NOTE);
     sandbox = plan.sandbox;
     if (plan.database === "own") {
+      if (await embeddedPostgresInUse(options.dataDir)) {
+        throw new Error(
+          `Bento is already running with the data in ${options.dataDir}. Stop it first, or give this one a folder of its own with --data-dir.`,
+        );
+      }
       onProgress("Starting the local database...");
       const postgres = await ensureEmbeddedPostgres(options.dataDir);
       databaseUrl = postgres.databaseUrl;
@@ -78,6 +127,7 @@ export async function startEmbedded(
     server = await startServer({
       migrate: true,
       quiet: true,
+      listener,
       version: cliVersion(),
       ...(options.shareAgentAuth !== undefined ? { initialShareAgentAuth: options.shareAgentAuth } : {}),
       env: {
@@ -85,7 +135,7 @@ export async function startEmbedded(
         DATABASE_URL: databaseUrl,
         BENTO_SANDBOX_DRIVER: sandbox,
         BENTO_DATA_DIR: options.dataDir,
-        PORT: String(options.port),
+        PORT: String((listener.address() as AddressInfo).port),
         ...remoteEnv(options),
         ...(options.host ? { BENTO_HOST: options.host } : {}),
       },

@@ -13,7 +13,7 @@ import {
   remoteConnectionString,
   rotateRemoteToken,
 } from "@bento/server/remote-access";
-import type { CliOptions } from "./cli-options.js";
+import { REMOTE_DEFAULT_PORT, type CliOptions } from "./cli-options.js";
 
 const run = promisify(execFile);
 
@@ -95,6 +95,8 @@ export function systemdUnit(command: string[], env: NodeJS.ProcessEnv = process.
     `Environment=${quoteSystemd(`PATH=${env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`)}`,
     "Restart=on-failure",
     "RestartSec=5",
+    // The stop signal goes to Bento alone: it still writes to the Postgres it runs, then stops that itself.
+    "KillMode=mixed",
     "",
     "[Install]",
     "WantedBy=default.target",
@@ -139,6 +141,54 @@ function printToken(options: CliOptions): void {
   console.log("An access token exists. It is shown only when it is made: run `bento remote token --rotate` for a new one.");
 }
 
+/** How long `setup` waits: a first start may download the database image. */
+const SERVICE_START_LIMIT_MS = 180_000;
+
+/** Waits until the service answers, gives up as soon as systemd says it ended. */
+export async function waitForService(
+  checks: { ready(): Promise<boolean>; failed(): Promise<boolean> },
+  limitMs = SERVICE_START_LIMIT_MS,
+  everyMs = 1_000,
+): Promise<"ready" | "failed" | "waiting"> {
+  const deadline = Date.now() + limitMs;
+  for (;;) {
+    if (await checks.ready()) return "ready";
+    if (await checks.failed()) return "failed";
+    if (Date.now() >= deadline) return "waiting";
+    await new Promise((resolve) => setTimeout(resolve, everyMs));
+  }
+}
+
+/**
+ * Each boot saves a new key once it holds the port, so a new key the port
+ * accepts is this service and not another Bento that was there before it.
+ */
+async function answersWithNewKey(options: CliOptions, previousKey: string | null): Promise<boolean> {
+  const key = readLocalKey(options.dataDir);
+  if (!key || key === previousKey) return false;
+  return fetch(`http://127.0.0.1:${options.port}/api/machine`, {
+    headers: { authorization: `Bearer ${key}` },
+    signal: AbortSignal.timeout(15_000),
+  }).then((res) => res.ok, () => false);
+}
+
+async function serviceFailed(): Promise<boolean> {
+  const { stdout } = await run("systemctl", ["--user", "show", SERVICE_NAME, "--property=ActiveState,SubState"]).catch(() => ({ stdout: "" }));
+  return /^ActiveState=failed$/m.test(stdout) || /^SubState=auto-restart/m.test(stdout);
+}
+
+async function serviceLog(since: number): Promise<string> {
+  const { stdout } = await run("journalctl", [`--user-unit=${SERVICE_NAME}`, "--since", `@${since}`, "-n", "15", "--no-pager", "-o", "cat"], {
+    timeout: 10_000,
+  }).catch(() => ({ stdout: "" }));
+  return stdout.trim() || `(nothing found. Try: journalctl --user-unit=${SERVICE_NAME})`;
+}
+
+/** The command that asks the server on this port what it is. */
+export function statusCommand(port: number): string {
+  return `bento remote status${port === REMOTE_DEFAULT_PORT ? "" : ` --port ${port}`}`;
+}
+
 async function setup(options: CliOptions): Promise<void> {
   const created = ensureRemoteToken(options.dataDir);
   const command = serveCommand(options);
@@ -150,10 +200,28 @@ async function setup(options: CliOptions): Promise<void> {
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, SERVICE_NAME), systemdUnit(command));
     await run("systemctl", ["--user", "daemon-reload"]);
-    await run("systemctl", ["--user", "enable", "--now", SERVICE_NAME]);
-    // A restart picks up a changed unit when the service was already running.
+    await run("systemctl", ["--user", "enable", SERVICE_NAME]);
+    const previousKey = readLocalKey(options.dataDir);
+    const since = Math.floor(Date.now() / 1000);
+    // Starts it, or picks up a changed unit when it was already running.
     await run("systemctl", ["--user", "restart", SERVICE_NAME]);
-    console.log(`Bento is running as the systemd user service ${SERVICE_NAME}, on 127.0.0.1:${options.port}.`);
+    console.log("Starting Bento. The first start can take a minute...");
+    const outcome = await waitForService({
+      ready: () => answersWithNewKey(options, previousKey),
+      failed: serviceFailed,
+    });
+    if (outcome === "ready") {
+      console.log(`Bento is running as the systemd user service ${SERVICE_NAME}, on 127.0.0.1:${options.port}.`);
+    } else {
+      process.exitCode = 1;
+      console.error(
+        outcome === "failed"
+          ? `Bento did not start. systemd keeps trying, as the user service ${SERVICE_NAME}. What it said:`
+          : `Bento has not answered on 127.0.0.1:${options.port} yet. What it said so far:`,
+      );
+      console.error(await serviceLog(since));
+      console.error(`Check on it with: ${statusCommand(options.port)}`);
+    }
     const user = os.userInfo().username;
     // Without this the service stops when the person logs out.
     const lingers = await run("loginctl", ["enable-linger", user], { timeout: 10_000 }).then(() => true, () => false);
@@ -195,6 +263,7 @@ async function printStatus(options: CliOptions): Promise<void> {
   } catch {
     throw new Error(`No Bento server answered on ${base}. Start one with \`bento serve --remote\` or \`bento remote setup\`.`);
   }
+  if (res.status === 503) throw new Error(`The server on ${base} is still starting. Try again in a moment.`);
   if (res.status === 401) {
     throw new Error(`The server on ${base} refused this machine's key. Is it using another --data-dir than ${options.dataDir}?`);
   }

@@ -81,6 +81,25 @@ export async function ensureEmbeddedPostgres(
   return { databaseUrl: urlFor(password, port, DATABASE), port, pid: proc.pid!, initialised, stop };
 }
 
+/**
+ * Whether a Bento that is still running owns the Postgres on this data folder.
+ * Starting another there stops the first one's, so a caller asks before it does.
+ */
+export async function embeddedPostgresInUse(dataDir: string): Promise<boolean> {
+  const contents = await fs.readFile(path.join(dataDir, "postgres", "postmaster.pid"), "utf8").catch(() => "");
+  const pid = Number(contents.split("\n")[0]);
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  const [parent, command] = await Promise.all(["ppid=", "args="].map((field) =>
+    execFileAsync("ps", ["-ww", "-p", String(pid), "-o", field]).then((r) => r.stdout.trim(), () => ""),
+  ));
+  // An orphan was handed to another parent, so its starter's pid no longer matches.
+  return Boolean(parent) && command!.split(" ").includes(`cluster_name=${clusterName(Number(parent))}`);
+}
+
+function clusterName(ownerPid: number): string {
+  return `bento-${ownerPid}`;
+}
+
 interface Account {
   uid: number;
   gid: number;
@@ -240,6 +259,7 @@ async function startPostgres(bin: string, pgdata: string, port: number, log: (li
     // Postgres.
     "-c", "unix_socket_directories=",
     "-c", "lc_messages=C",
+    "-c", `cluster_name=${clusterName(process.pid)}`,
   ], { stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...process.env, LC_ALL: "C" }, ...as(account) });
   let output = "";
   const onData = (chunk: Buffer) => {
