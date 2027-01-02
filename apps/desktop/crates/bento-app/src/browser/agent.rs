@@ -6,7 +6,7 @@ use bento_client::{BrowserAnswer, BrowserCommand, BrowserDone, BrowserRequest, C
 use std::time::Instant;
 
 use super::web_view::{Shown, WebView};
-use super::{Msg, Tab, is_web};
+use super::{Msg, Page, is_web};
 use crate::state::{Screen, State, WinId};
 
 /// Follows what agents ask of this server's browser.
@@ -25,9 +25,11 @@ pub fn asked(s: &mut State, request: BrowserRequest) {
     let reply = move |answer: BrowserAnswer| send(&client, id, answer);
     let back = s.window();
     if let Some(index) = tab(s, &session_id, matches!(command, BrowserCommand::Open { .. })) {
-        match (command == BrowserCommand::Back).then(|| leave_window(s, index)).flatten() {
-            Some(opener) => reply(Ok(done(s.browser.tabs[opener].web.shown()))),
-            None => carry_out(&mut s.browser.tabs[index], command, reply),
+        let at = (command == BrowserCommand::Back).then(|| leave_window(s, index)).flatten();
+        match (at, s.browser.tabs[at.unwrap_or(index)].page_mut()) {
+            (Some(_), Some(opener)) => reply(Ok(done(opener.web.shown()))),
+            (None, Some(page)) => carry_out(page, command, reply),
+            (_, None) => reply(Ok(BrowserDone::default())),
         }
     } else {
         reply(Ok(BrowserDone::default()));
@@ -38,7 +40,8 @@ pub fn asked(s: &mut State, request: BrowserRequest) {
 /// Back in a window's first page closes the window. Answers with the tab that opened it.
 fn leave_window(s: &mut State, index: usize) -> Option<usize> {
     let tab = &s.browser.tabs[index];
-    let (id, opener) = (tab.id.clone(), tab.opener.clone().filter(|_| !tab.web.shown().can_back)?);
+    let page = tab.page()?;
+    let (id, opener) = (tab.id.clone(), page.opener.clone().filter(|_| !page.web.shown().can_back)?);
     s.browser.position(&opener)?;
     s.browser.close_tab(&id);
     s.browser.position(&opener)
@@ -50,8 +53,8 @@ fn send(client: &Client, id: String, answer: BrowserAnswer) {
     std::thread::spawn(move || client.answer_browser(&id, &answer));
 }
 
-fn carry_out(tab: &mut Tab, command: BrowserCommand, reply: impl FnOnce(BrowserAnswer) + 'static) {
-    let web = &tab.web;
+fn carry_out(page: &mut Page, command: BrowserCommand, reply: impl FnOnce(BrowserAnswer) + 'static) {
+    let web = &page.web;
     match command {
         BrowserCommand::Open { url } if !is_web(&url) => reply(Err("Only http and https addresses open here.".into())),
         BrowserCommand::Open { url } => {
@@ -65,7 +68,7 @@ fn carry_out(tab: &mut Tab, command: BrowserCommand, reply: impl FnOnce(BrowserA
             web.back();
             reply(Ok(done(web.shown())));
         }
-        BrowserCommand::State => reply(match tab.note.take().or_else(|| web.take_failure().map(|why| format!("The page did not open: {why}"))) {
+        BrowserCommand::State => reply(match page.note.take().or_else(|| web.take_failure().map(|why| format!("The page did not open: {why}"))) {
             Some(why) => Err(why),
             None => Ok(done(web.shown())),
         }),
@@ -80,7 +83,7 @@ fn done(shown: Shown) -> BrowserDone {
 
 /// The conversation's tab, in whichever window has it, which it enters. `open` makes one when there is none.
 fn tab(s: &mut State, session: &str, open: bool) -> Option<usize> {
-    let theirs = |s: &State| s.browser.tabs.iter().rposition(|t| t.session.as_deref() == Some(session));
+    let theirs = |s: &State| s.browser.tabs.iter().rposition(|t| t.session() == Some(session));
     let windows = s.windows();
     if let Some(window) = first(s, &windows, |s| theirs(s).is_some()) {
         s.enter(window);
@@ -89,7 +92,9 @@ fn tab(s: &mut State, session: &str, open: bool) -> Option<usize> {
         let unseen = !s.browser.on_screen(index);
         let tab = &mut s.browser.tabs[index];
         tab.unseen |= unseen;
-        tab.worked = Instant::now();
+        if let Some(page) = tab.page_mut() {
+            page.worked = Instant::now();
+        }
         return Some(index);
     }
     if !open {
@@ -143,20 +148,20 @@ mod tests {
     fn an_agent_goes_on_in_the_page_that_opened_a_closed_window() {
         let mut s = State::new();
         tab(&mut s, "a", true);
-        s.browser.tabs[0].web.load("https://a.test/");
-        s.browser.tabs[0].web.pretend_opened(WebView::new());
+        s.browser.at(0).web.load("https://a.test/");
+        s.browser.at(0).web.pretend_opened(WebView::new());
         let popup = tab(&mut s, "a", false).unwrap();
         assert_eq!(popup, 1, "the window is worked first");
         assert_eq!(leave_window(&mut s, popup), Some(0), "back leaves it");
-        s.browser.tabs[0].web.pretend_opened(WebView::new());
+        s.browser.at(0).web.pretend_opened(WebView::new());
         tab(&mut s, "a", false);
-        s.browser.tabs[1].web.pretend_closed();
+        s.browser.at(1).web.pretend_closed();
         assert_eq!(tab(&mut s, "a", false), Some(0), "and so does the page closing itself");
-        s.browser.tabs[0].web.pretend_opened(WebView::new());
+        s.browser.at(0).web.pretend_opened(WebView::new());
         s.browser.catch_up();
-        s.browser.tabs[1].web.pretend_file("https://a.test/x.zip");
+        s.browser.at(1).web.pretend_file("https://a.test/x.zip");
         assert_eq!(tab(&mut s, "a", false), Some(0), "a window for a file goes");
-        assert!(s.browser.tabs[0].note.as_deref().is_some_and(|n| n.contains("x.zip")));
+        assert!(s.browser.at(0).note.as_deref().is_some_and(|n| n.contains("x.zip")));
     }
 
     #[test]

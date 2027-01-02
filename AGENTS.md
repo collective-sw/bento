@@ -1653,6 +1653,21 @@ responder commands WebKit offers around a key a page did not use, so a page sits
 `PageShell`, without which no ⌘ key (copy, paste) reaches the menus. Cookies are imported by the
 app when the person asks, and never through the server, so no agent can ask.
 
+## A terminal is a tab of the browser panel, and the app runs its shell
+
+The browser panel holds two kinds of tab (`browser::Kind`): a page, and a
+terminal (`apps/desktop/crates/bento-app/src/terminal`). Terminals work on
+Linux too, where there is no page. The shell is the app's own child on a
+pseudo terminal, or `ssh` for a conversation on a machine added over SSH; the
+server only says which folder a session works in
+(`GET /api/sessions/:id/folder`). So a terminal is never a way for the server
+or an agent to run a command, and it must stay that way: no route, tool or
+page may type into one. A program may set the clipboard but never read it.
+Each tab's element has a key of its own, because one shared key is neither
+laid out nor focused again when another tab takes its place. Closing a tab
+hangs up on the shell and on the program in front of it; hiding the panel
+ends nothing.
+
 ## Verify against something real before calling it done
 
 Type checks and green tests have repeatedly agreed with each other while

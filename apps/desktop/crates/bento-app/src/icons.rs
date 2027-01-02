@@ -49,6 +49,7 @@ glyph!(SEARCH, "bento-search", r#"<circle cx="7" cy="7" r="4" stroke="currentCol
 glyph!(ATTACH, "bento-attach", r#"<g stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"><circle cx="8" cy="8" r="6"/><path d="M8 5.2V10.8M5.2 8H10.8"/></g>"#);
 
 glyph!(GLOBE, "bento-globe", r#"<g stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"><circle cx="8" cy="8" r="6"/><path d="M2.2 8H13.8M8 2C10 4 10.6 6 10.6 8C10.6 10 10 12 8 14C6 12 5.4 10 5.4 8C5.4 6 6 4 8 2Z"/></g>"#);
+glyph!(TERMINAL, "bento-terminal", r#"<g stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"><rect x="2" y="2.75" width="12" height="10.5" rx="2"/><path d="M4.9 6L7 8L4.9 10M8.6 10.25H11.1"/></g>"#);
 glyph!(POINTER, "bento-pointer", r#"<path d="M3.2 3.2L13.2 6.9L8.9 8.9L6.9 13.2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" fill="none"/>"#);
 glyph!(FORWARD, "bento-forward", r#"<path d="M3 8H12.5M8.5 4L12.5 8L8.5 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
 glyph!(IMAGE, "bento-image", r#"<g stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"><rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.6"/><circle cx="5.75" cy="6.25" r="1.1"/><path d="M2.6 12.6L7.4 8.2C7.9 7.8 8.6 7.8 9.1 8.2L13.6 12.2"/></g>"#);

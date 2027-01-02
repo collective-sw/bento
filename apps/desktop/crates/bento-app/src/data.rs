@@ -47,6 +47,7 @@ pub enum Msg {
     Backdrop(crate::backdrop::Msg),
     BrowserUse(crate::browser_use::Msg),
     Browser(crate::browser::Msg),
+    Terminal(crate::terminal::Msg),
     Restarted(u64),
     Machines(crate::machines::Msg),
     Placement(crate::placement::Msg),
@@ -103,6 +104,12 @@ impl From<crate::reader::Msg> for Msg {
 impl From<crate::browser::Msg> for Msg {
     fn from(m: crate::browser::Msg) -> Msg {
         Msg::Browser(m)
+    }
+}
+
+impl From<crate::terminal::Msg> for Msg {
+    fn from(m: crate::terminal::Msg) -> Msg {
+        Msg::Terminal(m)
     }
 }
 
@@ -177,6 +184,11 @@ impl Bus {
 
     pub fn send(&self, m: impl Into<Msg>) {
         let _ = self.tx.send((self.window(), m.into()));
+        self.wake();
+    }
+
+    /// Has the app look at what changed, for news that does not come as a message.
+    pub fn wake(&self) {
         if let Some(w) = self.waker.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             w();
         }
@@ -895,6 +907,7 @@ pub(crate) fn apply(s: &mut State, m: Msg) {
         Msg::Reader(m) => crate::reader::apply(s, m),
         Msg::UsageSummary { until, result } => crate::telemetry::summarized(until, result),
         Msg::Browser(m) => crate::browser::apply(s, m),
+        Msg::Terminal(m) => crate::terminal::apply(s, m),
         Msg::BrowserUse(m) => crate::browser_use::apply(s, m),
         Msg::Backdrop(m) => crate::backdrop::apply(s, m),
         Msg::Onboarding(m) => crate::screens::onboarding::apply(s, m),

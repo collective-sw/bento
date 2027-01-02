@@ -338,6 +338,12 @@ pub struct AgentProfile {
     pub skill: Option<String>,
 }
 
+/// Where a card's work is (`GET /api/sessions/:id/folder`).
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct CardFolder {
+    pub path: Option<String>,
+}
+
 /// A text file of a card's work (`GET /api/sessions/:id/file`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]

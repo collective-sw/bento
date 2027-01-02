@@ -1,6 +1,7 @@
-//! The browser panel: a thin browser that takes the side pane's place. Links
-//! in the app open here, and an agent given Bento's browser works a tab of
-//! its own in it. Each window has its own tabs.
+//! The browser panel, which takes the side pane's place: a thin browser, with
+//! terminals in tabs beside its pages. Links in the app open here, and an
+//! agent given Bento's browser works a tab of its own in it. Each window has
+//! its own tabs.
 
 mod agent;
 #[cfg(any(test, target_os = "macos"))]
@@ -17,6 +18,7 @@ use rune_kit::Kit;
 use rune_kit::shell::PaneState;
 
 use crate::state::State;
+use crate::terminal::{Beside, Seen, Terminal};
 use crate::theme::Tokens;
 pub use agent::start;
 use bento_client::BrowserRequest;
@@ -36,18 +38,29 @@ pub struct Browser {
     active: usize,
     address: TextEdit,
     next_tab: u64,
+    /// The new tab button's menu is open.
+    choosing: bool,
     /// Files the pages pointed at, which the person has not been told of.
     files: Vec<String>,
 }
 
 struct Tab {
     id: String,
-    /// The conversation whose agent works this tab.
+    /// An agent worked it, or its terminal rang, and the person has not looked since.
+    unseen: bool,
+    kind: Kind,
+}
+
+enum Kind {
+    Page(Page),
+    Terminal(Box<Terminal>),
+}
+
+struct Page {
+    /// The conversation whose agent works this page.
     session: Option<String>,
     /// The tab whose page opened this one.
     opener: Option<String>,
-    /// An agent worked it and the person has not looked since.
-    unseen: bool,
     worked: Instant,
     /// What the agent is told next about this tab.
     note: Option<String>,
@@ -56,11 +69,46 @@ struct Tab {
     shown: Shown,
 }
 
+impl Tab {
+    fn page(&self) -> Option<&Page> {
+        match &self.kind {
+            Kind::Page(page) => Some(page),
+            Kind::Terminal(_) => None,
+        }
+    }
+
+    fn page_mut(&mut self) -> Option<&mut Page> {
+        match &mut self.kind {
+            Kind::Page(page) => Some(page),
+            Kind::Terminal(_) => None,
+        }
+    }
+
+    fn terminal(&self) -> Option<&Terminal> {
+        match &self.kind {
+            Kind::Terminal(terminal) => Some(terminal),
+            Kind::Page(_) => None,
+        }
+    }
+
+    fn terminal_mut(&mut self) -> Option<&mut Terminal> {
+        match &mut self.kind {
+            Kind::Terminal(terminal) => Some(terminal),
+            Kind::Page(_) => None,
+        }
+    }
+
+    /// Whose agent works it.
+    fn session(&self) -> Option<&str> {
+        self.page()?.session.as_deref()
+    }
+}
+
 impl Default for Browser {
     fn default() -> Browser {
         let mut pane = PaneState::new(620.0).range(360.0, 1200.0);
         pane.set_open(false);
-        Browser { pane, tabs: Vec::new(), active: 0, address: TextEdit::new(""), next_tab: 0, files: Vec::new() }
+        Browser { pane, tabs: Vec::new(), active: 0, address: TextEdit::new(""), next_tab: 0, choosing: false, files: Vec::new() }
     }
 }
 
@@ -103,22 +151,53 @@ impl Browser {
         self.tabs.get(self.active)
     }
 
-    /// Adds a tab, without showing it.
-    fn add(&mut self, web: WebView, session: Option<String>) -> usize {
+    /// The page in front, when it is not a terminal.
+    fn page(&self) -> Option<&Page> {
+        self.tab()?.page()
+    }
+
+    /// The terminal in front.
+    pub fn front_terminal(&mut self) -> Option<&mut Terminal> {
+        self.tabs.get_mut(self.active)?.terminal_mut()
+    }
+
+    pub fn terminal(&mut self, id: &str) -> Option<&mut Terminal> {
+        self.tabs.iter_mut().find(|t| t.id == id)?.terminal_mut()
+    }
+
+    fn new_id(&mut self) -> String {
         self.next_tab += 1;
-        let id = format!("tab-{}", self.next_tab);
-        self.tabs.push(Tab { id, session, opener: None, unseen: false, worked: Instant::now(), note: None, web, slot: NativeView::new(), shown: Shown::default() });
+        format!("tab-{}", self.next_tab)
+    }
+
+    /// Adds a page's tab, without showing it.
+    fn add(&mut self, web: WebView, session: Option<String>) -> usize {
+        let id = self.new_id();
+        let page = Page { session, opener: None, worked: Instant::now(), note: None, web, slot: NativeView::new(), shown: Shown::default() };
+        self.tabs.push(Tab { id, unseen: false, kind: Kind::Page(page) });
+        self.tabs.len() - 1
+    }
+
+    fn add_terminal(&mut self, id: String, terminal: Terminal) -> usize {
+        self.tabs.push(Tab { id, unseen: false, kind: Kind::Terminal(Box::new(terminal)) });
         self.tabs.len() - 1
     }
 
     fn show(&mut self, index: usize) {
         self.active = index;
-        if let Some(tab) = self.tabs.get_mut(index) {
-            tab.unseen = false;
-            tab.shown = tab.web.shown();
-            self.address = TextEdit::new(&tab.shown.url);
-            // An agent's tab opens blank for a moment, while the person may be typing in the composer.
-            self.address.focused = tab.session.is_none() && tab.shown.url.is_empty();
+        let Some(tab) = self.tabs.get_mut(index) else { return };
+        tab.unseen = false;
+        match &mut tab.kind {
+            Kind::Page(page) => {
+                page.shown = page.web.shown();
+                self.address = TextEdit::new(&page.shown.url);
+                // An agent's tab opens blank for a moment, while the person may be typing in the composer.
+                self.address.focused = page.session.is_none() && page.shown.url.is_empty();
+            }
+            Kind::Terminal(terminal) => {
+                self.address.focused = false;
+                terminal.take_keyboard();
+            }
         }
     }
 
@@ -152,7 +231,7 @@ impl Browser {
         } else if index < self.active {
             self.active -= 1;
         } else if index == self.active {
-            let opener = closed.opener.and_then(|o| self.position(&o));
+            let opener = closed.page().and_then(|p| self.position(p.opener.as_deref()?));
             self.show(opener.unwrap_or(index.min(self.tabs.len() - 1)));
         }
     }
@@ -169,17 +248,20 @@ impl Browser {
     fn catch_up(&mut self) -> bool {
         let (mut opened, mut closed, mut files) = (Vec::new(), Vec::new(), Vec::new());
         for (n, tab) in self.tabs.iter().enumerate() {
-            opened.extend(tab.web.take_opened().into_iter().map(|web| (web, tab.session.clone(), tab.id.clone(), n == self.active)));
-            if tab.web.take_closed() {
+            let Some(page) = tab.page() else { continue };
+            opened.extend(page.web.take_opened().into_iter().map(|web| (web, page.session.clone(), tab.id.clone(), n == self.active)));
+            if page.web.take_closed() {
                 closed.push(tab.id.clone());
             }
-            files.extend(tab.web.take_file().map(|url| (tab.id.clone(), url)));
+            files.extend(page.web.take_file().map(|url| (tab.id.clone(), url)));
         }
         let changed = !(opened.is_empty() && closed.is_empty() && files.is_empty());
         for (web, session, opener, in_front) in opened {
             let agents = session.is_some();
             let index = self.add(web, session);
-            self.tabs[index].opener = Some(opener);
+            if let Some(page) = self.tabs[index].page_mut() {
+                page.opener = Some(opener);
+            }
             // A tab the person is not looking at does not take their place.
             if in_front && self.is_open() {
                 self.show(index);
@@ -198,10 +280,10 @@ impl Browser {
 
     fn point_at_file(&mut self, id: &str, url: String) {
         let Some(index) = self.position(id) else { return };
-        let tab = &self.tabs[index];
-        let at = tab.web.shown().url;
+        let Some(page) = self.tabs[index].page() else { return };
+        let at = page.web.shown().url;
         // A window opened only for the file has nothing to show.
-        let told = match tab.opener.as_deref().and_then(|o| self.position(o)) {
+        let told = match page.opener.as_deref().and_then(|o| self.position(o)) {
             Some(opener) if at.is_empty() || at == url => {
                 let opener = self.tabs[opener].id.clone();
                 self.close_tab(id);
@@ -209,10 +291,10 @@ impl Browser {
             }
             _ => Some(index),
         };
-        if let Some(tab) = told.and_then(|n| self.tabs.get_mut(n))
-            && tab.session.is_some()
+        if let Some(page) = told.and_then(|n| self.tabs.get_mut(n)?.page_mut())
+            && page.session.is_some()
         {
-            tab.note = Some(format!("That is a file to download, which this browser does not do: {url}"));
+            page.note = Some(format!("That is a file to download, which this browser does not do: {url}"));
         }
         if !self.files.contains(&url) {
             self.files.push(url);
@@ -222,33 +304,74 @@ impl Browser {
     /// Lets go of conversations' tabs that no agent has worked for a while.
     fn drop_idle(&mut self) {
         let front = self.tab().map(|t| t.id.clone());
-        self.tabs.retain(|t| t.session.is_none() || t.worked.elapsed() < IDLE_TAB || Some(&t.id) == front.as_ref());
+        let idle = |t: &Tab| t.page().is_some_and(|p| p.session.is_some() && p.worked.elapsed() >= IDLE_TAB);
+        self.tabs.retain(|t| !idle(t) || Some(&t.id) == front.as_ref());
         self.active = front.and_then(|id| self.position(&id)).unwrap_or(0);
     }
 
     /// Opens an address in a tab of the person's: the blank one in front, or a new one.
     fn open(&mut self, url: &str) {
-        if !self.tab().is_some_and(|t| t.session.is_none() && t.web.shown().url.is_empty()) {
+        if !self.page().is_some_and(|p| p.session.is_none() && p.web.shown().url.is_empty()) {
             let index = self.add(WebView::new(), None);
             self.active = index;
         }
-        self.tabs[self.active].web.load(url);
+        if let Some(page) = self.page() {
+            page.web.load(url);
+        }
         self.set_open(true);
     }
 
     fn agent_waiting_to_be_seen(&self) -> bool {
-        !self.is_open() && self.tabs.iter().any(|t| t.unseen)
+        !self.is_open() && self.tabs.iter().any(|t| t.unseen && t.page().is_some())
+    }
+
+    /// Brings the tab in front that `is` picks: the one there already, else the newest. False when there is none.
+    fn bring(&mut self, is: impl Fn(&Tab) -> bool) -> bool {
+        let found = if self.tab().is_some_and(&is) { Some(self.active) } else { self.tabs.iter().rposition(is) };
+        self.active = found.unwrap_or(self.active);
+        found.is_some()
     }
 }
 
+/// Whether the panel is what the side pane's place shows, with a tab in front that `is` picks.
+fn in_front(s: &State, is: impl Fn(&Tab) -> bool) -> bool {
+    s.browser.is_open() && !s.reader.is_open() && s.browser.tab().is_some_and(is)
+}
+
+/// The globe: shows a page, or closes the panel when one is in front.
 pub fn toggle(s: &mut State) {
-    // The reader has the pane's place first, so the globe shows the browser from under it.
-    let open = !s.browser.is_open() || s.reader.is_open();
-    s.reader.close();
-    s.browser.set_open(open);
-    if open {
-        import::offer(s);
+    if in_front(s, |t| t.page().is_some()) {
+        return s.browser.set_open(false);
     }
+    s.reader.close();
+    if !s.browser.bring(|t| t.page().is_some()) {
+        s.browser.new_tab();
+    }
+    s.browser.set_open(true);
+    import::offer(s);
+}
+
+/// The terminal button: shows the terminal of the conversation on screen, opening one when it
+/// has none, or closes the panel when a terminal is in front. Its programs run on.
+pub fn toggle_terminal(s: &mut State) {
+    if in_front(s, |t| t.terminal().is_some()) {
+        return s.browser.set_open(false);
+    }
+    let beside = Beside::now(s);
+    if !s.browser.bring(|t| t.terminal().is_some_and(|t| t.beside == beside)) {
+        return new_terminal(s);
+    }
+    s.reader.close();
+    s.browser.set_open(true);
+}
+
+/// Opens a terminal tab beside what is on screen.
+pub fn new_terminal(s: &mut State) {
+    let id = s.browser.new_id();
+    let terminal = Terminal::beside(s, &id);
+    s.reader.close();
+    s.browser.active = s.browser.add_terminal(id, terminal);
+    s.browser.set_open(true);
 }
 
 /// Shows the side pane the browser covers. True when it was covered.
@@ -319,7 +442,7 @@ fn with_open_outside(menu: PopupMenu) -> PopupMenu {
     })
 }
 
-fn is_web(url: &str) -> bool {
+pub fn is_web(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
 }
 
@@ -347,8 +470,8 @@ fn address(text: &str) -> Option<String> {
 
 fn go(s: &mut State) {
     let Some(url) = address(&s.browser.address.text) else { return };
-    if let Some(tab) = s.browser.tab() {
-        tab.web.load(&url);
+    if let Some(page) = s.browser.page() {
+        page.web.load(&url);
         s.browser.address = TextEdit::new(&url);
     }
 }
@@ -359,23 +482,53 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     for url in std::mem::take(&mut s.browser.files) {
         say_file(s, &url);
     }
+    changed |= poll_terminals(s, tx);
     let b = &mut s.browser;
     let open = b.is_open();
+    let mut wait = None;
     for (n, tab) in b.tabs.iter_mut().enumerate() {
-        let shown = tab.web.shown();
+        let Kind::Page(page) = &mut tab.kind else { continue };
+        let shown = page.web.shown();
         if n == b.active && open {
-            tab.web.attach(&tab.slot);
+            page.web.attach(&page.slot);
             // A tab a page opened is blank at first, with the field focused and nothing typed in it yet.
-            if shown.url != tab.shown.url && (!b.address.focused || (tab.shown.url.is_empty() && b.address.text.is_empty())) {
+            if shown.url != page.shown.url && (!b.address.focused || (page.shown.url.is_empty() && b.address.text.is_empty())) {
                 b.address = TextEdit::new(&shown.url);
             }
         }
-        changed |= shown != tab.shown;
-        tab.shown = shown;
+        changed |= shown != page.shown;
+        page.shown = shown;
+        let look = if page.shown.loading { LOOK_LOADING } else { LOOK_IDLE };
+        wait = Some(wait.map_or(look, |w: f64| w.min(look)));
     }
-    if open {
-        let loading = b.tabs.iter().any(|t| t.shown.loading);
-        tx.wake_after(Duration::from_secs_f64(if loading { LOOK_LOADING } else { LOOK_IDLE }));
+    if open && let Some(wait) = wait {
+        tx.wake_after(Duration::from_secs_f64(wait));
+    }
+    changed
+}
+
+/// Takes in what the terminals' programs did, and closes the tabs of shells the person left.
+fn poll_terminals(s: &mut State, tx: &mut Tx) -> bool {
+    let bus = s.conn.bus.clone();
+    let here = s.window() == crate::state::window_id(tx.window_key());
+    let b = &mut s.browser;
+    let (open, mut changed, mut over) = (b.is_open(), false, Vec::new());
+    for (n, tab) in b.tabs.iter_mut().enumerate() {
+        let Kind::Terminal(terminal) = &mut tab.kind else { continue };
+        let on_screen = open && n == b.active;
+        if on_screen && here {
+            terminal.on_screen(tx, &bus);
+        }
+        match terminal.poll(tx) {
+            Seen::Same => continue,
+            Seen::Changed => {}
+            Seen::Rang => tab.unseen |= !on_screen,
+            Seen::Over => over.push(tab.id.clone()),
+        }
+        changed = true;
+    }
+    for id in over {
+        b.close_tab(&id);
     }
     changed
 }
@@ -392,18 +545,30 @@ fn say_file(s: &mut State, url: &str) {
     });
 }
 
-/// The toolbar's globe, which opens the panel and dismisses it.
-pub fn globe(s: &State, t: &Tokens, k: &Kit) -> Option<El> {
-    s.browsing.supported.then(|| view::globe(&s.browser, t, k))
+/// The toolbar's buttons for the panel, each of which shows its kind of tab and dismisses it.
+pub fn buttons(s: &State, t: &Tokens, k: &Kit) -> Vec<El> {
+    let globe = s.browsing.supported.then(|| view::globe(s, t, k));
+    std::iter::once(view::terminal(s, t, k)).chain(globe).collect()
 }
 
-pub fn panel(s: &State, t: &Tokens, k: &Kit) -> El {
-    view::panel(s, t, k)
+pub fn panel(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
+    view::panel(s, t, k, layer)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::Screen;
+
+    impl Browser {
+        pub(in crate::browser) fn at(&self, n: usize) -> &Page {
+            self.tabs[n].page().expect("a page")
+        }
+
+        fn at_mut(&mut self, n: usize) -> &mut Page {
+            self.tabs[n].page_mut().expect("a page")
+        }
+    }
 
     #[test]
     fn the_address_field_opens_addresses_and_searches_words() {
@@ -436,15 +601,49 @@ mod tests {
 
     #[cfg(not(target_os = "macos"))]
     #[test]
+    fn each_button_shows_its_kind_of_tab_and_closes_the_panel_from_it() {
+        let mut s = State::new();
+        s.browsing.supported = true;
+        toggle(&mut s);
+        toggle_terminal(&mut s);
+        let kinds = |s: &State| s.browser.tabs.iter().map(|t| t.terminal().is_some()).collect::<Vec<_>>();
+        assert_eq!((kinds(&s), s.browser.active, s.browser.is_open()), (vec![false, true], 1, true));
+        toggle(&mut s);
+        assert_eq!((s.browser.active, s.browser.is_open()), (0, true), "the globe goes back to the page");
+        toggle(&mut s);
+        assert!(!s.browser.is_open());
+        toggle_terminal(&mut s);
+        assert_eq!((kinds(&s).len(), s.browser.active, s.browser.is_open()), (2, 1, true), "the same terminal");
+        toggle_terminal(&mut s);
+        assert!(!s.browser.is_open());
+    }
+
+    #[test]
+    fn another_conversation_gets_a_terminal_of_its_own() {
+        let mut s = State::new();
+        s.screen = Screen::Board;
+        s.selected = Some("one".into());
+        toggle_terminal(&mut s);
+        toggle_terminal(&mut s);
+        s.selected = Some("two".into());
+        toggle_terminal(&mut s);
+        assert_eq!((s.browser.tabs.len(), s.browser.active), (2, 1));
+        toggle_terminal(&mut s);
+        s.selected = Some("one".into());
+        toggle_terminal(&mut s);
+        assert_eq!((s.browser.tabs.len(), s.browser.active), (2, 0));
+    }
+
+    #[test]
     fn a_window_a_page_opens_is_a_tab_that_closes_back_to_it() {
         let mut b = Browser::default();
         b.open("https://a.test/");
-        b.tabs[0].web.pretend_opened(WebView::new());
+        b.at(0).web.pretend_opened(WebView::new());
         assert!(b.catch_up());
         assert_eq!((b.tabs.len(), b.active), (2, 1));
         b.new_tab();
         b.show(1);
-        b.tabs[1].web.pretend_closed();
+        b.at(1).web.pretend_closed();
         b.catch_up();
         assert_eq!((b.tabs.len(), b.active), (2, 0), "back to the page that opened it");
     }
@@ -455,10 +654,10 @@ mod tests {
         let mut b = Browser::default();
         b.open("https://a.test/");
         let agents = b.add(WebView::new(), Some("f".into()));
-        b.tabs[agents].web.pretend_opened(WebView::new());
+        b.at(agents).web.pretend_opened(WebView::new());
         b.catch_up();
         assert_eq!((b.tabs.len(), b.active), (3, 0));
-        assert!(b.tabs[2].unseen && b.tabs[2].session.is_some());
+        assert!(b.tabs[2].unseen && b.at(2).session.is_some());
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -466,10 +665,10 @@ mod tests {
     fn a_file_leaves_the_page_and_is_told_once() {
         let mut s = State::new();
         s.browser.open("https://a.test/");
-        s.browser.tabs[0].web.pretend_file("https://a.test/x.zip");
+        s.browser.at(0).web.pretend_file("https://a.test/x.zip");
         poll(&mut s, &mut Tx::default());
-        assert_eq!(s.browser.tabs[0].web.shown().url, "https://a.test/");
-        assert_eq!(s.browser.tabs[0].web.shown().failure, None);
+        assert_eq!(s.browser.at(0).web.shown().url, "https://a.test/");
+        assert_eq!(s.browser.at(0).web.shown().failure, None);
         assert_eq!(s.browsing.file.as_deref(), Some("https://a.test/x.zip"));
         assert_eq!(s.toasts.len(), 1);
         poll(&mut s, &mut Tx::default());
@@ -505,16 +704,16 @@ mod tests {
         let mut s = State::new();
         s.browser.set_open(true);
         s.browser.open("https://a.test/");
-        s.browser.tabs[0].web.pretend_opened(WebView::new());
+        s.browser.at(0).web.pretend_opened(WebView::new());
         poll(&mut s, &mut Tx::default());
         assert_eq!((s.browser.active, s.browser.address.text.as_str()), (1, ""));
-        s.browser.tabs[1].web.load("https://b.test/");
+        s.browser.at(1).web.load("https://b.test/");
         poll(&mut s, &mut Tx::default());
         assert_eq!((s.browser.address.text.as_str(), s.browser.address.focused), ("https://b.test/", false));
 
         s.browser.new_tab();
         s.browser.address.text = "half ty".into();
-        s.browser.tabs[2].web.load("https://c.test/");
+        s.browser.at(2).web.load("https://c.test/");
         poll(&mut s, &mut Tx::default());
         assert_eq!(s.browser.address.text, "half ty", "what the person is typing stays");
     }
@@ -525,11 +724,11 @@ mod tests {
         let mut b = Browser::default();
         for session in [None, Some("a"), Some("b"), Some("c")] {
             let n = b.add(WebView::new(), session.map(str::to_owned));
-            b.tabs[n].worked = if session == Some("c") { Instant::now() } else { long_ago };
+            b.at_mut(n).worked = if session == Some("c") { Instant::now() } else { long_ago };
         }
         b.active = 2;
         b.drop_idle();
-        assert_eq!(b.tabs.iter().map(|t| t.session.as_deref()).collect::<Vec<_>>(), [None, Some("b"), Some("c")]);
+        assert_eq!(b.tabs.iter().map(|t| t.session()).collect::<Vec<_>>(), [None, Some("b"), Some("c")]);
         assert_eq!(b.active, 1);
     }
 

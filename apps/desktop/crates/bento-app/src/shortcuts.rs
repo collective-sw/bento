@@ -15,6 +15,7 @@ pub const NEW_SESSION_ON_BOARD: &str = "n";
 pub const SETTINGS: &str = "mod+comma";
 pub const INSPECTOR: &str = "mod+alt+i";
 pub const BROWSER: &str = "mod+alt+b";
+pub const TERMINAL: &str = "ctrl+backquote";
 /// rune-kit's sidebar toggle (`shell::is_sidebar_toggle`), which also takes ⇧⌘B.
 pub const SIDEBAR: &str = "cmd+ctrl+s";
 
@@ -62,6 +63,7 @@ pub fn groups() -> Vec<Group> {
     if cfg!(target_os = "macos") {
         general.push(bind(&[BROWSER], "Open or close the browser"));
     }
+    general.push(bind(&[TERMINAL], "Open or close the terminal"));
     for (n, (_, name)) in PAGES.iter().enumerate() {
         general.push(Binding { keys: vec![page(n)], action: format!("Go to {name}") });
     }
@@ -117,6 +119,11 @@ fn keycaps_on(chord: &str, platform: KeyPlatform) -> Vec<String> {
     // ⎋ is the standard glyph, but few people read it; the menu bar never shows Escape.
     let caps = Chord::parse(chord).expect("a valid chord").keycaps_on(platform);
     caps.into_iter().map(|c| if c == "⎋" { "Esc".to_owned() } else { c }).collect()
+}
+
+/// A shortcut a terminal leaves to the app, though a program could read its keys.
+pub fn for_the_app(ev: &KeyEvent, tx: &Tx) -> bool {
+    [TERMINAL, SIDEBAR].iter().any(|keys| Chord::parse(keys).is_ok_and(|c| c.matches_tx(ev, tx)))
 }
 
 /// N on the board: a new session. Only reached when no text field took the key

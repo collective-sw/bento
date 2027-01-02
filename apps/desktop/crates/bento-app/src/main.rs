@@ -38,6 +38,7 @@ mod skills;
 mod state;
 mod suggestions;
 mod telemetry;
+mod terminal;
 #[cfg(feature = "tear")]
 mod tear_models;
 mod theme;
@@ -80,6 +81,11 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // Keep Close available from the Window menu and give it a separate keyboard shortcut.
     if rune::Chord::parse(shortcuts::CLOSE_WINDOW).is_ok_and(|c| c.matches_tx(ev, tx)) {
         tx.close_window();
+        return true;
+    }
+    // Here and not in the menu alone: a Mac's menu does not get a chord without ⌘ while a field has the keyboard.
+    if rune::Chord::parse(shortcuts::TERMINAL).is_ok_and(|c| c.matches_tx(ev, tx)) {
+        toggle_terminal(s, tx);
         return true;
     }
     if menu_keys(s, ev, tx) {
@@ -233,6 +239,7 @@ fn window_spec(id: state::WinId) -> rune::SharedWindowSpec<State> {
         .on_key(on_key)
         .on_focus(on_focus)
         .on_window_event(on_window_event)
+        .on_ime(terminal::on_ime)
         .on_close(on_window_closed)
 }
 
@@ -502,6 +509,13 @@ fn toggle_browser(s: &mut State, _: &mut Tx) {
     }
 }
 
+fn toggle_terminal(s: &mut State, _: &mut Tx) {
+    s.enter(s.focused);
+    if s.phase == state::Phase::Ready {
+        browser::toggle_terminal(s);
+    }
+}
+
 fn next_theme(s: &mut State, _: &mut Tx) {
     s.enter(s.focused);
     pages::settings::cycle_theme(s, true);
@@ -541,6 +555,7 @@ fn menus(update: (&'static str, bool)) -> Vec<MenuItem<State>> {
     }
     // From the menu, because a page that has the keyboard keeps every other key.
     items.push(MenuItem::new("Browser", toggle_browser).menu("View").key_equivalent(chord(shortcuts::BROWSER)));
+    items.push(MenuItem::new("Terminal", toggle_terminal).menu("View").key_equivalent(chord(shortcuts::TERMINAL)));
     let themes = THEME_ACTIONS.iter().map(|&(title, keys, action)| MenuItem::new(title, action).key_equivalent(chord(keys)));
     items.push(MenuItem::submenu("Theme", themes).menu("View"));
     items.push(MenuItem::new("Send Feedback…", send_feedback).menu("Help"));
@@ -667,6 +682,7 @@ fn main() {
         .on_quit(on_quit)
         .on_focus(on_focus)
         .on_window_event(on_window_event)
+        .on_ime(terminal::on_ime)
         // The server starts after the first frame, so the window shows at once.
         .on_ready(move |window| {
             DOCK.set(Some((window.clone(), 0)));

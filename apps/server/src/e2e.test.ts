@@ -464,6 +464,8 @@ test("a card's committed changes and artifacts can be read back", async () => {
   await writeFile(path.join(checkout, "sites.ts"), "uncommitted\n");
   await symlink("/etc/hostname", path.join(checkout, "outside.txt"));
   await writeFile(path.join(checkout, "blob.bin"), Buffer.from([1, 0, 2]));
+  const folder = async () => json<{ path: string | null }>(await app.request(`/api/sessions/${session.id}/folder`));
+  assert.deepEqual(await folder(), { path: checkout }, "a terminal opens in the session's checkout");
   const inCheckout = await json<{ text: string; hostPath: string }>(await file("sites.ts"));
   assert.equal(inCheckout.text, "uncommitted\n");
   assert.equal(await readFile(inCheckout.hostPath, "utf8"), "uncommitted\n");
@@ -471,11 +473,13 @@ test("a card's committed changes and artifacts can be read back", async () => {
     assert.equal((await file(asked)).status, 404, asked);
   }
   assert.equal((await app.request("/api/sessions/00000000-0000-4000-8000-000000000000/file?path=sites.ts")).status, 404);
+  assert.equal((await app.request("/api/sessions/00000000-0000-4000-8000-000000000000/folder")).status, 404);
   assert.equal((await file("docs/bento/product-investigation.md")).status, 404, "a file the checkout lacks is not read from the branch");
   // A sandbox can replace its checkout with a link to anywhere on this machine.
   await rm(checkout, { recursive: true, force: true });
   await symlink("/etc", checkout);
   for (const asked of ["hostname", "sites.ts"]) assert.equal((await file(asked)).status, 404, `${asked} through a linked checkout`);
+  assert.notEqual((await folder()).path, checkout, "nor does a terminal open through one");
   await rm(checkout);
   assert.equal((await file("docs/bento/product-investigation.md")).status, 200, "the branch stands in once the checkout is gone");
 });

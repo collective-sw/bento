@@ -1,10 +1,10 @@
-//! The panel drawn: tabs, the address bar, and the page under them.
+//! The panel drawn: tabs, and under them a page with its address bar or a terminal.
 
 use rune::{El, Tx, col, el, row};
 use rune_kit::shell::{TabItem, TabItemStatus, TabOrientation, TabStrip};
-use rune_kit::{ControlSize, IconButtonVariant, Kit, TextInput};
+use rune_kit::{ControlSize, IconButtonVariant, Kit, Menu, MenuItem, Placement, TextInput};
 
-use super::{Browser, Tab, go, open_outside};
+use super::{Browser, Kind, Page, Tab, go, open_outside};
 use crate::icons;
 use crate::metal;
 use crate::screens::parts::key;
@@ -14,54 +14,103 @@ use crate::theme::{Tokens, label};
 /// What the pane's width leaves the tabs, past its padding and the new tab button.
 const BESIDE_TABS: f32 = 60.0;
 
-pub fn globe(b: &Browser, t: &Tokens, k: &Kit) -> El {
-    let open = b.is_open();
-    let button = icons::button(&icons::GLOBE, if open { "Close the browser" } else { "Open the browser" })
-        .pressed(open)
+pub fn globe(s: &State, t: &Tokens, k: &Kit) -> El {
+    let on = super::in_front(s, |tab| tab.page().is_some());
+    let button = icons::button(&icons::GLOBE, if on { "Close the browser" } else { "Open the browser" })
+        .pressed(on)
         .on_press(super::toggle)
         .build(k)
         .key("browser-toggle");
-    if !b.agent_waiting_to_be_seen() {
-        return button;
-    }
-    let dot = el().size(7.0, 7.0).radius(3.5).fill(t.running).pin(None, Some(4.0), Some(4.0), None).a11y_hidden();
-    el().child(button.description("An agent is using it")).child(dot)
+    dotted(button, s.browser.agent_waiting_to_be_seen().then_some("An agent is using it"), t)
 }
 
-pub fn panel(s: &State, t: &Tokens, k: &Kit) -> El {
-    let b = &s.browser;
-    let out = col().key("browser").role("region").label("Browser").w_full().h_full().child(tabs(b, k)).child(bar(b, k)).child(el().w_full().h(1.0).fill(t.line));
-    match b.tab() {
-        Some(tab) => out.child(page(tab, s.browsing.links_outside, t).grow(1.0).min_h(0.0).w_full()),
-        None => out,
-    }
-}
-
-fn tabs(b: &Browser, k: &Kit) -> El {
-    let add = icons::button(&icons::PLUS, "New tab")
-        .variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Small)
-        .on_press(|s: &mut State| s.browser.new_tab())
+pub fn terminal(s: &State, t: &Tokens, k: &Kit) -> El {
+    let on = super::in_front(s, |tab| tab.terminal().is_some());
+    let button = icons::button(&icons::TERMINAL, if on { "Close the terminal" } else { "Open a terminal" })
+        .pressed(on)
+        .on_press(super::toggle_terminal)
         .build(k)
-        .key("browser-new-tab");
+        .key("terminal-toggle");
+    let rang = !s.browser.is_open() && s.browser.tabs.iter().any(|tab| tab.unseen && tab.terminal().is_some());
+    dotted(button, rang.then_some("A terminal rang"), t)
+}
+
+/// A button with a dot on it while there is something to see behind it.
+fn dotted(button: El, why: Option<&'static str>, t: &Tokens) -> El {
+    let Some(why) = why else { return button };
+    let dot = el().size(7.0, 7.0).radius(3.5).fill(t.running).pin(None, Some(4.0), Some(4.0), None).a11y_hidden();
+    el().child(button.description(why)).child(dot)
+}
+
+pub fn panel(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
+    let b = &s.browser;
+    let line = || el().w_full().h(1.0).fill(t.line);
+    let out = col().key("browser").role("region").w_full().h_full().child(tabs(s, k, layer));
+    match b.tab().map(|tab| &tab.kind) {
+        Some(Kind::Page(_)) | None => {
+            let page = b.tab().and_then(|tab| page(tab, s.browsing.links_outside, t));
+            out.label("Browser").child(bar(b, k)).child(line()).children(page.map(|p| p.grow(1.0).min_h(0.0).w_full()))
+        }
+        Some(Kind::Terminal(terminal)) => out.label("Terminal").child(line()).child(crate::terminal::screen(terminal, t, k).grow(1.0).min_h(0.0)),
+    }
+}
+
+fn tabs(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    let b = &s.browser;
     let items = b.tabs.iter().map(|tab| {
-        let item = TabItem::new(tab.id.as_str(), name(tab)).icon(if tab.session.is_some() { &icons::POINTER } else { &icons::GLOBE });
-        item.status(tab.shown.loading.then_some(TabItemStatus::Busy).or(tab.unseen.then_some(TabItemStatus::Unread)))
+        let (icon, busy) = match &tab.kind {
+            Kind::Page(page) => (if page.session.is_some() { &icons::POINTER } else { &icons::GLOBE }, page.shown.loading),
+            Kind::Terminal(_) => (&icons::TERMINAL, false),
+        };
+        let status = busy.then_some(TabItemStatus::Busy).or(tab.unseen.then_some(TabItemStatus::Unread));
+        TabItem::new(tab.id.as_str(), name(tab)).icon(icon).status(status)
     });
     let strip = TabStrip::new("browser-tabs", TabOrientation::Horizontal)
         .tabs(items)
         .active(b.tab().map(|tab| tab.id.as_str()))
         .viewport_width(Some(b.pane.width() - BESIDE_TABS))
         .close_icon(&icons::CLOSE)
-        .trailing_action(add)
+        .trailing_action(new_tab(s, k, layer))
         .on_select(|s: &mut State, id: &str, _: &mut Tx| s.browser.show_tab(id))
         .on_close(|s: &mut State, id: &str, _: &mut Tx| s.browser.close_tab(id))
         .build(k);
     crate::theme::pane_head(row().px(10.0).child(strip))
 }
 
+/// The plus, which asks what to open where there is a choice.
+fn new_tab(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    let button = |name: &str| icons::button(&icons::PLUS, name).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small);
+    if !s.browsing.supported {
+        return button("New terminal").on_press(super::new_terminal).build(k).key("browser-new-tab");
+    }
+    let open = s.browser.choosing;
+    let trigger = button("New tab").pressed(open).on_press(move |s: &mut State| s.browser.choosing = !open).build(k).key("browser-new-tab");
+    let item = |name: &str, icon, act: fn(&mut State)| {
+        MenuItem::new(name).key(name).icon(icon).on_select_tx(move |s: &mut State, _: &mut Tx| {
+            s.browser.choosing = false;
+            act(s);
+        })
+    };
+    Menu::new("browser-new-tab-menu")
+        .label("New tab")
+        .trigger(trigger)
+        .placement(Placement::BottomEnd)
+        .gutter(6.0)
+        .min_width(180.0)
+        .padding(5.0)
+        .inner_border(1.0)
+        .open(open)
+        .on_close(|s: &mut State| s.browser.choosing = false)
+        .item(item("Terminal", &icons::TERMINAL, super::new_terminal))
+        .item(item("Browser", &icons::GLOBE, |s| s.browser.new_tab()))
+        .build(k, layer)
+}
+
 fn name(tab: &Tab) -> String {
-    let shown = &tab.shown;
+    let shown = match &tab.kind {
+        Kind::Page(page) => &page.shown,
+        Kind::Terminal(terminal) => return terminal.name(),
+    };
     if !shown.title.is_empty() {
         return shown.title.clone();
     }
@@ -69,16 +118,16 @@ fn name(tab: &Tab) -> String {
 }
 
 fn bar(b: &Browser, k: &Kit) -> El {
-    let shown = b.tab().map(|tab| tab.shown.clone()).unwrap_or_default();
-    let button = |glyph, name: &str, on: bool, act: fn(&Tab)| {
+    let shown = b.page().map(|page| page.shown.clone()).unwrap_or_default();
+    let button = |glyph, name: &str, on: bool, act: fn(&Page)| {
         let press = move |s: &mut State| {
-            if let Some(tab) = s.browser.tab() {
-                act(tab);
+            if let Some(page) = s.browser.page() {
+                act(page);
             }
         };
         icons::button(glyph, name).disabled(!on).on_press(press).build(k).key(format!("browser-{}", name.to_lowercase()))
     };
-    let reload = if shown.loading { button(&icons::CLOSE, "Stop", true, |tab| tab.web.stop()) } else { button(&icons::RETRY, "Reload", !shown.url.is_empty(), |tab| tab.web.reload()) };
+    let reload = if shown.loading { button(&icons::CLOSE, "Stop", true, |page| page.web.stop()) } else { button(&icons::RETRY, "Reload", !shown.url.is_empty(), |page| page.web.reload()) };
     let address = TextInput::new(&b.address)
         .label("Address")
         .placeholder("Search or type an address")
@@ -100,15 +149,16 @@ fn bar(b: &Browser, k: &Kit) -> El {
         .pb(8.0)
         .gap(2.0)
         .center_y()
-        .child(button(&icons::BACK, "Back", shown.can_back, |tab| tab.web.back()))
-        .child(button(&icons::FORWARD, "Forward", shown.can_forward, |tab| tab.web.forward()))
+        .child(button(&icons::BACK, "Back", shown.can_back, |page| page.web.back()))
+        .child(button(&icons::FORWARD, "Forward", shown.can_forward, |page| page.web.forward()))
         .child(reload)
         .child(col().grow(1.0).shrink().min_w(0.0).px(4.0).child(address))
         .child(outside)
 }
 
-fn page(tab: &Tab, links_outside: bool, t: &Tokens) -> El {
-    let shown = &tab.shown;
+fn page(tab: &Tab, links_outside: bool, t: &Tokens) -> Option<El> {
+    let page = tab.page()?;
+    let shown = &page.shown;
     let words = |title: &str, more: &str| {
         col()
             .center()
@@ -120,16 +170,16 @@ fn page(tab: &Tab, links_outside: bool, t: &Tokens) -> El {
     };
     if let Some(why) = &shown.failure {
         let retry = |s: &mut State, _: &mut Tx| {
-            if let Some(tab) = s.browser.tab() {
-                tab.web.reload();
+            if let Some(page) = s.browser.page() {
+                page.web.reload();
             }
         };
-        return words("This page did not open", why).key("browser-failure").child(row().pt(6.0).child(key("Try again", metal::KEY, t, Some(retry))));
+        return Some(words("This page did not open", why).key("browser-failure").child(row().pt(6.0).child(key("Try again", metal::KEY, t, Some(retry)))));
     }
     if shown.url.is_empty() && !shown.loading {
         let more = if links_outside { "Agents you let use it work in a tab of their own." } else { "Links you click open here, and agents you let use it work in a tab of their own." };
-        return words("Bento's browser", more).key("browser-blank");
+        return Some(words("Bento's browser", more).key("browser-blank"));
     }
     // Under the canvas, so notices and menus still draw over the page. White is what a page with no color of its own sits on.
-    el().key(format!("browser-page-{}", tab.id)).fill(rune::Color::WHITE).native_view_under(&tab.slot)
+    Some(el().key(format!("browser-page-{}", tab.id)).fill(rune::Color::WHITE).native_view_under(&page.slot))
 }
