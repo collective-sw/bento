@@ -77,7 +77,7 @@ bento update
 bento remote setup
 ```
 
-If you gave `setup` options such as `--port` the first time, give them again. If you start Bento yourself, without systemd, stop it, run `bento update`, and start it again.
+If you gave `setup` options such as `--port` the first time, give them again. If you start Bento yourself, without systemd, stop it with `bento stop`, run `bento update`, and start it again.
 
 > **Verify:** **Settings → Server** shows the new version with no warning under it.
 
@@ -87,8 +87,10 @@ If you gave `setup` options such as `--port` the first time, give them again. If
 |---|---|
 | SSH asks for a password | Run `ssh-copy-id you@devbox` on your computer. The app needs SSH to connect without one. |
 | No plus in Settings → Server | Turn on beta features (step 5). |
-| "Bento is not answering on port 4400" | Run `bento remote setup` on the server. |
-| "Token refused", or you lost the token | Run `bento remote token --rotate` on the server. Remove the server in the app and add it again with the new token. |
+| "Bento is not answering on port 4400" | Run `bento status` on the server. If Bento is not running, run `bento remote setup`. |
+| "Bento is already running" | A database takes one server at a time. Keep the one that is running, or stop it with `bento stop`. |
+| "Token refused", or you lost the token | Run `bento remote token --rotate` on the server. Then press the pencil on the server in **Settings → Server** and paste the new token. |
+| The server has a new address | Press the pencil on the server and change it. Its sessions stay. |
 | An agent is not listed | Sign in to it on the server, then run `bento remote setup` again. |
 | "Update the older one" | [Update the server](#update-the-server), or the app. |
 
