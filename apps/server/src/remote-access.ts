@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
 import path from "node:path";
 
@@ -109,31 +109,18 @@ export interface RemoteAccessVerifier {
 }
 
 /**
- * Reads the file again when it changed on disk, so `bento remote token
- * --rotate` takes effect on a running server without a restart.
+ * Reads the file for every check, so `bento remote token --rotate` takes
+ * effect on a running server at once. Its time and size cannot stand in for
+ * that: two rotations can share both.
  */
 export function remoteAccessVerifier(dataDir: string, localKey?: string): RemoteAccessVerifier {
   const file = remoteAccessFile(dataDir);
   const localHash = localKey ? hashToken(localKey) : null;
-  let cached: { mtimeMs: number; size: number; sha256: string | null } | null = null;
-  const current = (): string | null => {
-    let stat;
-    try {
-      stat = statSync(file);
-    } catch {
-      cached = null;
-      return null;
-    }
-    if (!cached || cached.mtimeMs !== stat.mtimeMs || cached.size !== stat.size) {
-      cached = { mtimeMs: stat.mtimeMs, size: stat.size, sha256: readTokenFile(file)?.sha256 ?? null };
-    }
-    return cached.sha256;
-  };
   return {
     verify(presented) {
       if (localHash && presented.startsWith(LOCAL_KEY_PREFIX)) return timingSafeEqual(localHash, hashToken(presented));
-      const stored = current();
-      return stored ? matches(stored, presented) : false;
+      const stored = readTokenFile(file);
+      return stored ? matches(stored.sha256, presented) : false;
     },
   };
 }

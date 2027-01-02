@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -55,9 +55,13 @@ test("only the current token verifies", () => {
 test("a running server's verifier follows a rotation on disk", () => {
   const dir = dataDir();
   const first = rotateRemoteToken(dir);
+  const tick = new Date(1_800_000_000_000);
+  utimesSync(remoteAccessFile(dir), tick, tick);
   const verifier = remoteAccessVerifier(dir);
   assert.equal(verifier.verify(first), true);
   const second = rotateRemoteToken(dir);
+  // A rotation within one tick of the file system's clock leaves the same time and size.
+  utimesSync(remoteAccessFile(dir), tick, tick);
   assert.equal(verifier.verify(first), false);
   assert.equal(verifier.verify(second), true);
 });
