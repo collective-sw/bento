@@ -17,26 +17,26 @@ function manifest(): Manifest {
   return {
     format: 1,
     handoffId: HANDOFF,
-    featureId: CARD,
+    sessionId: CARD,
     createdAt: NOW,
     source: { version: null, migrations: 90, label: "mac" },
     repositories: [{ name: "app", key: "github.com/acme/app", branch: "bento/card", head: SHA, work: "b".repeat(40), base: SHA, dirtyFiles: 1 }],
     profiles: [{ id: PROFILE, name: "Fake", cli: "fake", model: "fake-1", skill: null, permissionPreset: "sandboxed-full", extraArgs: [] }],
     stages: [{ id: STAGE, name: "Build", slug: "build" }],
-    sessions: [],
+    cliSessions: [],
     artifacts: [],
   };
 }
 
 function rows(): HandoffRows {
   return {
-    feature: {
+    session: {
       id: CARD, title: "Card", description: "", status: "backlog", currentStageId: null, boardStageId: null, boardPosition: "0",
       branchName: "bento/card", followUpBranch: null, prNumber: null, pushedHeads: {}, parentId: null, kind: "card",
       createdAt: NOW, updatedAt: NOW,
     },
     runs: [{
-      id: RUN, featureId: CARD, stageId: STAGE, agentProfileId: PROFILE, sandboxProvider: null, startedBy: "local",
+      id: RUN, sessionId: CARD, stageId: STAGE, agentProfileId: PROFILE, sandboxProvider: null, startedBy: "local",
       status: "succeeded", prompt: "hi", shownPrompt: null, type: "pipeline", role: "stage", executor: "server", cliSessionId: "fake-session-1",
       liveSession: false, threadTools: false, threadToolsVersion: 0, exitCode: 0, costUsd: "0.01", costTier: "measured", inputTokens: null, outputTokens: null,
       pricePerMtok: null, sharedAgentAuth: false, numTurns: 1, error: null, queuedAt: NOW, startedAt: NOW,
@@ -46,7 +46,7 @@ function rows(): HandoffRows {
     messages: [],
     questions: [],
     artifacts: [],
-    featureEvents: [],
+    sessionEvents: [],
     pullRequests: [],
     pullRequestUpdates: [],
     skillProposals: [],
@@ -92,7 +92,7 @@ async function refused(parts: Part[], pattern: RegExp, magic?: string) {
 
 test("a well formed archive is read", async () => {
   const staged = await readArchive(archive(standard()));
-  assert.equal(staged.manifest.featureId, CARD);
+  assert.equal(staged.manifest.sessionId, CARD);
   assert.equal(staged.bundles.size, 1);
 });
 
@@ -102,22 +102,22 @@ test("something that is not an archive is refused", async () => {
 
 test("rows of another card mixed in are refused", async () => {
   const r = rows();
-  r.runs.push({ ...r.runs[0]!, id: OTHER, featureId: OTHER });
+  r.runs.push({ ...r.runs[0]!, id: OTHER, sessionId: OTHER });
   await refused(standard(manifest(), r), /another session/);
   const m = rows();
-  m.messages.push({ id: OTHER, featureId: OTHER, text: "x", userId: null, source: "person", status: "queued", runId: null, createdAt: NOW, sentAt: null, deliveredAt: null });
+  m.messages.push({ id: OTHER, sessionId: OTHER, text: "x", userId: null, source: "person", status: "queued", runId: null, createdAt: NOW, sentAt: null, deliveredAt: null });
   await refused(standard(manifest(), m), /another session/);
   const e = rows();
   e.runEvents.push({ runId: OTHER, seq: 1, ts: NOW, type: "message", payload: {} });
   await refused(standard(manifest(), e), /another session/);
   const wrongCard = rows();
-  wrongCard.feature.id = OTHER;
+  wrongCard.session.id = OTHER;
   await refused(standard(manifest(), wrongCard), /does not match/);
 });
 
 test("names that could reach outside are refused", async () => {
   await refused(standard(manifest(), rows(), [], "x").map((p, i) => (i === 2 ? { header: { name: "bundle", repository: "../../etc", size: 1 }, body: "x" } : p)), /does not accept/);
-  await refused([...standard().slice(0, 2), { header: { name: "session", sessionId: "../../.ssh/id_rsa", size: 1 }, body: "x" }, { header: { name: "end" } }], /does not accept/);
+  await refused([...standard().slice(0, 2), { header: { name: "session", cliSessionId: "../../.ssh/id_rsa", size: 1 }, body: "x" }, { header: { name: "end" } }], /does not accept/);
   await refused([...standard().slice(0, 2), { header: { name: "artifact", id: "../x", size: 1 }, body: "x" }, { header: { name: "end" } }], /does not accept/);
   const m = manifest();
   m.repositories[0]!.name = "../app";
@@ -126,7 +126,7 @@ test("names that could reach outside are refused", async () => {
   b.repositories[0]!.branch = "--upload-pack=evil";
   await refused(standard(b), /manifest is not valid/);
   const r = rows();
-  r.feature.branchName = "bento/../../x";
+  r.session.branchName = "bento/../../x";
   await refused(standard(manifest(), r), /rows is not valid/);
   const s = rows();
   s.runs[0]!.cliSessionId = "a/../../b";
@@ -135,7 +135,7 @@ test("names that could reach outside are refused", async () => {
 
 test("oversized fields and entries are refused", async () => {
   const r = rows();
-  r.feature.title = "x".repeat(5000);
+  r.session.title = "x".repeat(5000);
   await refused(standard(manifest(), r), /rows is not valid/);
   await refused([{ header: { name: "manifest", size: 2 * 1024 * 1024 }, body: "{}" }], /does not accept/);
   await refused([{ header: { name: "x".repeat(5000) } }], /too long/);
@@ -154,7 +154,7 @@ test("a bundle, artifact or session the manifest does not list is refused, and a
   await refused([...standard().slice(0, 3), { header: { name: "artifact", id: ARTIFACT, size: 1 }, body: "x" }, { header: { name: "end" } }], /does not list/);
   await refused([...standard().slice(0, 2), { header: { name: "end" } }], /missing/);
   const m = manifest();
-  m.sessions.push({ sessionId: "nobody-used-this", cli: "claude-code", cwd: "/x" });
+  m.cliSessions.push({ cliSessionId: "nobody-used-this", cli: "claude-code", cwd: "/x" });
   await refused(standard(m), /this one never used/);
 });
 
@@ -177,23 +177,23 @@ test("a run that names a stage or agent the manifest does not list is refused", 
   await refused(standard(manifest(), active), /rows is not valid/);
 });
 
-const SESSION = "88888888-8888-4888-8888-888888888888";
+const CHAT = "88888888-8888-4888-8888-888888888888";
 const THREAD = "99999999-9999-4999-8999-999999999999";
 const THREAD_RUN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 function workstream() {
   const chat = rows();
   const thread = rows();
-  thread.feature.id = THREAD;
-  thread.feature.branchName = "bento/thread";
+  thread.session.id = THREAD;
+  thread.session.branchName = "bento/thread";
   thread.runs[0]!.id = THREAD_RUN;
-  thread.runs[0]!.featureId = THREAD;
+  thread.runs[0]!.sessionId = THREAD;
   thread.runEvents[0]!.runId = THREAD_RUN;
   const m = {
     ...manifest(),
     format: 2,
     kind: "workstream",
-    sessionId: SESSION,
+    chatId: CHAT,
     cards: [CARD, THREAD],
     repositories: [
       {
@@ -201,21 +201,21 @@ function workstream() {
         key: "github.com/acme/app",
         bases: [SHA],
         branches: [
-          { featureId: CARD, branch: "bento/card", head: SHA, work: "b".repeat(40), dirtyFiles: 0 },
-          { featureId: THREAD, branch: "bento/thread", head: SHA, work: "c".repeat(40), dirtyFiles: 1 },
+          { sessionId: CARD, branch: "bento/card", head: SHA, work: "b".repeat(40), dirtyFiles: 0 },
+          { sessionId: THREAD, branch: "bento/thread", head: SHA, work: "c".repeat(40), dirtyFiles: 1 },
         ],
       },
     ],
     files: [],
   };
   const r = {
-    session: { id: SESSION, featureId: CARD, coordinatorProfileId: PROFILE, unattendedTurns: 0, sessionSince: NOW, summary: null, summaryAt: null, createdAt: NOW, updatedAt: NOW },
+    chat: { id: CHAT, sessionId: CARD, coordinatorProfileId: PROFILE, unattendedTurns: 0, sessionSince: NOW, summary: null, summaryAt: null, createdAt: NOW, updatedAt: NOW },
     project: { goal: null, links: [], instructions: null, memory: null, threadProfileId: null, maxThreads: 10 },
     cards: [
-      { ...chat, feature: { ...chat.feature, kind: "coordinator", thread: false, projectSessionId: null, coordinatorTold: { event: null } }, messages: [] },
+      { ...chat, session: { ...chat.session, kind: "coordinator", thread: false, projectSessionId: null, coordinatorTold: { event: null } }, messages: [] },
       {
         ...thread,
-        feature: { ...thread.feature, kind: "card", thread: true, projectSessionId: SESSION, coordinatorTold: { event: { runId: THREAD_RUN, seq: 0 } } },
+        session: { ...thread.session, kind: "card", thread: true, projectSessionId: CHAT, coordinatorTold: { event: { runId: THREAD_RUN, seq: 0 } } },
         messages: [],
       },
     ],
@@ -237,14 +237,14 @@ test("a workstream archive is refused by the card reader", async () => {
 
 test("a workstream archive may not carry a card of another chat", async () => {
   const { m, r } = workstream();
-  r.cards[1]!.feature.projectSessionId = OTHER;
+  r.cards[1]!.session.projectSessionId = OTHER;
   const { readAnyArchive } = await import("./import.js");
   await assert.rejects(readAnyArchive(archive(standard(m, r))), /another workstream/);
 });
 
 test("a thread's report must name a line it carries", async () => {
   const { m, r } = workstream();
-  r.cards[1]!.feature.coordinatorTold = { event: { runId: THREAD_RUN, seq: 7 } };
+  r.cards[1]!.session.coordinatorTold = { event: { runId: THREAD_RUN, seq: 7 } };
   const { readAnyArchive } = await import("./import.js");
   await assert.rejects(readAnyArchive(archive(standard(m, r))), /does not hold/);
 });

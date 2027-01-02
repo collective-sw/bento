@@ -13,12 +13,12 @@ import { continuedRunIds, parentDeleteRefusal, withoutBootSteps, type AgentEvent
 import {
   agentProfiles,
   agentRuns,
-  featureEvents,
-  featureMessages,
-  featurePullRequests,
+  sessionEvents,
+  sessionMessages,
+  sessionPullRequests,
   runArtifacts,
   runEvents,
-  features,
+  sessions,
   gateChecks,
   member,
   pipelines,
@@ -32,11 +32,11 @@ import type { SandboxHandle } from "@bento/sandbox";
 import type { AppContext } from "../context.js";
 import { deferAfterCommit, respondAfterCommit, tenantDb as db } from "../middleware/tenant.js";
 import { actor } from "../middleware/actor.js";
-import { canAccessProject, getAccessibleFeature } from "../access.js";
+import { canAccessProject, getAccessibleSession } from "../access.js";
 import { driverForSandbox, SandboxDriverUnavailable } from "../orchestrator/sandbox-driver.js";
-import { childCount, parentRefusal, relatedGroup } from "../feature-tree.js";
+import { childCount, parentRefusal, relatedGroup } from "../session-tree.js";
 import { getBetaTester, runsForCaller } from "../feature-flags.js";
-import { finishFeature, reopenFeature } from "../orchestrator/feature-lifecycle.js";
+import { finishSession, reopenSession } from "../orchestrator/session-lifecycle.js";
 import { ACTIVE_RUN_STATUSES, CARD_BUSY, CARD_BUSY_ARCHIVE, CARD_BUSY_DELETE, NO_REPOSITORIES, projectHasRepositories, startRunIfIdle } from "../orchestrator/start-run.js";
 import { enqueueRun } from "../orchestrator/queue.js";
 import { NO_AGENT_TO_START, laneForRun, latestProjectAgent, nameBranch, openingPrompt } from "../orchestrator/first-run.js";
@@ -55,19 +55,19 @@ import { asPipelineRun } from "../orchestrator/pipeline-run.js";
 import { buildCiFixPrompt, buildConflictResolutionPrompt, buildRebaseForPublishPrompt } from "../orchestrator/prompt.js";
 import { finishMergedSession, recordEnded } from "../orchestrator/project-pulls.js";
 import { GITHUB_NOT_CONNECTED, publishCard } from "../orchestrator/publish-card.js";
-import { startFeatureFollowUpRun, startFeatureRebaseRun } from "../orchestrator/rebase-run.js";
+import { startSessionFollowUpRun, startSessionRebaseRun } from "../orchestrator/rebase-run.js";
 import { parseRepoUrl, type GitHubClient, type GitHubPublisher } from "@bento/github";
 import { githubConnectionFor } from "../github.js";
 import {
-  featurePullRequestHistory,
-  featurePullRequestTargets,
+  sessionPullRequestHistory,
+  sessionPullRequestTargets,
   pullRequestStateOf,
-  type FeaturePullRequestTarget,
-} from "../feature-prs.js";
-import { collectFeatureChanges } from "../feature-changes.js";
+  type SessionPullRequestTarget,
+} from "../session-prs.js";
+import { collectSessionChanges } from "../session-changes.js";
 import { readCardFile, readCardImage } from "../card-file.js";
 
-const createFeature = z.object({
+const createSession = z.object({
   projectId: z.string().uuid(),
   title: z.string().min(1),
   description: z.string().default(""),
@@ -76,20 +76,20 @@ const createFeature = z.object({
 });
 
 /** The card's log with who moved it, joined here so every reader agrees. */
-function featureHistory(c: Parameters<typeof db>[0], ctx: AppContext, featureId: string) {
+function sessionHistory(c: Parameters<typeof db>[0], ctx: AppContext, sessionId: string) {
   return db(c, ctx)
     .select({
-      event: featureEvents,
+      event: sessionEvents,
       actorName: user.name,
       actorEmail: user.email,
     })
-    .from(featureEvents)
-    .leftJoin(user, eq(user.id, featureEvents.actorUserId))
-    .where(eq(featureEvents.featureId, featureId))
-    .orderBy(asc(featureEvents.at));
+    .from(sessionEvents)
+    .leftJoin(user, eq(user.id, sessionEvents.actorUserId))
+    .where(eq(sessionEvents.sessionId, sessionId))
+    .orderBy(asc(sessionEvents.at));
 }
 
-/** Attaches to each card the URL of the row `features.pr_number` mirrors. */
+/** Attaches to each card the URL of the row `sessions.pr_number` mirrors. */
 async function withPullRequestUrls<T extends { id: string; prNumber: number | null }>(
   c: Parameters<typeof db>[0],
   ctx: AppContext,
@@ -99,9 +99,9 @@ async function withPullRequestUrls<T extends { id: string; prNumber: number | nu
   if (wanted.length === 0) return rows.map((row) => ({ ...row, prUrl: null }));
   const prs = await db(c, ctx)
     .select()
-    .from(featurePullRequests)
-    .where(inArray(featurePullRequests.featureId, wanted))
-    .orderBy(asc(featurePullRequests.createdAt));
+    .from(sessionPullRequests)
+    .where(inArray(sessionPullRequests.sessionId, wanted))
+    .orderBy(asc(sessionPullRequests.createdAt));
   /**
    * Matched on the number the card mirrors: a card keeps a row per branch it
    * published from. First match wins (numbers are per repository), and the
@@ -110,10 +110,10 @@ async function withPullRequestUrls<T extends { id: string; prNumber: number | nu
   const byNumber = new Map<string, string>();
   const oldest = new Map<string, string>();
   for (const pr of prs) {
-    const owner = rows.find((row) => row.id === pr.featureId);
+    const owner = rows.find((row) => row.id === pr.sessionId);
     if (!owner) continue;
-    if (!oldest.has(pr.featureId)) oldest.set(pr.featureId, pr.url);
-    if (owner.prNumber === pr.number && !byNumber.has(pr.featureId)) byNumber.set(pr.featureId, pr.url);
+    if (!oldest.has(pr.sessionId)) oldest.set(pr.sessionId, pr.url);
+    if (owner.prNumber === pr.number && !byNumber.has(pr.sessionId)) byNumber.set(pr.sessionId, pr.url);
   }
   return rows.map((row) => ({ ...row, prUrl: byNumber.get(row.id) ?? oldest.get(row.id) ?? null }));
 }
@@ -153,7 +153,7 @@ const MERGE_STATE_TIMEOUT_MS = 8000;
 /** One failing read does not spoil the others. */
 async function readMergeStates(
   connection: (GitHubClient & GitHubPublisher) | undefined,
-  rows: FeaturePullRequestTarget[],
+  rows: SessionPullRequestTarget[],
 ): Promise<PullRequestMergeRow[]> {
   return Promise.all(
     rows.map(async (row) => {
@@ -187,7 +187,7 @@ interface PullRequestStateRow {
 /** One failing read does not spoil the others. */
 async function readPullRequestStates(
   connection: (GitHubClient & GitHubPublisher) | undefined,
-  rows: (FeaturePullRequestTarget & { state?: string })[],
+  rows: (SessionPullRequestTarget & { state?: string })[],
 ): Promise<PullRequestStateRow[]> {
   return Promise.all(
     rows.map(async (row) => {
@@ -210,7 +210,7 @@ async function readPullRequestStates(
 /** One failing read does not spoil the others. */
 async function readCheckStates(
   connection: (GitHubClient & GitHubPublisher) | undefined,
-  rows: FeaturePullRequestTarget[],
+  rows: SessionPullRequestTarget[],
 ): Promise<PullRequestCheckRow[]> {
   return Promise.all(
     rows.map(async (row) => {
@@ -269,31 +269,31 @@ export const CONVERSATION_EVENTS_PER_RUN = 200;
 async function startOnMessage(
   ctx: AppContext,
   c: Context,
-  feature: typeof features.$inferSelect,
+  session: typeof sessions.$inferSelect,
   message: { text: string; attachments?: MessageAttachment[] | undefined; agentProfileId?: string | undefined },
   /** Reopens a finished session, or answers why not. Called only once nothing refuses the message. */
   reopen: () => Promise<Response | null>,
 ): Promise<Response> {
   const tx = db(c, ctx);
-  if (!(await projectHasRepositories(tx, feature.projectId))) return c.json({ error: NO_REPOSITORIES }, 409);
+  if (!(await projectHasRepositories(tx, session.projectId))) return c.json({ error: NO_REPOSITORIES }, 409);
   if (message.attachments?.length && !ctx.artifacts) {
     return c.json({ error: "This server has no file storage, so it cannot take files with a first message." }, 409);
   }
-  const agentProfileId = message.agentProfileId ?? (await latestProjectAgent(tx, feature.projectId));
+  const agentProfileId = message.agentProfileId ?? (await latestProjectAgent(tx, session.projectId));
   if (!agentProfileId) return c.json({ error: NO_AGENT_TO_START }, 400);
-  const stageId = await laneForRun(tx, feature);
+  const stageId = await laneForRun(tx, session);
   if (!stageId) return c.json({ error: "This project's board has no lane, so no agent can start. Add one in Settings." }, 400);
-  const [project] = await tx.select().from(projects).where(eq(projects.id, feature.projectId)).limit(1);
+  const [project] = await tx.select().from(projects).where(eq(projects.id, session.projectId)).limit(1);
   const executor = project?.executor ?? "server";
   const refused = await reopen();
   if (refused) return refused;
-  await nameBranch(tx, feature);
+  await nameBranch(tx, session);
   const run = await startRunIfIdle(tx, {
     type: "pipeline" as const,
-    featureId: feature.id,
+    sessionId: session.id,
     stageId,
     agentProfileId,
-    prompt: openingPrompt(feature, message.text),
+    prompt: openingPrompt(session, message.text),
     ...(message.text ? { shownPrompt: message.text } : {}),
     cliSessionId: null,
     executor,
@@ -310,16 +310,16 @@ async function startOnMessage(
   return c.json({ queued: false as const, run }, 201);
 }
 
-export function featureRoutes(ctx: AppContext) {
+export function sessionRoutes(ctx: AppContext) {
   return new Hono()
     .get("/", async (c) => {
       const projectId = c.req.query("projectId");
       if (!projectId) return c.json({ error: "projectId is required" }, 400);
       if (!(await canAccessProject(ctx, c, projectId))) return c.json({ error: "not found" }, 404);
-      const rows = await db(c, ctx).select().from(features).where(and(eq(features.projectId, projectId), NOT_COORDINATOR));
+      const rows = await db(c, ctx).select().from(sessions).where(and(eq(sessions.projectId, projectId), NOT_COORDINATOR));
       return c.json(await withPullRequestUrls(c, ctx, rows));
     })
-    .post("/", zValidator("json", createFeature), async (c) => {
+    .post("/", zValidator("json", createSession), async (c) => {
       const body = c.req.valid("json");
       if (!(await canAccessProject(ctx, c, body.projectId))) return c.json({ error: "not found" }, 404);
       const [pipeline] = await db(c, ctx)
@@ -333,7 +333,7 @@ export function featureRoutes(ctx: AppContext) {
        * usual 404.
        */
       if (body.parentId) {
-        const parent = await getAccessibleFeature(ctx, c, body.parentId);
+        const parent = await getAccessibleSession(ctx, c, body.parentId);
         if (!parent) return c.json({ error: "not found" }, 404);
         const refusal = await parentRefusal(db(c, ctx), {
           parentId: body.parentId,
@@ -341,8 +341,8 @@ export function featureRoutes(ctx: AppContext) {
         });
         if (refusal) return c.json({ error: refusal }, 400);
       }
-      const [feature] = await db(c, ctx)
-        .insert(features)
+      const [session] = await db(c, ctx)
+        .insert(sessions)
         .values({
           projectId: body.projectId,
           pipelineId: pipeline.id,
@@ -351,7 +351,7 @@ export function featureRoutes(ctx: AppContext) {
           ...(body.parentId ? { parentId: body.parentId } : {}),
         })
         .returning();
-      if (!feature) return c.json({ error: "something went wrong saving the session; try again" }, 500);
+      if (!session) return c.json({ error: "something went wrong saving the session; try again" }, 500);
       // Mirror the card into Linear. Queued so a slow Linear never blocks the
       // card, and after the commit (like the metric) so the card exists.
       const createdBy = actor(c);
@@ -359,29 +359,29 @@ export function featureRoutes(ctx: AppContext) {
         ctx.analytics?.capture({
           event: "feature card created",
           userId: createdBy,
-          organizationId: feature.organizationId,
-          properties: { feature_id: feature.id, project_id: feature.projectId },
+          organizationId: session.organizationId,
+          properties: { feature_id: session.id, project_id: session.projectId },
         });
-        await queueLinearIssueCreate(ctx, feature);
+        await queueLinearIssueCreate(ctx, session);
       });
-      return c.json(feature, 201);
+      return c.json(session, 201);
     })
     .get("/:id", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
       const runs = await db(c, ctx)
         .select()
         .from(agentRuns)
-        .where(eq(agentRuns.featureId, feature.id))
+        .where(eq(agentRuns.sessionId, session.id))
         .orderBy(desc(agentRuns.queuedAt));
-      const [withUrl] = await withPullRequestUrls(c, ctx, [feature]);
+      const [withUrl] = await withPullRequestUrls(c, ctx, [session]);
       /** All of them: a card spanning repositories has a pull request in each. */
-      const pullRequests = await featurePullRequestTargets(db(c, ctx), feature);
+      const pullRequests = await sessionPullRequestTargets(db(c, ctx), session);
       /** And those on earlier branches. /pull-request-status says which merged. */
-      const history = await featurePullRequestHistory(db(c, ctx), feature);
+      const history = await sessionPullRequestHistory(db(c, ctx), session);
       const continued = continuedRunIds([...runs].reverse());
       return c.json({
-        ...(withUrl ?? feature),
+        ...(withUrl ?? session),
         runs: (await runsForCaller(ctx, c, runs)).map((run) => ({ ...run, continues: continued.has(run.id) })),
         pullRequests: pullRequests.map((pr) => ({
           // A removed repository's pull request is named by its address.
@@ -404,18 +404,18 @@ export function featureRoutes(ctx: AppContext) {
      * spawned others is refused: the foreign key deliberately has no cascade.
      */
     .delete("/:id", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
 
       // An agent only waiting to be spoken to is not a reason to refuse.
-      await releaseHeldRuns(ctx, feature.id);
+      await releaseHeldRuns(ctx, session.id);
       const outcome = await db(c, ctx)
         .transaction(async (tx) => {
           /** The row lock startRunIfIdle takes, so a delete and a run start serialize. */
           const [locked] = await tx
-            .select({ id: features.id, movingSince: features.movingSince })
-            .from(features)
-            .where(eq(features.id, feature.id))
+            .select({ id: sessions.id, movingSince: sessions.movingSince })
+            .from(sessions)
+            .where(eq(sessions.id, session.id))
             .for("update");
           if (!locked) return "gone" as const;
           // A pointer to a moved card may go; a card in flight would take its export with it.
@@ -423,13 +423,13 @@ export function featureRoutes(ctx: AppContext) {
 
           // After the lock, so a part filed this instant is counted, not a
           // 500.
-          const children = await childCount(tx, feature.id);
+          const children = await childCount(tx, session.id);
           if (children > 0) return { refused: parentDeleteRefusal(children) };
 
           const [active] = await tx
             .select({ id: agentRuns.id })
             .from(agentRuns)
-            .where(and(eq(agentRuns.featureId, feature.id), inArray(agentRuns.status, ACTIVE_RUN_STATUSES)))
+            .where(and(eq(agentRuns.sessionId, session.id), inArray(agentRuns.status, ACTIVE_RUN_STATUSES)))
             .limit(1);
           // Queued counts as working, so no job can name a run this delete
           // removes.
@@ -440,7 +440,7 @@ export function featureRoutes(ctx: AppContext) {
            * the other order leaves a metered sandbox nothing can name.
            * Destroyed rows are read too, so they go as well.
            */
-          const owned = await tx.select().from(sandboxes).where(eq(sandboxes.featureId, feature.id));
+          const owned = await tx.select().from(sandboxes).where(eq(sandboxes.sessionId, session.id));
           for (const sandbox of owned.filter((s) => s.status !== "destroyed")) {
             try {
               const driver = driverForSandbox(ctx.drivers, sandbox, ctx);
@@ -464,15 +464,15 @@ export function featureRoutes(ctx: AppContext) {
 
           // Local mode: removing the worktree leaves the branch where it is.
           // Uncommitted work goes, and so does the workspace directory.
-          const repos = await tx.select().from(repositories).where(eq(repositories.projectId, feature.projectId));
-          await ctx.worktrees.removeWorkspace(repos, feature.id);
+          const repos = await tx.select().from(repositories).where(eq(repositories.projectId, session.projectId));
+          await ctx.worktrees.removeWorkspace(repos, session.id);
 
           // Runs, gate checks, history and pull request links cascade from
           // this row.
-          await tx.delete(features).where(eq(features.id, feature.id));
+          await tx.delete(sessions).where(eq(sessions.id, session.id));
           /**
            * The sandbox rows go last and by id: agent_runs.sandbox_id is "no
-           * action", and the delete above set their feature_id to null. That
+           * action", and the delete above set their session_id to null. That
            * "set null" normally leaves evidence of a machine adrift; here the
            * machines are confirmed gone.
            */
@@ -510,9 +510,9 @@ export function featureRoutes(ctx: AppContext) {
       }
 
       ctx.bus.emitBoardEvent({
-        type: "feature_deleted",
-        projectId: feature.projectId,
-        featureId: feature.id,
+        type: "session_deleted",
+        projectId: session.projectId,
+        sessionId: session.id,
       });
       return c.json({ ok: true });
     })
@@ -521,73 +521,73 @@ export function featureRoutes(ctx: AppContext) {
      * go first; one in the middle of a turn is refused, not stopped.
      */
     .post("/:id/archive", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
-      if (isCoordinatorCard(feature)) return c.json({ error: "A workstream cannot be archived." }, 400);
-      if (feature.archivedAt) return c.json(feature);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
+      if (isCoordinatorCard(session)) return c.json({ error: "A workstream cannot be archived." }, 400);
+      if (session.archivedAt) return c.json(session);
 
-      await releaseHeldRuns(ctx, feature.id);
+      await releaseHeldRuns(ctx, session.id);
       const outcome = await db(c, ctx).transaction(async (tx) => {
-        const [locked] = await tx.select({ id: features.id }).from(features).where(eq(features.id, feature.id)).for("update");
+        const [locked] = await tx.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, session.id)).for("update");
         if (!locked) return "gone" as const;
         const [active] = await tx
           .select({ id: agentRuns.id })
           .from(agentRuns)
-          .where(and(eq(agentRuns.featureId, feature.id), inArray(agentRuns.status, ACTIVE_RUN_STATUSES)))
+          .where(and(eq(agentRuns.sessionId, session.id), inArray(agentRuns.status, ACTIVE_RUN_STATUSES)))
           .limit(1);
         if (active) return "busy" as const;
         const [updated] = await tx
-          .update(features)
+          .update(sessions)
           .set({ archivedAt: new Date() })
-          .where(eq(features.id, feature.id))
+          .where(eq(sessions.id, session.id))
           .returning();
         return updated ?? ("gone" as const);
       });
       if (outcome === "gone") return c.json({ error: "not found" }, 404);
       if (outcome === "busy") return c.json({ error: CARD_BUSY_ARCHIVE, code: "CARD_BUSY" }, 409);
-      ctx.bus.emitBoardEvent({ type: "feature_updated", projectId: feature.projectId, featureId: feature.id });
+      ctx.bus.emitBoardEvent({ type: "session_updated", projectId: session.projectId, sessionId: session.id });
       return c.json(outcome);
     })
     .post("/:id/unarchive", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
-      if (!feature.archivedAt) return c.json(feature);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
+      if (!session.archivedAt) return c.json(session);
       const [updated] = await db(c, ctx)
-        .update(features)
+        .update(sessions)
         .set({ archivedAt: null, updatedAt: new Date() })
-        .where(eq(features.id, feature.id))
+        .where(eq(sessions.id, session.id))
         .returning();
       if (!updated) return c.json({ error: "not found" }, 404);
-      ctx.bus.emitBoardEvent({ type: "feature_updated", projectId: feature.projectId, featureId: feature.id });
+      ctx.bus.emitBoardEvent({ type: "session_updated", projectId: session.projectId, sessionId: session.id });
       return c.json(updated);
     })
     /** Which browser this card's agents may use, or null for none. A held agent is let go, since its tools are fixed. */
     .put("/:id/browser", zValidator("json", z.object({ browser: z.enum(["bento", "own"]).nullable() })), async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
       const { browser } = c.req.valid("json");
-      if (feature.browser === browser) return c.json(feature);
+      if (session.browser === browser) return c.json(session);
       const [updated] = await db(c, ctx)
-        .update(features)
+        .update(sessions)
         .set({ browser, updatedAt: new Date() })
-        .where(eq(features.id, feature.id))
+        .where(eq(sessions.id, session.id))
         .returning();
       if (!updated) return c.json({ error: "not found" }, 404);
       deferAfterCommit(c, async () => {
-        await releaseHeldRuns(ctx, feature.id, { waitMs: 0 }).catch(() => {});
-        ctx.bus.emitBoardEvent({ type: "feature_updated", projectId: feature.projectId, featureId: feature.id });
+        await releaseHeldRuns(ctx, session.id, { waitMs: 0 }).catch(() => {});
+        ctx.bus.emitBoardEvent({ type: "session_updated", projectId: session.projectId, sessionId: session.id });
       });
       return c.json(updated);
     })
     /** Every finished run's events in order. The live run is streamed instead. */
     .get("/:id/conversation", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
       const terminal = ["succeeded", "failed", "cancelled"];
       const runRows = await db(c, ctx)
         .select()
         .from(agentRuns)
-        .where(eq(agentRuns.featureId, feature.id))
+        .where(eq(agentRuns.sessionId, session.id))
         .orderBy(asc(agentRuns.queuedAt));
       // The last 30 finished runs bound the payload.
       const finishedRuns = runRows.filter((r) => terminal.includes(r.status)).slice(-30);
@@ -623,7 +623,7 @@ export function featureRoutes(ctx: AppContext) {
               .where(and(eq(runEvents.runId, run.id), sql`${runEvents.seq} < ${firstSeq}`));
         const earlier = earlierRows[0]?.earlier ?? 0;
         // Keep the checklist visible without adding out-of-page rows to the transcript.
-        const olderTodos = feature.projectSessionId && firstSeq !== null && earlier > 0 && !tail.some((e) => e.type === "thread_todos")
+        const olderTodos = session.projectSessionId && firstSeq !== null && earlier > 0 && !tail.some((e) => e.type === "thread_todos")
           ? (await db(c, ctx)
               .select({ seq: runEvents.seq, payload: runEvents.payload })
               .from(runEvents)
@@ -652,16 +652,16 @@ export function featureRoutes(ctx: AppContext) {
       // can wait on a full queue.
       const pending = await db(c, ctx)
         .select()
-        .from(featureMessages)
+        .from(sessionMessages)
         .where(and(
-          eq(featureMessages.featureId, feature.id),
-          sql`(${featureMessages.status} = 'queued' or (
-            ${featureMessages.status} = 'delivered'
-            and exists (select 1 from ${agentRuns} r where r.id = ${featureMessages.runId} and r.status in ('queued', 'starting'))
-            and not exists (select 1 from ${runEvents} e where e.run_id = ${featureMessages.runId} and e.type = 'message' and e.payload->>'role' = 'user')
+          eq(sessionMessages.sessionId, session.id),
+          sql`(${sessionMessages.status} = 'queued' or (
+            ${sessionMessages.status} = 'delivered'
+            and exists (select 1 from ${agentRuns} r where r.id = ${sessionMessages.runId} and r.status in ('queued', 'starting'))
+            and not exists (select 1 from ${runEvents} e where e.run_id = ${sessionMessages.runId} and e.type = 'message' and e.payload->>'role' = 'user')
           ))`,
         ))
-        .orderBy(asc(featureMessages.createdAt));
+        .orderBy(asc(sessionMessages.createdAt));
       return c.json({
         blocks,
         pending: pending.map((m) => ({ id: m.id, text: m.text, status: m.status, createdAt: m.createdAt })),
@@ -677,24 +677,24 @@ export function featureRoutes(ctx: AppContext) {
       /** The agent that answers, from here on: `/agent-<name>` in a composer. */
       agentProfileId: z.string().uuid().optional(),
     })), async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
-      const moved = moveRefusal(feature);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
+      const moved = moveRefusal(session);
       if (moved) return c.json(moved, 409);
       const body = c.req.valid("json");
       const owned = body.agentProfileId ? await ownedProfile(db(c, ctx), actor(c), body.agentProfileId) : null;
       // Another team's agent would carry that team's keys into this card's run.
-      const switchTo = owned && owned.organizationId === feature.organizationId ? owned : null;
+      const switchTo = owned && owned.organizationId === session.organizationId ? owned : null;
       if (body.agentProfileId && !switchTo) return c.json({ error: UNKNOWN_AGENT, code: "UNKNOWN_AGENT" }, 400);
       // A chat's coordinator keeps its own agent: `/agent-<name>` there starts a thread (POST /api/projects/:id/chat/threads).
-      if (switchTo && isCoordinatorCard(feature)) return c.json({ error: "In a project chat, naming an agent starts a thread on it." }, 400);
+      if (switchTo && isCoordinatorCard(session)) return c.json({ error: "In a project chat, naming an agent starts a thread on it." }, 400);
       // A session finished by its merge is reopened by the next message; any other finished card is reopened by hand.
-      const reopens = feature.status === "done" && !isCoordinatorCard(feature) && Boolean(body.text.trim() || body.attachments?.length);
-      if (feature.status === "cancelled" || (feature.status === "done" && !reopens)) {
-        return c.json({ error: `feature is ${feature.status}; reopen it first` }, 409);
+      const reopens = session.status === "done" && !isCoordinatorCard(session) && Boolean(body.text.trim() || body.attachments?.length);
+      if (session.status === "cancelled" || (session.status === "done" && !reopens)) {
+        return c.json({ error: `session is ${session.status}; reopen it first` }, 409);
       }
       const reopen = async () =>
-        reopens && !(await reopenFeature(ctx, feature.id, actor(c)))
+        reopens && !(await reopenSession(ctx, session.id, actor(c)))
           ? c.json({ error: "the session moved while you were looking at it" }, 409)
           : null;
       let text = body.text.trim();
@@ -703,7 +703,7 @@ export function featureRoutes(ctx: AppContext) {
         db(c, ctx)
           .select()
           .from(agentRuns)
-          .where(and(eq(agentRuns.featureId, feature.id), eq(agentRuns.type, "pipeline")))
+          .where(and(eq(agentRuns.sessionId, session.id), eq(agentRuns.type, "pipeline")))
           .orderBy(desc(agentRuns.queuedAt))
           .limit(1);
       let [newest] = await newestRun();
@@ -713,17 +713,17 @@ export function featureRoutes(ctx: AppContext) {
        * cut off.
        */
       if (switchTo && newest && newest.agentProfileId !== switchTo.id && (ACTIVE_RUN_STATUSES as readonly string[]).includes(newest.status)) {
-        if ((await releaseHeldRuns(ctx, feature.id)) !== "idle") {
+        if ((await releaseHeldRuns(ctx, session.id)) !== "idle") {
           return c.json({ error: AGENT_SWITCH_WHILE_WORKING, code: "CARD_BUSY" }, 409);
         }
         [newest] = await newestRun();
       }
-      if (!newest) return startOnMessage(ctx, c, feature, { text, attachments: body.attachments, agentProfileId: switchTo?.id }, reopen);
+      if (!newest) return startOnMessage(ctx, c, session, { text, attachments: body.attachments, agentProfileId: switchTo?.id }, reopen);
       const latest = asPipelineRun(newest);
       const working =
         latest.status === "queued" || latest.status === "starting" || latest.status === "running";
       // An idle card would start a new workspace, which needs a checkout.
-      if (!working && !(await projectHasRepositories(db(c, ctx), feature.projectId))) {
+      if (!working && !(await projectHasRepositories(db(c, ctx), session.projectId))) {
         return c.json({ error: NO_REPOSITORIES }, 409);
       }
       const refused = await reopen();
@@ -733,7 +733,7 @@ export function featureRoutes(ctx: AppContext) {
       let inputFiles: RunInputFile[] | undefined;
       if (body.attachments?.length) {
         const [sandbox] = await db(c, ctx).select().from(sandboxes)
-          .where(and(eq(sandboxes.featureId, feature.id), ne(sandboxes.status, "destroyed")))
+          .where(and(eq(sandboxes.sessionId, session.id), ne(sandboxes.status, "destroyed")))
           .orderBy(desc(sandboxes.createdAt)).limit(1);
         if (sandbox) {
           const attached = await attachToMessage(ctx, sandbox, body.attachments, text);
@@ -750,10 +750,10 @@ export function featureRoutes(ctx: AppContext) {
        * Durable first: whatever delivery does, the lifecycle and boot sweep
        * find the row.
        */
-      await enqueueMessage(db(c, ctx), feature.id, text, actor(c), { id: messageId, ...(inputFiles ? { inputFiles } : {}) });
+      await enqueueMessage(db(c, ctx), session.id, text, actor(c), { id: messageId, ...(inputFiles ? { inputFiles } : {}) });
       // Reports held past the unattended ceiling go out now that a person is here.
-      if (isCoordinatorCard(feature)) {
-        const coordinatorId = await personWroteToCoordinator(ctx, db(c, ctx), feature.id);
+      if (isCoordinatorCard(session)) {
+        const coordinatorId = await personWroteToCoordinator(ctx, db(c, ctx), session.id);
         if (coordinatorId) deferAfterCommit(c, () => tellCoordinator(ctx, coordinatorId).catch(() => {}));
       }
 
@@ -766,9 +766,9 @@ export function featureRoutes(ctx: AppContext) {
           const liveSession = ctx.liveInputs.get(latest.id);
           if (liveSession && (await liveSession.deliver(text))) {
             await db(c, ctx)
-              .update(featureMessages)
+              .update(sessionMessages)
               .set({ status: "sent", runId: latest.id, sentAt: new Date() })
-              .where(eq(featureMessages.id, messageId));
+              .where(eq(sessionMessages.id, messageId));
             return c.json({ queued: false as const, live: true as const, delivery: liveSession.delivery });
           }
           /*
@@ -780,9 +780,9 @@ export function featureRoutes(ctx: AppContext) {
           respondAfterCommit(c, async () => {
             const sent = await nudgeAndAwaitSent(ctx, latest.id, async () => {
               const [row] = await ctx.db
-                .select({ status: featureMessages.status })
-                .from(featureMessages)
-                .where(eq(featureMessages.id, messageId))
+                .select({ status: sessionMessages.status })
+                .from(sessionMessages)
+                .where(eq(sessionMessages.id, messageId))
                 .limit(1);
               return row?.status === "sent";
             });
@@ -794,16 +794,16 @@ export function featureRoutes(ctx: AppContext) {
         return c.json({ queued: true as const });
       }
       // A follow-up continues the card's own work, never a judge's.
-      const conversation = await latestConversationRun(db(c, ctx), feature.id);
+      const conversation = await latestConversationRun(db(c, ctx), session.id);
       const followUp = conversation ?? latest;
       const resumeFrom = await coordinatorFollowUp(
         db(c, ctx),
-        feature,
+        session,
         switchTo ? await switchedFollowUp(db(c, ctx), followUp, switchTo) : followUp,
         ctx.env.BENTO_COORDINATOR_ROLLOVER_TOKENS,
       );
       // Older messages have no author.
-      const claimed = await claimQueuedMessages(db(c, ctx), feature.id, {
+      const claimed = await claimQueuedMessages(db(c, ctx), session.id, {
         userId: actor(c), includeAnonymous: true,
       });
       if (claimed.length === 0) {
@@ -814,7 +814,7 @@ export function featureRoutes(ctx: AppContext) {
       const claimedFiles = claimed.flatMap((m) => m.inputFiles ?? []);
       const run = await startRunIfIdle(db(c, ctx), {
         type: "pipeline" as const,
-        featureId: feature.id,
+        sessionId: session.id,
         stageId: resumeFrom.stageId,
         agentProfileId: resumeFrom.agentProfileId,
         prompt: claimed.map((m) => m.text).join("\n"),
@@ -848,10 +848,10 @@ export function featureRoutes(ctx: AppContext) {
      * source repository, so it outlives the sandbox and the worktree.
      */
     .get("/:id/changes", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
-      const repos = await collectFeatureChanges(ctx, feature.projectId, feature.branchName);
-      return c.json({ branch: feature.branchName, repositories: repos });
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
+      const repos = await collectSessionChanges(ctx, session.projectId, session.branchName);
+      return c.json({ branch: session.branchName, repositories: repos });
     })
     /**
      * One text file of the card's work, by the path an agent wrote for it
@@ -859,9 +859,9 @@ export function featureRoutes(ctx: AppContext) {
      * a page.
      */
     .get("/:id/file", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
-      const file = await readCardFile(ctx, feature, c.req.query("path") ?? "");
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
+      const file = await readCardFile(ctx, session, c.req.query("path") ?? "");
       if (!file) return c.json({ error: "not found" }, 404);
       return c.json(file);
     })
@@ -871,9 +871,9 @@ export function featureRoutes(ctx: AppContext) {
      * every byte.
      */
     .get("/:id/image", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
-      const image = await readCardImage(ctx, feature, c.req.query("path") ?? "");
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
+      const image = await readCardImage(ctx, session, c.req.query("path") ?? "");
       if (!image) return c.json({ error: "not found" }, 404);
       c.header("content-type", image.mime);
       c.header("x-content-type-options", "nosniff");
@@ -883,8 +883,8 @@ export function featureRoutes(ctx: AppContext) {
     })
     /** Artifact metadata, newest first. Bodies: /api/artifacts/:id/content. */
     .get("/:id/artifacts", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
       const rows = await db(c, ctx)
         .select({
           id: runArtifacts.id,
@@ -898,7 +898,7 @@ export function featureRoutes(ctx: AppContext) {
           createdAt: runArtifacts.createdAt,
         })
         .from(runArtifacts)
-        .where(eq(runArtifacts.featureId, feature.id))
+        .where(eq(runArtifacts.sessionId, session.id))
         .orderBy(desc(runArtifacts.createdAt))
         .limit(200);
       return c.json(rows);
@@ -912,33 +912,33 @@ export function featureRoutes(ctx: AppContext) {
       // Unfinished product, so a non-tester gets 404. The access check still
       // runs after it: the flag is not an authorization boundary.
       if (!(await getBetaTester(ctx, c))) return c.json({ error: "not found" }, 404);
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
-      return c.json(await relatedGroup(db(c, ctx), feature));
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
+      return c.json(await relatedGroup(db(c, ctx), session));
     })
     /** Reopens a finished card. */
     .post("/:id/back", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
-      const moved = moveRefusal(feature);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
+      const moved = moveRefusal(session);
       if (moved) return c.json(moved, 409);
-      if (feature.status !== "done") return c.json({ error: "only a finished session can be reopened" }, 409);
-      const result = await reopenFeature(ctx, feature.id, actor(c));
+      if (session.status !== "done") return c.json({ error: "only a finished session can be reopened" }, 409);
+      const result = await reopenSession(ctx, session.id, actor(c));
       if (!result) return c.json({ error: "the session changed while you were looking at it" }, 409);
-      const [updated] = await db(c, ctx).select().from(features).where(eq(features.id, feature.id));
+      const [updated] = await db(c, ctx).select().from(sessions).where(eq(sessions.id, session.id));
       return c.json(updated);
     })
     /** Marks the card done. */
     .post("/:id/finish", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
-      const moved = moveRefusal(feature);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
+      const moved = moveRefusal(session);
       if (moved) return c.json(moved, 409);
-      if (feature.status === "done") return c.json({ error: "feature is already done" }, 409);
-      if (feature.status === "cancelled") return c.json({ error: "feature is cancelled; reopen it first" }, 409);
-      const result = await finishFeature(ctx, feature.id, actor(c));
+      if (session.status === "done") return c.json({ error: "session is already done" }, 409);
+      if (session.status === "cancelled") return c.json({ error: "session is cancelled; reopen it first" }, 409);
+      const result = await finishSession(ctx, session.id, actor(c));
       if (!result) return c.json({ error: "the session changed while you were looking at it" }, 409);
-      const [updated] = await db(c, ctx).select().from(features).where(eq(features.id, feature.id));
+      const [updated] = await db(c, ctx).select().from(sessions).where(eq(sessions.id, session.id));
       return c.json(updated);
     })
     /** Files the card under a lane of the board. A label only: no agent starts or stops. */
@@ -946,29 +946,29 @@ export function featureRoutes(ctx: AppContext) {
       "/:id/lane",
       zValidator("json", z.object({ stageId: z.string().uuid().nullable() })),
       async (c) => {
-        const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-        if (!feature) return c.json({ error: "not found" }, 404);
-        const moved = moveRefusal(feature);
+        const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+        if (!session) return c.json({ error: "not found" }, 404);
+        const moved = moveRefusal(session);
         if (moved) return c.json(moved, 409);
         const target = c.req.valid("json").stageId;
         if (target) {
           const [stage] = await db(c, ctx)
             .select({ id: stages.id })
             .from(stages)
-            .where(and(eq(stages.id, target), eq(stages.pipelineId, feature.pipelineId)));
+            .where(and(eq(stages.id, target), eq(stages.pipelineId, session.pipelineId)));
           if (!stage) return c.json({ error: "that lane is not on this session's board" }, 400);
         }
         const [updated] = await db(c, ctx)
-          .update(features)
+          .update(sessions)
           .set({ boardStageId: target, updatedAt: new Date() })
-          .where(eq(features.id, feature.id))
+          .where(eq(sessions.id, session.id))
           .returning();
         ctx.bus.emitBoardEvent({
-          type: "feature_updated",
-          projectId: feature.projectId,
-          featureId: feature.id,
-          status: feature.status,
-          currentStageId: feature.currentStageId,
+          type: "session_updated",
+          projectId: session.projectId,
+          sessionId: session.id,
+          status: session.status,
+          currentStageId: session.currentStageId,
         });
         return c.json(updated);
       },
@@ -979,21 +979,21 @@ export function featureRoutes(ctx: AppContext) {
      * host driver reads worktrees and a clone driver exports bundles.
      */
     .post("/:id/publish", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
-      const moved = moveRefusal(feature);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
+      const moved = moveRefusal(session);
       if (moved) return c.json(moved, 409);
-      const result = await publishCard(ctx, db(c, ctx), feature, actor(c), (task) => deferAfterCommit(c, async () => task()));
+      const result = await publishCard(ctx, db(c, ctx), session, actor(c), (task) => deferAfterCommit(c, async () => task()));
       if ("refused" in result) return c.json({ error: result.refused }, 409);
       return c.json(result);
     })
     /** Its own request: it costs a GitHub round trip per pull request. */
     .get("/:id/merge-status", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
       const rows = c.req.query("history") === "all"
-        ? await featurePullRequestHistory(db(c, ctx), feature)
-        : await featurePullRequestTargets(db(c, ctx), feature);
+        ? await sessionPullRequestHistory(db(c, ctx), session)
+        : await sessionPullRequestTargets(db(c, ctx), session);
       if (rows.length === 0) return c.json([]);
       const connection = await githubConnectionFor(ctx);
       const states = await readMergeStates(connection, rows);
@@ -1002,11 +1002,11 @@ export function featureRoutes(ctx: AppContext) {
     })
     /** How every pull request the card ever opened ended, not only the live ones. */
     .get("/:id/pull-request-status", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
-      const history = await featurePullRequestHistory(db(c, ctx), feature);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
+      const history = await sessionPullRequestHistory(db(c, ctx), session);
       const urls = new Set(history.map((pr) => pr.url));
-      const current = await featurePullRequestTargets(db(c, ctx), feature);
+      const current = await sessionPullRequestTargets(db(c, ctx), session);
       const rows = [...history, ...current.filter((pr) => !urls.has(pr.url))];
       if (rows.length === 0) return c.json([]);
       const connection = await githubConnectionFor(ctx);
@@ -1018,20 +1018,20 @@ export function featureRoutes(ctx: AppContext) {
         // A merge on GitHub is often seen here first. Not awaited: letting a held agent go takes seconds.
         deferAfterCommit(c, async () => {
           void (async () => {
-            await recordEnded(ctx.db, feature.id, merged, "merged");
-            await recordEnded(ctx.db, feature.id, ended("closed"), "closed");
-            await finishMergedSession(ctx, feature.id, by);
-          })().catch((err: unknown) => console.warn(`could not finish merged session ${feature.id}:`, err));
+            await recordEnded(ctx.db, session.id, merged, "merged");
+            await recordEnded(ctx.db, session.id, ended("closed"), "closed");
+            await finishMergedSession(ctx, session.id, by);
+          })().catch((err: unknown) => console.warn(`could not finish merged session ${session.id}:`, err));
         });
       }
       return c.json(states);
     })
     .get("/:id/check-status", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
       const rows = c.req.query("history") === "all"
-        ? await featurePullRequestHistory(db(c, ctx), feature)
-        : await featurePullRequestTargets(db(c, ctx), feature);
+        ? await sessionPullRequestHistory(db(c, ctx), session)
+        : await sessionPullRequestTargets(db(c, ctx), session);
       if (rows.length === 0) return c.json([]);
       const connection = await githubConnectionFor(ctx);
       const states = await readCheckStates(connection, rows);
@@ -1042,11 +1042,11 @@ export function featureRoutes(ctx: AppContext) {
      * merged, with no agent working, is finished: its work has landed.
      */
     .post("/:id/merge", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
-      const moved = moveRefusal(feature);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
+      const moved = moveRefusal(session);
       if (moved) return c.json(moved, 409);
-      const rows = await featurePullRequestTargets(db(c, ctx), feature);
+      const rows = await sessionPullRequestTargets(db(c, ctx), session);
       if (rows.length === 0) return c.json({ error: "This session has no open pull request." }, 409);
       const connection = await githubConnectionFor(ctx);
       const merge = connection?.mergePullRequest?.bind(connection);
@@ -1066,13 +1066,13 @@ export function featureRoutes(ctx: AppContext) {
             }
           }),
         );
-        await recordEnded(ctx.db, feature.id, results.filter((r) => r.merged).map((r) => r.url), "merged");
+        await recordEnded(ctx.db, session.id, results.filter((r) => r.merged).map((r) => r.url), "merged");
         // A pull request closed without merging is not waited for: another repository's may carry the work.
         const live = results.filter((r) => !("closed" in r && r.closed));
         let finished = false;
-        if (live.length > 0 && live.every((r) => r.merged) && feature.status !== "cancelled" && !isCoordinatorCard(feature)) {
-          const agent = await releaseHeldRuns(ctx, feature.id);
-          finished = agent === "idle" && (await finishFeature(ctx, feature.id, by)) !== null;
+        if (live.length > 0 && live.every((r) => r.merged) && session.status !== "cancelled" && !isCoordinatorCard(session)) {
+          const agent = await releaseHeldRuns(ctx, session.id);
+          finished = agent === "idle" && (await finishSession(ctx, session.id, by)) !== null;
         }
         return Response.json({ results, finished });
       });
@@ -1080,17 +1080,17 @@ export function featureRoutes(ctx: AppContext) {
     })
     /** Checks are re-read here, so a stale drawer cannot start a run nothing needs. */
     .post("/:id/fix-ci-tests", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
-      const moved = moveRefusal(feature);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
+      const moved = moveRefusal(session);
       if (moved) return c.json(moved, 409);
-      if (feature.status === "done" || feature.status === "cancelled") {
-        return c.json({ error: `feature is ${feature.status}; reopen it first` }, 409);
+      if (session.status === "done" || session.status === "cancelled") {
+        return c.json({ error: `session is ${session.status}; reopen it first` }, 409);
       }
-      if (!feature.branchName) {
+      if (!session.branchName) {
         return c.json({ error: "this session has no branch yet; send it a message to start an agent first" }, 409);
       }
-      const rows = await featurePullRequestTargets(db(c, ctx), feature);
+      const rows = await sessionPullRequestTargets(db(c, ctx), session);
       if (rows.length === 0) {
         return c.json({ error: "this session has no pull request yet; publish it first" }, 409);
       }
@@ -1113,10 +1113,10 @@ export function featureRoutes(ctx: AppContext) {
         );
       }
 
-      const result = await startFeatureFollowUpRun(
+      const result = await startSessionFollowUpRun(
         ctx,
         db(c, ctx),
-        feature,
+        session,
         buildCiFixPrompt(failing),
         actor(c),
         "stage",
@@ -1137,17 +1137,17 @@ export function featureRoutes(ctx: AppContext) {
      * whatever the stage's setting. Conflicts are re-read from GitHub here.
      */
     .post("/:id/resolve-conflicts", async (c) => {
-      const feature = await getAccessibleFeature(ctx, c, c.req.param("id"));
-      if (!feature) return c.json({ error: "not found" }, 404);
-      const moved = moveRefusal(feature);
+      const session = await getAccessibleSession(ctx, c, c.req.param("id"));
+      if (!session) return c.json({ error: "not found" }, 404);
+      const moved = moveRefusal(session);
       if (moved) return c.json(moved, 409);
-      if (feature.status === "done" || feature.status === "cancelled") {
-        return c.json({ error: `feature is ${feature.status}; reopen it first` }, 409);
+      if (session.status === "done" || session.status === "cancelled") {
+        return c.json({ error: `session is ${session.status}; reopen it first` }, 409);
       }
-      if (!feature.branchName) {
+      if (!session.branchName) {
         return c.json({ error: "this session has no branch yet; send it a message to start an agent first" }, 409);
       }
-      const rows = await featurePullRequestTargets(db(c, ctx), feature);
+      const rows = await sessionPullRequestTargets(db(c, ctx), session);
       if (rows.length === 0) {
         return c.json({ error: "this session has no pull request yet; publish it first" }, 409);
       }
@@ -1170,11 +1170,11 @@ export function featureRoutes(ctx: AppContext) {
         );
       }
 
-      const result = await startFeatureRebaseRun(
+      const result = await startSessionRebaseRun(
         ctx,
         db(c, ctx),
-        feature,
-        buildConflictResolutionPrompt(feature.branchName, conflicted),
+        session,
+        buildConflictResolutionPrompt(session.branchName, conflicted),
         actor(c),
         (task) => deferAfterCommit(c, async () => task()),
       );
@@ -1187,21 +1187,21 @@ export function featureRoutes(ctx: AppContext) {
       return c.json(result.run, 201);
     })
     .post("/:id/link-pr", zValidator("json", z.object({ prNumber: z.number().int().positive() })), async (c) => {
-      const linked = await getAccessibleFeature(ctx, c, c.req.param("id"));
+      const linked = await getAccessibleSession(ctx, c, c.req.param("id"));
       if (!linked) return c.json({ error: "not found" }, 404);
       const moved = moveRefusal(linked);
       if (moved) return c.json(moved, 409);
       const [updated] = await db(c, ctx)
-        .update(features)
+        .update(sessions)
         .set({ prNumber: c.req.valid("json").prNumber, updatedAt: new Date() })
-        .where(eq(features.id, c.req.param("id")))
+        .where(eq(sessions.id, c.req.param("id")))
         .returning();
       if (!updated) return c.json({ error: "not found" }, 404);
       return c.json(updated);
     })
     .get("/:id/history", async (c) => {
-      if (!(await getAccessibleFeature(ctx, c, c.req.param("id")))) return c.json({ error: "not found" }, 404);
-      const rows = await featureHistory(c, ctx, c.req.param("id"));
+      if (!(await getAccessibleSession(ctx, c, c.req.param("id")))) return c.json({ error: "not found" }, 404);
+      const rows = await sessionHistory(c, ctx, c.req.param("id"));
       return c.json(
         rows.map(({ event, actorName, actorEmail }) => ({
           ...event,
@@ -1212,12 +1212,12 @@ export function featureRoutes(ctx: AppContext) {
     })
     /** Stage moves only. Kept for clients written before the history view. */
     .get("/:id/transitions", async (c) => {
-      if (!(await getAccessibleFeature(ctx, c, c.req.param("id")))) return c.json({ error: "not found" }, 404);
+      if (!(await getAccessibleSession(ctx, c, c.req.param("id")))) return c.json({ error: "not found" }, 404);
       const rows = await db(c, ctx)
         .select()
-        .from(featureEvents)
-        .where(and(eq(featureEvents.featureId, c.req.param("id"))))
-        .orderBy(asc(featureEvents.at));
+        .from(sessionEvents)
+        .where(and(eq(sessionEvents.sessionId, c.req.param("id"))))
+        .orderBy(asc(sessionEvents.at));
       return c.json(rows);
     });
 }

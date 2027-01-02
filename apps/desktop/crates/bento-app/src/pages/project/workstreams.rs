@@ -76,7 +76,7 @@ fn card(s: &State, machine: Option<&str>, x: &ChatSession, threads: &[ChatThread
     if let Some(place) = x.moved_to.as_deref() {
         return pointer(s, machine, x, place, t);
     }
-    let mine: Vec<&ChatThread> = threads.iter().filter(|th| th.session_id.as_deref() == Some(x.id.as_str())).collect();
+    let mine: Vec<&ChatThread> = threads.iter().filter(|th| th.chat_id.as_deref() == Some(x.id.as_str())).collect();
     let count = |state: ThreadState| mine.iter().filter(|th| th.state == state).count();
     let (needs, working, review) = (count(ThreadState::NeedsYou), count(ThreadState::Working), count(ThreadState::ReviewReady));
     let open = mine.iter().filter(|th| th.state != ThreadState::Done).count();
@@ -134,7 +134,7 @@ fn card(s: &State, machine: Option<&str>, x: &ChatSession, threads: &[ChatThread
         chips = chips.child(chip(if mine.is_empty() { "No threads yet".to_owned() } else { plural(mine.len(), "closed thread", "closed threads") }, t.dim, t));
     }
     text = text.child(chips);
-    let feature = x.feature_id.clone();
+    let session = x.session_id.clone();
     let on = machine.map(str::to_owned);
     let mut tail = row().h_full().gap(4.0).center_y();
     if crate::placement::active(s) && !x.moving {
@@ -162,7 +162,7 @@ fn card(s: &State, machine: Option<&str>, x: &ChatSession, threads: &[ChatThread
         .focusable(true)
         .touch(t)
         .hover_fill(t.raised)
-        .on_press(move |s: &mut State| super::open_chat_on(s, on.as_deref(), &feature))
+        .on_press(move |s: &mut State| super::open_chat_on(s, on.as_deref(), &session))
         .child(col().pt(2.0).child(orb(material, flow, 20.0)))
         .child(text)
         .child(tail)
@@ -209,7 +209,7 @@ fn pointer(s: &State, machine: Option<&str>, x: &ChatSession, place: &str, t: &T
         .center_y()
         .child(rune::icon(&icons::MOVE, 12.0).color(t.faint))
         .child(label(format!("Moved to {place}. It continues there."), 11.5, 400.0, t.faint).truncate().shrink().min_w(0.0));
-    let (feature, on) = (x.feature_id.clone(), machine.map(str::to_owned));
+    let (session, on) = (x.session_id.clone(), machine.map(str::to_owned));
     row()
         .key(row_key("workstreams", machine, &x.id))
         .w_full()
@@ -223,7 +223,7 @@ fn pointer(s: &State, machine: Option<&str>, x: &ChatSession, place: &str, t: &T
         .focusable(true)
         .touch(t)
         .hover_fill(t.panel)
-        .on_press(move |s: &mut State| super::open_chat_on(s, on.as_deref(), &feature))
+        .on_press(move |s: &mut State| super::open_chat_on(s, on.as_deref(), &session))
         .child(col().pt(2.0).child(orb(metal::GUNMETAL, 0.0, 20.0)).opacity(0.5))
         .child(col().grow(1.0).shrink().min_w(0.0).gap(4.0).child(name).child(line))
         .child(col().h_full().center().child(icons::chevron(false, 11.0, t.faint)))

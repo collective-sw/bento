@@ -142,7 +142,7 @@ test("a card's saved branch comes back as the run's own branch on a new seeded m
     const card = path.join(root, "card");
     await git(root, ["clone", "-q", origin, card]);
     await git(card, ["checkout", "-q", "-b", "bento/idle-card"]);
-    await writeFile(path.join(card, "feature.ts"), "export const saved = true;\n");
+    await writeFile(path.join(card, "session.ts"), "export const saved = true;\n");
     await git(card, ["add", "."]);
     await git(card, ["commit", "-q", "-m", "the card's work"]);
     const saved = (await git(card, ["rev-parse", "HEAD"])).trim();

@@ -69,7 +69,7 @@ export function isUniqueViolation(err: unknown): boolean {
 
 /** The runs one conversation is made of: a card's, a swarm task's, or a swarm planner's. */
 export interface ConversationScope {
-  featureId: string | null;
+  sessionId: string | null;
   swarmId: string | null;
   swarmTaskId: string | null;
 }
@@ -80,8 +80,8 @@ export interface ConversationScope {
  * said once, not again on every follow-up.
  */
 export async function saidEarlier(ctx: AppContext, runId: string, scope: ConversationScope, text: string): Promise<boolean> {
-  const sameConversation = scope.featureId
-    ? sql`${agentRuns.featureId} = ${scope.featureId}::uuid`
+  const sameConversation = scope.sessionId
+    ? sql`${agentRuns.sessionId} = ${scope.sessionId}::uuid`
     : scope.swarmTaskId
       ? sql`${agentRuns.swarmTaskId} = ${scope.swarmTaskId}::uuid`
       : scope.swarmId

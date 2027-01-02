@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { and, asc, eq, inArray } from "drizzle-orm";
-import { agentProfiles, agentRuns, createDb, createPool, features, repositories, runArtifacts, runEvents, runMigrations, skillProposals, stages } from "@bento/db";
+import { agentProfiles, agentRuns, createDb, createPool, sessions, repositories, runArtifacts, runEvents, runMigrations, skillProposals, stages } from "@bento/db";
 import { LocalProcessDriver, WorktreeManager } from "@bento/sandbox";
 import PgBoss from "pg-boss";
 import pg from "pg";
@@ -118,8 +118,8 @@ async function waitFor<T>(what: string, read: () => Promise<T | null | undefined
   throw new Error(`timed out waiting for ${what}`);
 }
 
-async function runToEnd(server: Server, featureId: string, profileId: string, prompt: string): Promise<string> {
-  const started = await json<{ id: string }>(await post(server, "/api/runs", { featureId, agentProfileId: profileId, prompt }));
+async function runToEnd(server: Server, sessionId: string, profileId: string, prompt: string): Promise<string> {
+  const started = await json<{ id: string }>(await post(server, "/api/runs", { sessionId, agentProfileId: profileId, prompt }));
   const row = await waitFor(`run on ${server.name}`, async () => {
     const [r] = await server.ctx.db.select().from(agentRuns).where(eq(agentRuns.id, started.id));
     return r && !["queued", "starting", "running"].includes(r.status) ? r : null;
@@ -133,11 +133,11 @@ async function fakeProfile(server: Server): Promise<string> {
   return row!.id;
 }
 
-async function transcript(server: Server, featureId: string) {
+async function transcript(server: Server, sessionId: string) {
   const runs = await server.ctx.db
     .select({ id: agentRuns.id, status: agentRuns.status, prompt: agentRuns.prompt })
     .from(agentRuns)
-    .where(eq(agentRuns.featureId, featureId))
+    .where(eq(agentRuns.sessionId, sessionId))
     .orderBy(asc(agentRuns.queuedAt));
   const events = runs.length
     ? await server.ctx.db
@@ -152,11 +152,11 @@ async function transcript(server: Server, featureId: string) {
   return { runs, events };
 }
 
-async function worktreeOf(server: Server, featureId: string): Promise<string> {
-  const [card] = await server.ctx.db.select().from(features).where(eq(features.id, featureId));
+async function worktreeOf(server: Server, sessionId: string): Promise<string> {
+  const [card] = await server.ctx.db.select().from(sessions).where(eq(sessions.id, sessionId));
   assert.ok(card, "the session exists");
   const [repo] = await server.ctx.db.select().from(repositories).where(eq(repositories.projectId, card.projectId));
-  return server.ctx.worktrees.worktreePath(featureId, repo!.name);
+  return server.ctx.worktrees.worktreePath(sessionId, repo!.name);
 }
 
 async function status(dir: string): Promise<string[]> {
@@ -169,27 +169,27 @@ async function head(repo: string, branch: string): Promise<string> {
 }
 
 /** Check, export, import and complete, as the desktop app relays it. Returns the archive. */
-async function move(from: Server, to: Server, featureId: string): Promise<{ archive: Buffer; handoffId: string }> {
-  const plan = await json<Record<string, unknown> & { refusal: string | null }>(await from.app.request(`/api/features/${featureId}/handoff`));
+async function move(from: Server, to: Server, sessionId: string): Promise<{ archive: Buffer; handoffId: string }> {
+  const plan = await json<Record<string, unknown> & { refusal: string | null }>(await from.app.request(`/api/sessions/${sessionId}/handoff`));
   assert.equal(plan.refusal, null, "the session can move");
   const check = await json<{ ok: boolean; fullBundle: string[]; items: { status: string; message: string }[] }>(
     await post(to, "/api/handoff/check", { plan, source: from.name }),
   );
   assert.ok(check.ok, `the destination takes it: ${JSON.stringify(check.items)}`);
   const handoffId = randomUUID();
-  const exported = await post(from, `/api/features/${featureId}/handoff/export`, {
+  const exported = await post(from, `/api/sessions/${sessionId}/handoff/export`, {
     handoffId,
     destination: to.name,
     fullBundle: check.fullBundle,
   });
   assert.equal(exported.status, 200, "the export streams");
   const archive = Buffer.from(await exported.arrayBuffer());
-  const arrived = async () => (await json<{ arrived: boolean }>(await post(to, "/api/handoff/arrived", { kind: "card", id: featureId, handoffId }))).arrived;
+  const arrived = async () => (await json<{ arrived: boolean }>(await post(to, "/api/handoff/arrived", { kind: "card", id: sessionId, handoffId }))).arrived;
   assert.equal(await arrived(), false, "nothing arrived before the import");
   const imported = await to.app.request("/api/handoff/import", { method: "POST", body: archive });
   assert.equal(imported.status, 201, `the import lands: ${await imported.clone().text()}`);
   assert.equal(await arrived(), true, "the destination says the move arrived");
-  await json(await post(from, `/api/features/${featureId}/handoff/complete`, { handoffId, destination: to.name }));
+  await json(await post(from, `/api/sessions/${sessionId}/handoff/complete`, { handoffId, destination: to.name }));
   return { archive, handoffId };
 }
 
@@ -222,15 +222,15 @@ test("a card moves to another machine, works there, and comes back", { timeout: 
   const projectA = await makeProject(a);
   await makeProject(b);
   const card = await json<{ id: string }>(
-    await post(a, "/api/features", { projectId: projectA, title: "Move me", description: "a session that travels" }),
+    await post(a, "/api/sessions", { projectId: projectA, title: "Move me", description: "a session that travels" }),
   );
   const profile = await json<{ id: string }>(await post(a, "/api/profiles", { name: "Mover", cli: "fake", model: "fake-1" }));
   const firstRun = await runToEnd(a, card.id, profile.id, "ARTIFACT remember the word PELICAN");
 
   // Committed work, a tracked change and an untracked file, as an agent leaves them.
   const worktreeA = await worktreeOf(a, card.id);
-  await writeFile(path.join(worktreeA, "feature.txt"), "committed on a\n");
-  await git("git", ["-C", worktreeA, "add", "feature.txt"]);
+  await writeFile(path.join(worktreeA, "session.txt"), "committed on a\n");
+  await git("git", ["-C", worktreeA, "add", "session.txt"]);
   await git("git", ["-C", worktreeA, "-c", "user.email=t@t.test", "-c", "user.name=t", "commit", "-qm", "work on a"]);
   await writeFile(path.join(worktreeA, "README.md"), "fixture\nchanged, not committed\n");
   await writeFile(path.join(worktreeA, "scratch.txt"), "untracked\n");
@@ -239,7 +239,7 @@ test("a card moves to another machine, works there, and comes back", { timeout: 
   await writeFile(path.join(worktreeA, "local.env"), "KEY=a\n");
   await mkdir(path.join(worktreeA, "deps", "pkg"), { recursive: true });
   await writeFile(path.join(worktreeA, "deps", "pkg", "index.js"), "installed on a\n");
-  const [cardA] = await a.ctx.db.select().from(features).where(eq(features.id, card.id));
+  const [cardA] = await a.ctx.db.select().from(sessions).where(eq(sessions.id, card.id));
   const branch = cardA!.branchName!;
   const headA = await head(a.repo, branch);
   const statusA = await status(worktreeA);
@@ -268,12 +268,12 @@ test("a card moves to another machine, works there, and comes back", { timeout: 
   assert.deepEqual(await transcript(b, card.id), before, "nothing was written twice");
 
   // a now holds a pointer, which refuses work and names where the card went.
-  const refused = await post(a, "/api/runs", { featureId: card.id, agentProfileId: profile.id, prompt: "still here?" });
+  const refused = await post(a, "/api/runs", { sessionId: card.id, agentProfileId: profile.id, prompt: "still here?" });
   assert.equal(refused.status, 409);
   const refusal = (await refused.json()) as { error: string; code: string };
   assert.equal(refusal.code, "CARD_MOVED");
   assert.match(refusal.error, /moved to b/);
-  const message = await post(a, `/api/features/${card.id}/message`, { text: "hello?" });
+  const message = await post(a, `/api/sessions/${card.id}/message`, { text: "hello?" });
   assert.equal(message.status, 409, "a message is refused too");
 
   // b carries on. No session record traveled for the fake agent, so the
@@ -300,9 +300,9 @@ test("a card moves to another machine, works there, and comes back", { timeout: 
   assert.equal(await readFile(path.join(worktreeBack, "local.env"), "utf8"), "KEY=a\n", "a's ignored files are still there when the session comes back");
   assert.equal(await readFile(path.join(worktreeBack, "deps", "pkg", "index.js"), "utf8"), "installed on a\n");
   assert.equal(await readFile(path.join(worktreeB, "local.env"), "utf8").catch(() => null), null, "and never went to b");
-  const [back] = await a.ctx.db.select().from(features).where(eq(features.id, card.id));
+  const [back] = await a.ctx.db.select().from(sessions).where(eq(sessions.id, card.id));
   assert.equal(back!.movedTo, null, "a's pointer was replaced by the session");
-  const [pointer] = await b.ctx.db.select().from(features).where(eq(features.id, card.id));
+  const [pointer] = await b.ctx.db.select().from(sessions).where(eq(sessions.id, card.id));
   assert.equal(pointer!.movedTo, "a", "b holds the pointer now");
 
   // And out again: the round trip leaves nothing that blocks a second move.
@@ -313,8 +313,8 @@ test("a card moves to another machine, works there, and comes back", { timeout: 
 });
 
 test("a failed import leaves the source usable once the move is cancelled", { timeout: 120_000 }, async () => {
-  const [project] = await a.ctx.db.select({ id: features.projectId }).from(features).limit(1);
-  const card = await json<{ id: string }>(await post(a, "/api/features", { projectId: project!.id, title: "Stay", description: "x" }));
+  const [project] = await a.ctx.db.select({ id: sessions.projectId }).from(sessions).limit(1);
+  const card = await json<{ id: string }>(await post(a, "/api/sessions", { projectId: project!.id, title: "Stay", description: "x" }));
   const profile = await fakeProfile(a);
   await runToEnd(a, card.id, profile, "first");
 
@@ -322,7 +322,7 @@ test("a failed import leaves the source usable once the move is cancelled", { ti
   await writeFile(path.join(worktree, ".gitignore"), "secret.env\n");
   await writeFile(path.join(worktree, "secret.env"), "KEY=1\n");
 
-  const plan = await json<Record<string, unknown>>(await a.app.request(`/api/features/${card.id}/handoff`));
+  const plan = await json<Record<string, unknown>>(await a.app.request(`/api/sessions/${card.id}/handoff`));
   const check = await json<{ fullBundle: string[]; items: { status: string; message: string }[] }>(await post(b, "/api/handoff/check", { plan, source: "a" }));
   assert.ok(
     check.items.some((i) => i.status === "warning" && i.message === "Files git ignores (secret.env) stay on a."),
@@ -337,98 +337,98 @@ test("a failed import leaves the source usable once the move is cancelled", { ti
     "a machine without the project says to clone it first, and does not refuse",
   );
   const handoffId = randomUUID();
-  const exported = await post(a, `/api/features/${card.id}/handoff/export`, { handoffId, destination: "b", fullBundle: check.fullBundle });
+  const exported = await post(a, `/api/sessions/${card.id}/handoff/export`, { handoffId, destination: "b", fullBundle: check.fullBundle });
   const archive = Buffer.from(await exported.arrayBuffer());
 
   // While the move is under way a refuses work on the card.
-  const busy = await post(a, "/api/runs", { featureId: card.id, agentProfileId: profile, prompt: "now?" });
+  const busy = await post(a, "/api/runs", { sessionId: card.id, agentProfileId: profile, prompt: "now?" });
   assert.equal(busy.status, 409);
   assert.equal(((await busy.json()) as { code: string }).code, "CARD_MOVING");
 
-  const removed = await a.app.request(`/api/features/${card.id}`, { method: "DELETE" });
+  const removed = await a.app.request(`/api/sessions/${card.id}`, { method: "DELETE" });
   assert.equal(removed.status, 409, "a session in flight cannot be deleted");
   assert.equal(((await removed.json()) as { code: string }).code, "CARD_MOVING");
-  const linked = await post(a, `/api/features/${card.id}/link-pr`, { prNumber: 7 });
+  const linked = await post(a, `/api/sessions/${card.id}/link-pr`, { prNumber: 7 });
   assert.equal(linked.status, 409, "nor relinked");
 
   const cut = await b.app.request("/api/handoff/import", { method: "POST", body: archive.subarray(0, archive.length - 40) });
   assert.equal(cut.status, 400, "a cut archive is refused");
-  const [none] = await b.ctx.db.select().from(features).where(eq(features.id, card.id));
+  const [none] = await b.ctx.db.select().from(sessions).where(eq(sessions.id, card.id));
   assert.equal(none, undefined, "nothing of it was written on b");
 
-  await json(await post(a, `/api/features/${card.id}/handoff/cancel`, { handoffId }));
-  const [cardA] = await a.ctx.db.select().from(features).where(and(eq(features.id, card.id)));
+  await json(await post(a, `/api/sessions/${card.id}/handoff/cancel`, { handoffId }));
+  const [cardA] = await a.ctx.db.select().from(sessions).where(and(eq(sessions.id, card.id)));
   assert.equal(cardA!.movingSince, null);
   assert.equal(cardA!.movedTo, null);
   await runToEnd(a, card.id, profile, "still mine");
 
-  const late = await post(a, `/api/features/${card.id}/handoff/complete`, { handoffId, destination: "b" });
+  const late = await post(a, `/api/sessions/${card.id}/handoff/complete`, { handoffId, destination: "b" });
   assert.equal(late.status, 409, "a cancelled move cannot be completed");
-  const [still] = await a.ctx.db.select().from(features).where(eq(features.id, card.id));
+  const [still] = await a.ctx.db.select().from(sessions).where(eq(sessions.id, card.id));
   assert.equal(still!.movedTo, null);
 });
 
 test("a move whose lock lapsed does not take a card that was used again", { timeout: 120_000 }, async () => {
-  const [project] = await a.ctx.db.select({ id: features.projectId }).from(features).limit(1);
-  const card = await json<{ id: string }>(await post(a, "/api/features", { projectId: project!.id, title: "Lapse", description: "x" }));
+  const [project] = await a.ctx.db.select({ id: sessions.projectId }).from(sessions).limit(1);
+  const card = await json<{ id: string }>(await post(a, "/api/sessions", { projectId: project!.id, title: "Lapse", description: "x" }));
   const profile = await fakeProfile(a);
   await runToEnd(a, card.id, profile, "first");
 
   const handoffId = randomUUID();
-  const exported = await post(a, `/api/features/${card.id}/handoff/export`, { handoffId, destination: "b", fullBundle: [] });
+  const exported = await post(a, `/api/sessions/${card.id}/handoff/export`, { handoffId, destination: "b", fullBundle: [] });
   await exported.arrayBuffer();
-  await json(await post(a, `/api/features/${card.id}/handoff/keep`, { handoffId }));
+  await json(await post(a, `/api/sessions/${card.id}/handoff/keep`, { handoffId }));
 
-  await a.ctx.db.update(features).set({ movingSince: new Date(Date.now() - 11 * 60_000) }).where(eq(features.id, card.id));
-  const kept = await post(a, `/api/features/${card.id}/handoff/keep`, { handoffId });
+  await a.ctx.db.update(sessions).set({ movingSince: new Date(Date.now() - 11 * 60_000) }).where(eq(sessions.id, card.id));
+  const kept = await post(a, `/api/sessions/${card.id}/handoff/keep`, { handoffId });
   assert.equal(kept.status, 409, "a lapsed lock is not taken back");
   await runToEnd(a, card.id, profile, "used again");
 
-  const done = await post(a, `/api/features/${card.id}/handoff/complete`, { handoffId, destination: "b" });
+  const done = await post(a, `/api/sessions/${card.id}/handoff/complete`, { handoffId, destination: "b" });
   assert.equal(done.status, 409);
   assert.equal(((await done.json()) as { code: string }).code, "HANDOFF_STALE");
-  const [cardA] = await a.ctx.db.select().from(features).where(eq(features.id, card.id));
+  const [cardA] = await a.ctx.db.select().from(sessions).where(eq(sessions.id, card.id));
   assert.equal(cardA!.movedTo, null);
   assert.equal(cardA!.movingSince, null);
 });
 
 test("a card keeps its lane by name, its follow-up branch and a suggested skill", { timeout: 120_000 }, async () => {
-  const [project] = await a.ctx.db.select({ id: features.projectId }).from(features).limit(1);
+  const [project] = await a.ctx.db.select({ id: sessions.projectId }).from(sessions).limit(1);
   const board = await json<{ id: string; stages: { id: string; name: string }[] }>(await a.app.request(`/api/projects/${project!.id}/pipeline`));
   const shared = board.stages[1]!;
-  const card = await json<{ id: string }>(await post(a, "/api/features", { projectId: project!.id, title: "Filed", description: "x" }));
-  await json(await post(a, `/api/features/${card.id}/lane`, { stageId: shared.id }));
+  const card = await json<{ id: string }>(await post(a, "/api/sessions", { projectId: project!.id, title: "Filed", description: "x" }));
+  await json(await post(a, `/api/sessions/${card.id}/lane`, { stageId: shared.id }));
   await runToEnd(a, card.id, await fakeProfile(a), "first");
 
   // As a run after a merged pull request leaves it: checked out on a branch the card has not taken yet.
   const worktree = await worktreeOf(a, card.id);
-  const [before] = await a.ctx.db.select().from(features).where(eq(features.id, card.id));
+  const [before] = await a.ctx.db.select().from(sessions).where(eq(sessions.id, card.id));
   const followUp = `${before!.branchName}-2`;
   await git("git", ["-C", worktree, "checkout", "-q", "-b", followUp, "main"]);
-  await a.ctx.db.update(features).set({ followUpBranch: followUp, browser: "own" }).where(eq(features.id, card.id));
-  await a.ctx.db.insert(skillProposals).values({ featureId: card.id, name: "deploy", description: "How to deploy", instructions: "Run it." });
+  await a.ctx.db.update(sessions).set({ followUpBranch: followUp, browser: "own" }).where(eq(sessions.id, card.id));
+  await a.ctx.db.insert(skillProposals).values({ sessionId: card.id, name: "deploy", description: "How to deploy", instructions: "Run it." });
 
   await move(a, b, card.id);
-  const [there] = await b.ctx.db.select().from(features).where(eq(features.id, card.id));
+  const [there] = await b.ctx.db.select().from(sessions).where(eq(sessions.id, card.id));
   const [lane] = await b.ctx.db.select().from(stages).where(eq(stages.id, there!.boardStageId!));
   assert.equal(lane!.name, shared.name);
   assert.equal(there!.branchName, before!.branchName);
   assert.equal(there!.followUpBranch, followUp);
   assert.equal(there!.browser, null, "the browser stays with the machine it is on");
   assert.equal(await head(b.repo, followUp), await head(a.repo, followUp));
-  const proposals = await b.ctx.db.select().from(skillProposals).where(eq(skillProposals.featureId, card.id));
+  const proposals = await b.ctx.db.select().from(skillProposals).where(eq(skillProposals.sessionId, card.id));
   assert.deepEqual(proposals.map((p) => [p.name, p.status]), [["deploy", "pending"]]);
 
   // A lane only one machine has is dropped with a warning, and the runs still arrive.
   const extra = await json<{ id: string }>(await post(b, "/api/stages", { pipelineId: there!.pipelineId, name: "Only on b" }));
-  await json(await post(b, `/api/features/${card.id}/lane`, { stageId: extra.id }));
-  await b.ctx.db.update(agentRuns).set({ stageId: extra.id }).where(eq(agentRuns.featureId, card.id));
-  const plan = await json<Record<string, unknown>>(await b.app.request(`/api/features/${card.id}/handoff`));
+  await json(await post(b, `/api/sessions/${card.id}/lane`, { stageId: extra.id }));
+  await b.ctx.db.update(agentRuns).set({ stageId: extra.id }).where(eq(agentRuns.sessionId, card.id));
+  const plan = await json<Record<string, unknown>>(await b.app.request(`/api/sessions/${card.id}/handoff`));
   const check = await json<{ ok: boolean; items: { kind: string; status: string; message: string }[] }>(await post(a, "/api/handoff/check", { plan, destination: "a" }));
   assert.ok(check.ok);
   assert.match(check.items.find((i) => i.kind === "stage")!.message, /no lane named Only on b/);
   await move(b, a, card.id);
-  const [back] = await a.ctx.db.select().from(features).where(eq(features.id, card.id));
+  const [back] = await a.ctx.db.select().from(sessions).where(eq(sessions.id, card.id));
   assert.equal(back!.boardStageId, null);
-  assert.equal((await a.ctx.db.select().from(agentRuns).where(eq(agentRuns.featureId, card.id))).length, 1);
+  assert.equal((await a.ctx.db.select().from(agentRuns).where(eq(agentRuns.sessionId, card.id))).length, 1);
 });

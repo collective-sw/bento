@@ -24,12 +24,12 @@ fn stages(create_pr: bool) -> Value {
 fn open(s: &mut State, id: &str, detail: Value, create_pr: bool) {
     crate::fixtures::board(s);
     s.selected = Some(id.into());
-    if s.transcript.feature != id {
-        s.transcript = crate::state::Transcript { feature: id.into(), ..Default::default() };
+    if s.transcript.session != id {
+        s.transcript = crate::state::Transcript { session: id.into(), ..Default::default() };
     }
     let detail: CardDetail = serde_json::from_value(detail).unwrap();
     s.card = CardState {
-        feature: Some(id.into()),
+        session: Some(id.into()),
         detail: Some(detail),
         stages: serde_json::from_value(stages(create_pr)).unwrap(),
         profiles: serde_json::from_str(AGENTS).unwrap(),
@@ -45,7 +45,7 @@ fn running(s: &mut State, live: bool) {
         "webhooks",
         json!({"id": "webhooks", "projectId": "bento", "title": "Retry failed webhook deliveries", "status": "active", "currentStageId": "implementation",
             "branchName": "bento/retry-failed-webhook-deliveries-1f2a",
-            "runs": [{"id": "run-webhooks", "featureId": "webhooks", "agentProfileId": "agent-implementation", "status": "running", "role": "stage", "liveSession": live}]}),
+            "runs": [{"id": "run-webhooks", "sessionId": "webhooks", "agentProfileId": "agent-implementation", "status": "running", "role": "stage", "liveSession": live}]}),
         false,
     );
 }
@@ -58,7 +58,7 @@ fn stageless(s: &mut State) {
         json!({"id": "ratelimit", "projectId": "bento", "title": "Add a rate limit to the public API", "status": "active", "currentStageId": null,
             "description": "Limit each API key to 100 requests a minute on the public routes.",
             "branchName": "bento/add-a-rate-limit-to-the-public-api-4b7e",
-            "runs": [{"id": "run-ratelimit", "featureId": "ratelimit", "stageId": "investigation", "agentProfileId": "agent-implementation", "status": "running", "role": "stage"}]}),
+            "runs": [{"id": "run-ratelimit", "sessionId": "ratelimit", "stageId": "investigation", "agentProfileId": "agent-implementation", "status": "running", "role": "stage"}]}),
         false,
     );
     let backlog = s.lanes.iter_mut().find(|l| l.kind == crate::model::LaneKind::Backlog).expect("the backlog");
@@ -110,7 +110,7 @@ fn unstarted(s: &mut State) {
 
 fn ask(s: &mut State, questions: Value) {
     let q: RunQuestion = serde_json::from_value(json!({"id": "q1", "runId": "run-webhooks", "questions": questions})).unwrap();
-    s.card.questions.feature = "webhooks".into();
+    s.card.questions.session = "webhooks".into();
     s.card.questions.run = Some("run-webhooks".into());
     s.card.questions.list = vec![Asked::new(q)];
     s.card.asking = vec!["webhooks".into()];
@@ -137,7 +137,7 @@ fn with_pull_requests(s: &mut State) {
         "events",
         json!({"id": "events", "projectId": "bento", "title": "Paginate run events", "status": "active", "currentStageId": "implementation",
             "branchName": "bento/paginate-run-events-9c1d", "prNumber": 412, "prUrl": "https://github.com/acme/bento/pull/412",
-            "runs": [{"id": "run-events", "featureId": "events", "agentProfileId": "agent-implementation", "status": "failed", "role": "stage", "checkpointId": "c1", "costUsd": "2.07"}],
+            "runs": [{"id": "run-events", "sessionId": "events", "agentProfileId": "agent-implementation", "status": "failed", "role": "stage", "checkpointId": "c1", "costUsd": "2.07"}],
             "pullRequests": [{"name": "bento", "number": 412, "url": "https://github.com/acme/bento/pull/412"}],
             "pullRequestHistory": [
                 {"name": "bento", "number": 412, "url": "https://github.com/acme/bento/pull/412", "branch": "bento/paginate-run-events-9c1d", "current": true},
@@ -171,7 +171,7 @@ fn publishable(s: &mut State, can_publish: Option<bool>) {
         "events",
         json!({"id": "events", "projectId": "bento", "title": "Paginate run events", "status": "active", "currentStageId": "implementation",
             "branchName": "bento/paginate-run-events-9c1d",
-            "runs": [{"id": "run-events", "featureId": "events", "agentProfileId": "agent-implementation", "status": "succeeded", "role": "stage"}]}),
+            "runs": [{"id": "run-events", "sessionId": "events", "agentProfileId": "agent-implementation", "status": "succeeded", "role": "stage"}]}),
         true,
     );
     s.card.can_publish = can_publish;
@@ -183,8 +183,8 @@ fn gated(s: &mut State) {
         "contributing",
         json!({"id": "contributing", "projectId": "bento", "title": "Add a CONTRIBUTING guide", "status": "gated", "currentStageId": "investigation",
             "branchName": "bento/add-a-contributing-guide-77aa",
-            "runs": [{"id": "run-c", "featureId": "contributing", "agentProfileId": "agent-investigation", "status": "succeeded", "role": "stage", "checkpointId": "c2", "costUsd": "0.31"},
-                     {"id": "run-c0", "featureId": "contributing", "agentProfileId": "agent-investigation", "status": "succeeded", "role": "stage", "costUsd": "0.12"}]}),
+            "runs": [{"id": "run-c", "sessionId": "contributing", "agentProfileId": "agent-investigation", "status": "succeeded", "role": "stage", "checkpointId": "c2", "costUsd": "0.31"},
+                     {"id": "run-c0", "sessionId": "contributing", "agentProfileId": "agent-investigation", "status": "succeeded", "role": "stage", "costUsd": "0.12"}]}),
         false,
     );
 }
@@ -246,7 +246,7 @@ pub const SCENES: &[Scene] = &[
     ("card/publish-no-branch", |s| {
         publishable(s, Some(true));
         if let Some(d) = s.card.detail.as_mut() {
-            d.feature.branch_name = None;
+            d.session.branch_name = None;
         }
     }),
     ("card/more", |s| {
@@ -296,7 +296,7 @@ pub const SCENES: &[Scene] = &[
         live(s);
         let q: RunQuestion = serde_json::from_value(json!({"id": "q1", "runId": "run-webhooks", "questions": one_question()})).unwrap();
         if let Some(o) = s.sessions.open.as_mut() {
-            o.questions.feature = "webhooks".into();
+            o.questions.session = "webhooks".into();
             o.questions.run = Some("run-webhooks".into());
             o.questions.list = vec![Asked::new(q)];
         }

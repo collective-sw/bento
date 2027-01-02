@@ -1,5 +1,5 @@
 import { and, asc, eq, gte, inArray, isNotNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
-import { agentRuns, features, repositories, sandboxes } from "@bento/db";
+import { agentRuns, sessions, repositories, sandboxes } from "@bento/db";
 import { parseRepoUrl, type GitHubPublisher } from "@bento/github";
 import { collectExec, type SandboxDriver, type SandboxHandle } from "@bento/sandbox";
 import type { AppContext } from "../context.js";
@@ -7,7 +7,7 @@ import { githubConnectionFor } from "../github.js";
 import { SandboxGone, requireSandbox } from "./sandbox-gone.js";
 import { workBranch } from "./branch-rotation.js";
 import { takeFollowUpBranch } from "./follow-up-branch.js";
-import { featureBranchLease, pushBranches, recordFeaturePush } from "./publish.js";
+import { sessionBranchLease, pushBranches, recordSessionPush } from "./publish.js";
 import { destroyAndConfirm } from "./reap-sandbox.js";
 import { driverForSandbox, SandboxDriverUnavailable } from "./sandbox-driver.js";
 import { SandboxInUse } from "./sandbox-usage.js";
@@ -26,8 +26,8 @@ export interface IdleCardPushOptions {
 
 /** The branch could not be pushed, so the machine is its only copy and stays. */
 export class CardBranchNotSaved extends Error {
-  constructor(featureId: string, reason: string) {
-    super(`session ${featureId}'s branch is not on GitHub: ${reason}`);
+  constructor(sessionId: string, reason: string) {
+    super(`session ${sessionId}'s branch is not on GitHub: ${reason}`);
     this.name = "CardBranchNotSaved";
   }
 }
@@ -43,27 +43,27 @@ export async function reapIdleCardSandboxes(
   const now = options.now ?? new Date();
   const cutoff = new Date(now.getTime() - CARD_SANDBOX_IDLE_MS);
   const candidates = await ctx.db
-    .selectDistinct({ featureId: sandboxes.featureId })
+    .selectDistinct({ sessionId: sandboxes.sessionId })
     .from(sandboxes)
-    .innerJoin(features, eq(features.id, sandboxes.featureId))
+    .innerJoin(sessions, eq(sessions.id, sandboxes.sessionId))
     .where(
       and(
         ne(sandboxes.status, "destroyed"),
         // Done and cancelled cards are the finished card reaper's.
-        notInArray(features.status, ["done", "cancelled"]),
+        notInArray(sessions.status, ["done", "cancelled"]),
         lt(sql`coalesce(${sandboxes.lastUsedAt}, ${sandboxes.updatedAt})`, cutoff),
       ),
     );
-  for (const { featureId } of candidates) {
-    if (!featureId) continue;
+  for (const { sessionId } of candidates) {
+    if (!sessionId) continue;
     try {
-      await reapIdleCardSandbox(ctx, featureId, options);
+      await reapIdleCardSandbox(ctx, sessionId, options);
     } catch (err) {
       // A machine somebody started using in between is not a failure; the
       // next sweep asks again.
       if (err instanceof SandboxInUse) continue;
-      console.warn(`could not release the idle sandbox of session ${featureId}:`, err);
-      ctx.analytics?.captureException(err, null, null, { feature_id: featureId, source: "card_idle_reap" });
+      console.warn(`could not release the idle sandbox of session ${sessionId}:`, err);
+      ctx.analytics?.captureException(err, null, null, { feature_id: sessionId, source: "card_idle_reap" });
     }
   }
 }
@@ -76,21 +76,21 @@ export async function reapIdleCardSandboxes(
  */
 export async function reapIdleCardSandbox(
   ctx: AppContext,
-  featureId: string,
+  sessionId: string,
   options: { now?: Date; push?: IdleCardPushOptions } = {},
 ): Promise<boolean> {
   const now = options.now ?? new Date();
   const cutoff = new Date(now.getTime() - CARD_SANDBOX_IDLE_MS);
-  if (!(await cardIdleSince(ctx.db, featureId, cutoff))) return false;
+  if (!(await cardIdleSince(ctx.db, sessionId, cutoff))) return false;
 
-  const rows = await liveCardSandboxes(ctx.db, featureId);
+  const rows = await liveCardSandboxes(ctx.db, sessionId);
   if (rows.length === 0) return false;
   try {
-    await saveCardBranch(ctx, featureId, rows, options.push ?? {});
+    await saveCardBranch(ctx, sessionId, rows, options.push ?? {});
   } catch (err) {
     if (!(err instanceof CardBranchNotSaved)) throw err;
     console.warn(`${err.message}; keeping its sandbox`);
-    ctx.analytics?.captureException(err, null, null, { feature_id: featureId, source: "card_idle_branch_unsaved" });
+    ctx.analytics?.captureException(err, null, null, { feature_id: sessionId, source: "card_idle_branch_unsaved" });
     return false;
   }
 
@@ -101,17 +101,17 @@ export async function reapIdleCardSandbox(
    */
   const asked = new Set(rows.map((row) => row.id));
   return ctx.db.transaction(async (tx) => {
-    await tx.select({ id: features.id }).from(features).where(eq(features.id, featureId)).for("update");
-    if (!(await cardIdleSince(tx, featureId, cutoff))) {
-      console.log(`session ${featureId} was used while its branch was being saved; keeping its sandbox`);
+    await tx.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, sessionId)).for("update");
+    if (!(await cardIdleSince(tx, sessionId, cutoff))) {
+      console.log(`session ${sessionId} was used while its branch was being saved; keeping its sandbox`);
       return false;
     }
-    const fresh = (await liveCardSandboxes(tx, featureId)).filter((row) => asked.has(row.id));
+    const fresh = (await liveCardSandboxes(tx, sessionId)).filter((row) => asked.has(row.id));
     let released = false;
     for (const row of fresh) {
-      if (!(await destroyAndConfirm(ctx, row, `idle session ${featureId}`))) continue;
+      if (!(await destroyAndConfirm(ctx, row, `idle session ${sessionId}`))) continue;
       await tx.update(sandboxes).set({ status: "destroyed" }).where(and(eq(sandboxes.id, row.id), eq(sandboxes.generation, row.generation)));
-      console.log(`released sandbox ${row.externalId} of session ${featureId}, idle since before ${cutoff.toISOString()}`);
+      console.log(`released sandbox ${row.externalId} of session ${sessionId}, idle since before ${cutoff.toISOString()}`);
       released = true;
     }
     return released;
@@ -120,31 +120,31 @@ export async function reapIdleCardSandbox(
 
 type Reader = Pick<AppContext["db"], "select">;
 
-function liveCardSandboxes(db: Reader, featureId: string) {
+function liveCardSandboxes(db: Reader, sessionId: string) {
   return db
     .select()
     .from(sandboxes)
-    .where(and(eq(sandboxes.featureId, featureId), ne(sandboxes.status, "destroyed")));
+    .where(and(eq(sandboxes.sessionId, sessionId), ne(sandboxes.status, "destroyed")));
 }
 
 /**
  * Whether nothing happened on the card since `cutoff`: no run, change, or
  * machine use.
  */
-async function cardIdleSince(db: Reader, featureId: string, cutoff: Date): Promise<boolean> {
-  const [feature] = await db
-    .select({ status: features.status, updatedAt: features.updatedAt })
-    .from(features)
-    .where(eq(features.id, featureId))
+async function cardIdleSince(db: Reader, sessionId: string, cutoff: Date): Promise<boolean> {
+  const [session] = await db
+    .select({ status: sessions.status, updatedAt: sessions.updatedAt })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
     .limit(1);
-  if (!feature || feature.status === "done" || feature.status === "cancelled") return false;
-  if (feature.updatedAt >= cutoff) return false;
+  if (!session || session.status === "done" || session.status === "cancelled") return false;
+  if (session.updatedAt >= cutoff) return false;
   const [recent] = await db
     .select({ id: agentRuns.id })
     .from(agentRuns)
     .where(
       and(
-        eq(agentRuns.featureId, featureId),
+        eq(agentRuns.sessionId, sessionId),
         or(
           inArray(agentRuns.status, ACTIVE_RUN_STATUSES),
           gte(agentRuns.queuedAt, cutoff),
@@ -159,7 +159,7 @@ async function cardIdleSince(db: Reader, featureId: string, cutoff: Date): Promi
     .from(sandboxes)
     .where(
       and(
-        eq(sandboxes.featureId, featureId),
+        eq(sandboxes.sessionId, sessionId),
         ne(sandboxes.status, "destroyed"),
         gte(sql`coalesce(${sandboxes.lastUsedAt}, ${sandboxes.updatedAt})`, cutoff),
       ),
@@ -171,7 +171,7 @@ async function cardIdleSince(db: Reader, featureId: string, cutoff: Date): Promi
 /** Pushes everything on a card's clone machines, or throws CardBranchNotSaved. */
 async function saveCardBranch(
   ctx: AppContext,
-  featureId: string,
+  sessionId: string,
   rows: (typeof sandboxes.$inferSelect)[],
   push: IdleCardPushOptions,
 ): Promise<void> {
@@ -190,43 +190,43 @@ async function saveCardBranch(
   }
   if (clones.length === 0) return;
 
-  let [feature] = await ctx.db.select().from(features).where(eq(features.id, featureId)).limit(1);
-  if (!feature) return;
-  if (!feature.branchName) throw new CardBranchNotSaved(featureId, "the session has no branch name");
+  let [session] = await ctx.db.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+  if (!session) return;
+  if (!session.branchName) throw new CardBranchNotSaved(sessionId, "the session has no branch name");
   const publisher = push.publisher ?? (await githubConnectionFor(ctx));
-  if (!publisher) throw new CardBranchNotSaved(featureId, "the organization has no GitHub connection");
+  if (!publisher) throw new CardBranchNotSaved(sessionId, "the organization has no GitHub connection");
   const repoRows = await ctx.db
     .select()
     .from(repositories)
-    .where(eq(repositories.projectId, feature.projectId))
+    .where(eq(repositories.projectId, session.projectId))
     .orderBy(asc(repositories.position));
   const remoteless = repoRows.filter((repo) => !repo.repoUrl || !parseRepoUrl(repo.repoUrl));
   if (remoteless.length > 0) {
-    throw new CardBranchNotSaved(featureId, `${remoteless.map((repo) => repo.name).join(", ")} has no GitHub remote`);
+    throw new CardBranchNotSaved(sessionId, `${remoteless.map((repo) => repo.name).join(", ")} has no GitHub remote`);
   }
   // The agent the machine was made for, whose network a hibernated machine is
   // booted with.
   const [lastRun] = await ctx.db
     .select({ agentProfileId: agentRuns.agentProfileId })
     .from(agentRuns)
-    .where(eq(agentRuns.featureId, featureId))
+    .where(eq(agentRuns.sessionId, sessionId))
     .orderBy(sql`${agentRuns.queuedAt} desc`)
     .limit(1);
 
   for (const { row, driver } of clones) {
-    if (!driver.exportRepository) throw new CardBranchNotSaved(featureId, `${driver.provider} cannot export a branch`);
+    if (!driver.exportRepository) throw new CardBranchNotSaved(sessionId, `${driver.provider} cannot export a branch`);
     try {
       await requireSandbox(row);
     } catch (err) {
       // Gone already, and the row now says so.
       if (err instanceof SandboxGone) continue;
-      throw new CardBranchNotSaved(featureId, `its sandbox could not be started: ${err instanceof Error ? err.message : String(err)}`);
+      throw new CardBranchNotSaved(sessionId, `its sandbox could not be started: ${err instanceof Error ? err.message : String(err)}`);
     }
     const handle: SandboxHandle = { externalId: row.externalId, provider: driver.provider, workdir: row.workdir };
-    for (const repo of repoRows) await commitLeftovers(featureId, driver, handle, repo.name);
-    const taken = await takeFollowUpBranch(ctx, ctx.db, { featureId, driver, handle, repositories: repoRows });
-    if (taken) feature = { ...feature, branchName: taken.branch, followUpBranch: null };
-    const branch = workBranch(feature);
+    for (const repo of repoRows) await commitLeftovers(sessionId, driver, handle, repo.name);
+    const taken = await takeFollowUpBranch(ctx, ctx.db, { sessionId, driver, handle, repositories: repoRows });
+    if (taken) session = { ...session, branchName: taken.branch, followUpBranch: null };
+    const branch = workBranch(session);
 
     const outcome = await pushBranches(publisher, {
       branch,
@@ -243,12 +243,12 @@ async function saveCardBranch(
           exportBundle: () => driver.exportRepository!(handle, repo.name, repo.defaultBranch),
         };
       }),
-      lease: (repo) => featureBranchLease(ctx.db, featureId, branch, repo.repoUrl),
-      record: (repo, headSha) => recordFeaturePush(ctx.db, featureId, branch, repo.repoUrl, headSha),
+      lease: (repo) => sessionBranchLease(ctx.db, sessionId, branch, repo.repoUrl),
+      record: (repo, headSha) => recordSessionPush(ctx.db, sessionId, branch, repo.repoUrl, headSha),
       ...(push.remoteUrl ? { remoteUrl: push.remoteUrl } : {}),
     });
     if (outcome.failures.length > 0) {
-      throw new CardBranchNotSaved(featureId, outcome.failures.map((f) => `${f.name}: ${f.reason}`).join("; "));
+      throw new CardBranchNotSaved(sessionId, outcome.failures.map((f) => `${f.name}: ${f.reason}`).join("; "));
     }
   }
 }
@@ -258,7 +258,7 @@ async function saveCardBranch(
  * would keep the machine for good.
  */
 async function commitLeftovers(
-  featureId: string,
+  sessionId: string,
   driver: SandboxDriver,
   handle: SandboxHandle,
   repoName: string,
@@ -275,7 +275,7 @@ async function commitLeftovers(
   const result = await collectExec(driver.exec(handle, ["sh", "-c", script], { timeoutMs: 120_000 }));
   if (result.exitCode !== 0) {
     const reason = result.stderr.trim().split("\n").at(-1) || `exit code ${result.exitCode}`;
-    throw new CardBranchNotSaved(featureId, `uncommitted files in ${repoName} could not be committed: ${reason}`);
+    throw new CardBranchNotSaved(sessionId, `uncommitted files in ${repoName} could not be committed: ${reason}`);
   }
 }
 

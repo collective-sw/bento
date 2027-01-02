@@ -6,10 +6,10 @@ import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import {
   agentProfiles,
   agentRuns,
-  featureEvents,
-  featureMessages,
-  featurePullRequests,
-  features,
+  sessionEvents,
+  sessionMessages,
+  sessionPullRequests,
+  sessions,
   mcpRunGrants,
   mcpServers,
   migrationStatus,
@@ -41,12 +41,12 @@ import {
 import { MOVE_LOCK_MS } from "./lock.js";
 import { branchBase, branchHead, bundleEstimate, createBundle, dropHandoffRef, snapshotWork } from "./repo-work.js";
 
-type Feature = typeof features.$inferSelect;
+type Session = typeof sessions.$inferSelect;
 type Repository = typeof repositories.$inferSelect;
 
 /** What the destination's check needs to know, read without changing anything. */
 export interface HandoffPlan {
-  featureId: string;
+  sessionId: string;
   title: string;
   status: string;
   stage: string | null;
@@ -82,10 +82,10 @@ export interface HandoffPlan {
 export const AGENT_WORKING = "AGENT_WORKING";
 
 /** Why this card cannot go to another machine, or null. */
-export function cardRefusal(feature: Feature, project: { executor: string }): string | null {
-  if (isCoordinatorCard(feature)) return "A workstream's chat moves with its workstream. Move the workstream from the Workstreams page.";
-  if (feature.projectSessionId) return "A workstream's thread moves with its workstream. Move the workstream from the Workstreams page.";
-  if (feature.movedTo) return `This session is already on ${feature.movedTo}.`;
+export function cardRefusal(session: Session, project: { executor: string }): string | null {
+  if (isCoordinatorCard(session)) return "A workstream's chat moves with its workstream. Move the workstream from the Workstreams page.";
+  if (session.projectSessionId) return "A workstream's thread moves with its workstream. Move the workstream from the Workstreams page.";
+  if (session.movedTo) return `This session is already on ${session.movedTo}.`;
   if (project.executor !== "server") return "This project's work is held for a runner, so its sessions cannot move.";
   return null;
 }
@@ -96,8 +96,8 @@ export async function keyOf(repo: Repository): Promise<string | null> {
 }
 
 /** The directory the card's agent ran in on this machine: the workspace, or its one repository. */
-export function agentCwd(ctx: AppContext, featureId: string, repos: { name: string }[]): string {
-  return repos.length === 1 ? ctx.worktrees.worktreePath(featureId, repos[0]!.name) : ctx.worktrees.workspacePath(featureId);
+export function agentCwd(ctx: AppContext, sessionId: string, repos: { name: string }[]): string {
+  return repos.length === 1 ? ctx.worktrees.worktreePath(sessionId, repos[0]!.name) : ctx.worktrees.workspacePath(sessionId);
 }
 
 export async function exists(p: string): Promise<boolean> {
@@ -108,40 +108,40 @@ export async function exists(p: string): Promise<boolean> {
 }
 
 /** The host file holding a session's record, when this driver and this tool leave it on the host. */
-export function sessionFile(ctx: AppContext, cli: string, sessionId: string, cwd: string): string | null {
+export function sessionFile(ctx: AppContext, cli: string, cliSessionId: string, cwd: string): string | null {
   if (ctx.drivers.default.provider !== "local-process") return null;
   const parsed = agentCli.safeParse(cli);
-  if (!parsed.success || !SESSION_ID.test(sessionId)) return null;
+  if (!parsed.success || !SESSION_ID.test(cliSessionId)) return null;
   const recovery = getAdapter(parsed.data).sessionRecovery;
-  return recovery?.hostLogPath ? recovery.hostLogPath(sessionId, cwd, os.homedir()) : null;
+  return recovery?.hostLogPath ? recovery.hostLogPath(cliSessionId, cwd, os.homedir()) : null;
 }
 
 export async function cardRepositories(ctx: AppContext, projectId: string): Promise<Repository[]> {
   return ctx.db.select().from(repositories).where(eq(repositories.projectId, projectId)).orderBy(asc(repositories.position));
 }
 
-export async function referencedStages(ctx: AppContext, feature: Feature, runs: { stageId: string | null }[]) {
+export async function referencedStages(ctx: AppContext, session: Session, runs: { stageId: string | null }[]) {
   const ids = new Set<string>();
-  for (const id of [feature.currentStageId, feature.boardStageId]) if (id) ids.add(id);
+  for (const id of [session.currentStageId, session.boardStageId]) if (id) ids.add(id);
   for (const run of runs) if (run.stageId) ids.add(run.stageId);
   const events = await ctx.db
-    .select({ from: featureEvents.fromStageId, to: featureEvents.toStageId })
-    .from(featureEvents)
-    .where(eq(featureEvents.featureId, feature.id));
+    .select({ from: sessionEvents.fromStageId, to: sessionEvents.toStageId })
+    .from(sessionEvents)
+    .where(eq(sessionEvents.sessionId, session.id));
   for (const event of events) for (const id of [event.from, event.to]) if (id) ids.add(id);
   if (ids.size === 0) return [];
   return ctx.db.select({ id: stages.id, name: stages.name, slug: stages.slug }).from(stages).where(inArray(stages.id, [...ids]));
 }
 
-export async function handoffPlan(ctx: AppContext, feature: Feature, project: { executor: string }, agentWorking: boolean): Promise<HandoffPlan> {
-  const runs = await ctx.db.select().from(agentRuns).where(eq(agentRuns.featureId, feature.id));
+export async function handoffPlan(ctx: AppContext, session: Session, project: { executor: string }, agentWorking: boolean): Promise<HandoffPlan> {
+  const runs = await ctx.db.select().from(agentRuns).where(eq(agentRuns.sessionId, session.id));
   const profileIds = [...new Set(runs.map((r) => r.agentProfileId))];
   const profiles = profileIds.length
     ? await ctx.db.select().from(agentProfiles).where(inArray(agentProfiles.id, profileIds))
     : [];
-  const stageRows = await referencedStages(ctx, feature, runs);
-  const current = stageRows.find((s) => s.id === (feature.currentStageId ?? feature.boardStageId));
-  const latest = await latestConversationRun(ctx.db, feature.id);
+  const stageRows = await referencedStages(ctx, session, runs);
+  const current = stageRows.find((s) => s.id === (session.currentStageId ?? session.boardStageId));
+  const latest = await latestConversationRun(ctx.db, session.id);
   const latestProfile = latest ? profiles.find((p) => p.id === latest.agentProfileId) : undefined;
   const grants = runs.length
     ? await ctx.db.select({ serverIds: mcpRunGrants.serverIds }).from(mcpRunGrants).where(inArray(mcpRunGrants.runId, runs.map((r) => r.id)))
@@ -152,10 +152,10 @@ export async function handoffPlan(ctx: AppContext, feature: Feature, project: { 
     : [];
   const migrations = await migrationStatus(ctx.pool).then((m) => m.applied, () => 0);
 
-  let refusal = cardRefusal(feature, project);
-  const repos = await cardRepositories(ctx, feature.projectId);
+  let refusal = cardRefusal(session, project);
+  const repos = await cardRepositories(ctx, session.projectId);
   const planned: HandoffPlan["repositories"] = [];
-  const branch = feature.branchName ? workBranch(feature) : null;
+  const branch = session.branchName ? workBranch(session) : null;
   if (!refusal && branch) {
     for (const repo of repos) {
       const key = await keyOf(repo);
@@ -163,7 +163,7 @@ export async function handoffPlan(ctx: AppContext, feature: Feature, project: { 
         refusal = `${repo.name} has no git remote, so the machine cannot tell which repository it is. Add a remote, then try again.`;
         break;
       }
-      const worktree = ctx.worktrees.worktreePath(feature.id, repo.name);
+      const worktree = ctx.worktrees.worktreePath(session.id, repo.name);
       const checkedOut = await exists(worktree);
       const at = checkedOut ? worktree : repo.localPath;
       const head = checkedOut
@@ -188,12 +188,12 @@ export async function handoffPlan(ctx: AppContext, feature: Feature, project: { 
       });
     }
   }
-  const cwd = agentCwd(ctx, feature.id, repos);
+  const cwd = agentCwd(ctx, session.id, repos);
   const file = latest?.cliSessionId && latestProfile ? sessionFile(ctx, latestProfile.cli, latest.cliSessionId, cwd) : null;
   return {
-    featureId: feature.id,
-    title: feature.title,
-    status: feature.status,
+    sessionId: session.id,
+    title: session.title,
+    status: session.status,
     stage: current?.name ?? null,
     refusal,
     agentWorking,
@@ -247,44 +247,44 @@ export function ignoredSentence(names: string[], source: string): string | null 
 }
 
 /** Every row the card's conversation and history hang off, ready for the archive. */
-export async function cardRows(ctx: AppContext, feature: Feature): Promise<HandoffRows> {
-  const runs = await ctx.db.select().from(agentRuns).where(eq(agentRuns.featureId, feature.id)).orderBy(asc(agentRuns.queuedAt));
+export async function cardRows(ctx: AppContext, session: Session): Promise<HandoffRows> {
+  const runs = await ctx.db.select().from(agentRuns).where(eq(agentRuns.sessionId, session.id)).orderBy(asc(agentRuns.queuedAt));
   const runIds = runs.map((r) => r.id);
   const byRun = <T>(load: () => Promise<T[]>) => (runIds.length ? load() : Promise.resolve([] as T[]));
   const [events, messages, questions, artifacts, history, pulls, updates, proposals, repos] = await Promise.all([
     // In the order they were written, so the destination numbers them in the same order.
     byRun(() => ctx.db.select().from(runEvents).where(inArray(runEvents.runId, runIds)).orderBy(asc(runEvents.id))),
-    ctx.db.select().from(featureMessages).where(eq(featureMessages.featureId, feature.id)).orderBy(asc(featureMessages.createdAt)),
+    ctx.db.select().from(sessionMessages).where(eq(sessionMessages.sessionId, session.id)).orderBy(asc(sessionMessages.createdAt)),
     byRun(() => ctx.db.select().from(runQuestions).where(inArray(runQuestions.runId, runIds))),
-    ctx.db.select().from(runArtifacts).where(eq(runArtifacts.featureId, feature.id)),
-    ctx.db.select().from(featureEvents).where(eq(featureEvents.featureId, feature.id)),
-    ctx.db.select().from(featurePullRequests).where(eq(featurePullRequests.featureId, feature.id)),
-    ctx.db.select().from(pullRequestUpdates).where(eq(pullRequestUpdates.featureId, feature.id)),
-    ctx.db.select().from(skillProposals).where(eq(skillProposals.featureId, feature.id)),
-    cardRepositories(ctx, feature.projectId),
+    ctx.db.select().from(runArtifacts).where(eq(runArtifacts.sessionId, session.id)),
+    ctx.db.select().from(sessionEvents).where(eq(sessionEvents.sessionId, session.id)),
+    ctx.db.select().from(sessionPullRequests).where(eq(sessionPullRequests.sessionId, session.id)),
+    ctx.db.select().from(pullRequestUpdates).where(eq(pullRequestUpdates.sessionId, session.id)),
+    ctx.db.select().from(skillProposals).where(eq(skillProposals.sessionId, session.id)),
+    cardRepositories(ctx, session.projectId),
   ]);
   const iso = (d: Date | null) => (d ? d.toISOString() : null);
   return {
-    feature: {
-      id: feature.id,
-      title: feature.title,
-      description: feature.description,
-      status: feature.status,
-      currentStageId: feature.currentStageId,
-      boardStageId: feature.boardStageId,
-      boardPosition: feature.boardPosition,
-      branchName: feature.branchName,
-      followUpBranch: feature.followUpBranch,
-      prNumber: feature.prNumber,
-      pushedHeads: feature.pushedHeads,
-      parentId: feature.parentId,
+    session: {
+      id: session.id,
+      title: session.title,
+      description: session.description,
+      status: session.status,
+      currentStageId: session.currentStageId,
+      boardStageId: session.boardStageId,
+      boardPosition: session.boardPosition,
+      branchName: session.branchName,
+      followUpBranch: session.followUpBranch,
+      prNumber: session.prNumber,
+      pushedHeads: session.pushedHeads,
+      parentId: session.parentId,
       kind: "card",
-      createdAt: feature.createdAt.toISOString(),
-      updatedAt: feature.updatedAt.toISOString(),
+      createdAt: session.createdAt.toISOString(),
+      updatedAt: session.updatedAt.toISOString(),
     },
     runs: runs.map((r) => ({
       id: r.id,
-      featureId: r.featureId!,
+      sessionId: r.sessionId!,
       stageId: r.stageId!,
       agentProfileId: r.agentProfileId,
       sandboxProvider: r.sandboxProvider,
@@ -317,7 +317,7 @@ export async function cardRows(ctx: AppContext, feature: Feature): Promise<Hando
     runEvents: events.map((e) => ({ runId: e.runId, seq: e.seq, ts: e.ts.toISOString(), type: e.type, payload: e.payload })),
     messages: messages.map((m) => ({
       id: m.id,
-      featureId: m.featureId,
+      sessionId: m.sessionId,
       // A waiting message's files are kept on this machine only, so the agent is told they are missing.
       text: m.inputFiles?.length ? `${m.text}\n\n(Attached before the move, and not brought along: ${m.inputFiles.map((f) => f.name).join(", ")})` : m.text,
       userId: m.userId,
@@ -345,7 +345,7 @@ export async function cardRows(ctx: AppContext, feature: Feature): Promise<Hando
       id: a.id,
       runId: a.runId,
       type: "pipeline",
-      featureId: a.featureId!,
+      sessionId: a.sessionId!,
       stageSlug: a.stageSlug,
       stageName: a.stageName,
       path: a.path,
@@ -356,9 +356,9 @@ export async function cardRows(ctx: AppContext, feature: Feature): Promise<Hando
       stored: a.storageKey !== null,
       createdAt: a.createdAt.toISOString(),
     })),
-    featureEvents: history.map((e) => ({
+    sessionEvents: history.map((e) => ({
       id: e.id,
-      featureId: e.featureId,
+      sessionId: e.sessionId,
       kind: e.kind,
       fromStageId: e.fromStageId,
       toStageId: e.toStageId,
@@ -372,7 +372,7 @@ export async function cardRows(ctx: AppContext, feature: Feature): Promise<Hando
     })),
     pullRequests: pulls.map((p) => ({
       id: p.id,
-      featureId: p.featureId,
+      sessionId: p.sessionId,
       repository: repos.find((r) => r.id === p.repositoryId)?.name ?? null,
       repoUrl: p.repoUrl,
       branch: p.branch,
@@ -390,7 +390,7 @@ export async function cardRows(ctx: AppContext, feature: Feature): Promise<Hando
     pullRequestUpdates: updates.map((u) => ({
       id: u.id,
       runId: u.runId,
-      featureId: u.featureId,
+      sessionId: u.sessionId,
       repository: u.repository,
       branch: u.branch,
       kind: u.kind,
@@ -402,7 +402,7 @@ export async function cardRows(ctx: AppContext, feature: Feature): Promise<Hando
     })),
     skillProposals: proposals.map((p) => ({
       id: p.id,
-      featureId: p.featureId,
+      sessionId: p.sessionId,
       name: p.name,
       description: p.description,
       instructions: p.instructions,
@@ -431,11 +431,11 @@ export interface PreparedExport {
  */
 export async function prepareExport(
   ctx: AppContext,
-  feature: Feature,
+  session: Session,
   options: { handoffId: string; fullBundle: ReadonlySet<string>; label: string | null },
 ): Promise<PreparedExport> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "bento-handoff-out-"));
-  const repos = await cardRepositories(ctx, feature.projectId);
+  const repos = await cardRepositories(ctx, session.projectId);
   const touched: string[] = [];
   const cleanup = async () => {
     for (const repo of touched) await dropHandoffRef(repo, options.handoffId);
@@ -444,11 +444,11 @@ export async function prepareExport(
   try {
     const entries: Entry[] = [];
     const manifestRepos: Manifest["repositories"] = [];
-    const branch = feature.branchName ? workBranch(feature) : null;
+    const branch = session.branchName ? workBranch(session) : null;
     if (branch) {
       const prepared = await ctx.worktrees.ensureAll(
         repos.map((r) => ({ name: r.name, localPath: r.localPath, defaultBranch: r.defaultBranch })),
-        feature.id,
+        session.id,
         branch,
       );
       for (const repo of repos) {
@@ -466,13 +466,13 @@ export async function prepareExport(
       }
     }
 
-    const rows = await cardRows(ctx, feature);
+    const rows = await cardRows(ctx, session);
     const runProfileIds = [...new Set(rows.runs.map((r) => r.agentProfileId))];
     const profiles = runProfileIds.length ? await ctx.db.select().from(agentProfiles).where(inArray(agentProfiles.id, runProfileIds)) : [];
-    const stageRows = await referencedStages(ctx, feature, rows.runs);
+    const stageRows = await referencedStages(ctx, session, rows.runs);
 
     const artifactIds: string[] = [];
-    for (const artifact of await ctx.db.select().from(runArtifacts).where(and(eq(runArtifacts.featureId, feature.id)))) {
+    for (const artifact of await ctx.db.select().from(runArtifacts).where(and(eq(runArtifacts.sessionId, session.id)))) {
       if (!artifact.storageKey) continue;
       const bytes = ctx.artifacts ? await ctx.artifacts.get(artifact.storageKey) : null;
       if (!bytes) {
@@ -487,8 +487,8 @@ export async function prepareExport(
       entries.push({ header: { name: "artifact", id: artifact.id, size: bytes.byteLength }, bytes });
     }
 
-    const sessions: Manifest["sessions"] = [];
-    const cwd = agentCwd(ctx, feature.id, repos);
+    const cliSessions: Manifest["cliSessions"] = [];
+    const cwd = agentCwd(ctx, session.id, repos);
     const seen = new Set<string>();
     for (const run of [...rows.runs].reverse()) {
       if (!run.cliSessionId || seen.has(run.cliSessionId)) continue;
@@ -498,15 +498,15 @@ export async function prepareExport(
       if (!file || !(await exists(file))) continue;
       const bytes = await readFile(file);
       if (bytes.byteLength === 0) continue;
-      sessions.push({ sessionId: run.cliSessionId, cli: profile!.cli, cwd });
-      entries.push({ header: { name: "session", sessionId: run.cliSessionId, size: bytes.byteLength }, bytes });
-      if (sessions.length >= 100) break;
+      cliSessions.push({ cliSessionId: run.cliSessionId, cli: profile!.cli, cwd });
+      entries.push({ header: { name: "session", cliSessionId: run.cliSessionId, size: bytes.byteLength }, bytes });
+      if (cliSessions.length >= 100) break;
     }
 
     const manifest: Manifest = {
       format: HANDOFF_FORMAT,
       handoffId: options.handoffId,
-      featureId: feature.id,
+      sessionId: session.id,
       createdAt: new Date().toISOString(),
       source: {
         version: ctx.version ?? null,
@@ -524,7 +524,7 @@ export async function prepareExport(
         extraArgs: p.extraArgs,
       })),
       stages: stageRows,
-      sessions,
+      cliSessions,
       artifacts: artifactIds,
     };
 
@@ -539,9 +539,9 @@ export async function prepareExport(
     ];
     const renew = async () => {
       await ctx.db
-        .update(features)
+        .update(sessions)
         .set({ movingSince: new Date() })
-        .where(and(eq(features.id, feature.id), eq(features.handoffId, options.handoffId), isNotNull(features.movingSince), isNull(features.movedTo)));
+        .where(and(eq(sessions.id, session.id), eq(sessions.handoffId, options.handoffId), isNotNull(sessions.movingSince), isNull(sessions.movedTo)));
     };
     return { manifest, stream: archiveStream(renew, all, cleanup) };
   } catch (err) {

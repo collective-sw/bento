@@ -125,7 +125,7 @@ export function repositoryPathIn(sandboxWorkdir: string, repoName: string): stri
  * Per-workspace git worktrees on the host:
  * <dataDir>/worktrees/<workspaceKey>/<repoName>, one worktree per repository,
  * with the workspace directory mounted into the sandbox. The key is a card's
- * feature id or a swarm's own key.
+ * session id or a swarm's own key.
  */
 /**
  * `git worktree add` writes the repository's config (a new branch's upstream)

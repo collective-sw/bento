@@ -19,7 +19,7 @@ export function runHoursInPeriod(
 }
 
 export type RunSlice = {
-  featureId: string;
+  sessionId: string;
   title: string;
   startedAt: Date | null;
   endedAt: Date | null;
@@ -30,23 +30,23 @@ export type RunSlice = {
  * Hours by card for a billing period, summed over every run. Cards with no
  * hours in the window are omitted.
  */
-export function hoursByFeature(
+export function hoursBySession(
   runs: RunSlice[],
   periodStart: Date,
   periodEnd: Date,
   now = new Date(),
-): { featureId: string; title: string; agentHours: number }[] {
+): { sessionId: string; title: string; agentHours: number }[] {
   const totals = new Map<string, { title: string; hours: number }>();
   for (const run of runs) {
     if (run.billable === false) continue;
     const hours = runHoursInPeriod(run.startedAt, run.endedAt, periodStart, periodEnd, now);
     if (hours <= 0) continue;
-    const current = totals.get(run.featureId);
+    const current = totals.get(run.sessionId);
     if (current) current.hours += hours;
-    else totals.set(run.featureId, { title: run.title, hours });
+    else totals.set(run.sessionId, { title: run.title, hours });
   }
-  return [...totals.entries()].map(([featureId, row]) => ({
-    featureId,
+  return [...totals.entries()].map(([sessionId, row]) => ({
+    sessionId,
     title: row.title,
     agentHours: row.hours,
   }));

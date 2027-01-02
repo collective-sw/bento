@@ -29,9 +29,9 @@ pub struct Turn {
 
 impl Home {
     /// The card whose work the conversation is about.
-    pub fn feature(self, s: &State) -> Option<&str> {
+    pub fn session(self, s: &State) -> Option<&str> {
         match self {
-            Home::Session => sessions::showing(s).open.as_ref().map(|o| o.feature.as_str()),
+            Home::Session => sessions::showing(s).open.as_ref().map(|o| o.session.as_str()),
             Home::Card => s.selected.as_deref(),
             Home::Elsewhere => None,
         }
@@ -123,8 +123,8 @@ pub fn answer(s: &mut State, home: Home, words: String) {
 }
 
 /// Opens a file of a card's work in the reader.
-pub fn open(s: &mut State, feature: String, file: String, line: Option<usize>) {
-    crate::reader::open_file(s, feature, file, line);
+pub fn open(s: &mut State, session: String, file: String, line: Option<usize>) {
+    crate::reader::open_file(s, session, file, line);
 }
 
 /// What "Show as a view" asks for.

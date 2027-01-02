@@ -1,18 +1,18 @@
 import { and, asc, eq, inArray, ne } from "drizzle-orm";
-import { agentRuns, features, runEvents, type Db } from "@bento/db";
+import { agentRuns, sessions, runEvents, type Db } from "@bento/db";
 import { compactTranscript, type ConversationTurn } from "@bento/core";
 import { openingPrompt } from "./first-run.js";
 
 /** A card's spoken turns, oldest first. No judge transcripts or assembling run. */
 export async function loadConversationTurns(
   db: Db,
-  featureId: string,
+  sessionId: string,
   excludeRunId?: string,
 ): Promise<ConversationTurn[]> {
   const runs = await db
     .select({ id: agentRuns.id })
     .from(agentRuns)
-    .where(and(eq(agentRuns.featureId, featureId), ne(agentRuns.role, "judge")))
+    .where(and(eq(agentRuns.sessionId, sessionId), ne(agentRuns.role, "judge")))
     .orderBy(asc(agentRuns.queuedAt));
   const ids = runs.map((row) => row.id).filter((id) => id !== excludeRunId);
   if (ids.length === 0) return [];
@@ -38,30 +38,30 @@ export async function loadConversationTurns(
  * What the session was filed with, when no message of its transcript says it:
  * an imported issue's first message shows only what the person typed.
  */
-async function filedAs(db: Db, featureId: string, turns: ConversationTurn[], excludeRunId?: string): Promise<string> {
-  const [feature] = await db.select().from(features).where(eq(features.id, featureId));
-  if (!feature || feature.kind === "coordinator") return "";
+async function filedAs(db: Db, sessionId: string, turns: ConversationTurn[], excludeRunId?: string): Promise<string> {
+  const [session] = await db.select().from(sessions).where(eq(sessions.id, sessionId));
+  if (!session || session.kind === "coordinator") return "";
   const [earlier] = await db
     .select({ id: agentRuns.id })
     .from(agentRuns)
-    .where(and(eq(agentRuns.featureId, featureId), ne(agentRuns.role, "judge"), excludeRunId ? ne(agentRuns.id, excludeRunId) : undefined))
+    .where(and(eq(agentRuns.sessionId, sessionId), ne(agentRuns.role, "judge"), excludeRunId ? ne(agentRuns.id, excludeRunId) : undefined))
     .limit(1);
   // A first run's own prompt carries it.
   if (!earlier) return "";
   const collapse = (text: string) => text.replaceAll(/\s+/g, " ").trim();
-  const asked = collapse(feature.description) || collapse(feature.title);
+  const asked = collapse(session.description) || collapse(session.title);
   if (turns.some((turn) => turn.role === "user" && collapse(turn.text).includes(asked))) return "";
-  return `This session was filed as:\n${openingPrompt(feature)}`;
+  return `This session was filed as:\n${openingPrompt(session)}`;
 }
 
 /** Compacted history for a follow-up that cannot resume a CLI session, or empty. */
 export async function compactedConversation(
   db: Db,
-  featureId: string,
+  sessionId: string,
   excludeRunId?: string,
   budget?: number,
 ): Promise<string> {
-  const turns = await loadConversationTurns(db, featureId, excludeRunId);
+  const turns = await loadConversationTurns(db, sessionId, excludeRunId);
   // Outside the budget, which drops the oldest turns first.
-  return [await filedAs(db, featureId, turns, excludeRunId), compactTranscript(turns, budget)].filter(Boolean).join("\n\n");
+  return [await filedAs(db, sessionId, turns, excludeRunId), compactTranscript(turns, budget)].filter(Boolean).join("\n\n");
 }

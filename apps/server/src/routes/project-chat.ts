@@ -8,7 +8,7 @@ import { ArtifactTooLarge } from "../artifact-store.js";
 import { messageAttachments, stashRunInputs } from "../message-attachments.js";
 import { z } from "zod";
 import { agentCli, checkAgentPairing, sessionTitle } from "@bento/core";
-import { agentProfiles, agentRuns, features, pipelines, projectCoordinators, projectFiles, projectSessions, projects, stages } from "@bento/db";
+import { agentProfiles, agentRuns, sessions, pipelines, projectCoordinators, projectFiles, projectSessions, projects, stages } from "@bento/db";
 import { canAccessProject } from "../access.js";
 import type { AppContext } from "../context.js";
 import { moveLocked } from "../handoff/lock.js";
@@ -120,12 +120,12 @@ export function briefAfterCommand(prompt: string): string {
 export function projectChatRoutes(ctx: AppContext) {
   const view = async (tx: ReturnType<typeof db>, projectId: string) => {
     const coordinator = await coordinatorOf(tx, projectId);
-    const sessions = await tx
-      .select({ session: projectSessions, title: features.title, movingSince: features.movingSince })
+    const chats = await tx
+      .select({ chat: projectSessions, title: sessions.title, movingSince: sessions.movingSince })
       .from(projectSessions)
-      .innerJoin(features, eq(features.id, projectSessions.featureId))
+      .innerJoin(sessions, eq(sessions.id, projectSessions.sessionId))
       .where(eq(projectSessions.projectId, projectId));
-    const ids = [coordinator?.coordinatorProfileId, coordinator?.threadProfileId, ...sessions.map((s) => s.session.coordinatorProfileId)].filter(
+    const ids = [coordinator?.coordinatorProfileId, coordinator?.threadProfileId, ...chats.map((s) => s.chat.coordinatorProfileId)].filter(
       (id): id is string => !!id,
     );
     const profiles = ids.length
@@ -135,34 +135,34 @@ export function projectChatRoutes(ctx: AppContext) {
           .where(inArray(agentProfiles.id, ids))
       : [];
     const agent = (id: string | null | undefined) => profiles.find((p) => p.id === id) ?? null;
-    const runs = sessions.length
+    const runs = chats.length
       ? await tx
-          .selectDistinctOn([agentRuns.featureId], {
-            featureId: agentRuns.featureId,
+          .selectDistinctOn([agentRuns.sessionId], {
+            sessionId: agentRuns.sessionId,
             id: agentRuns.id,
             status: agentRuns.status,
             liveSession: agentRuns.liveSession,
             at: sql<string>`coalesce(${agentRuns.endedAt}, ${agentRuns.startedAt}, ${agentRuns.queuedAt})`,
           })
           .from(agentRuns)
-          .where(inArray(agentRuns.featureId, sessions.map((s) => s.session.featureId)))
-          .orderBy(agentRuns.featureId, desc(agentRuns.queuedAt))
+          .where(inArray(agentRuns.sessionId, chats.map((s) => s.chat.sessionId)))
+          .orderBy(agentRuns.sessionId, desc(agentRuns.queuedAt))
       : [];
-    const chats = sessions
-      .map(({ session, title, movingSince }) => {
-        const last = runs.find((r) => r.featureId === session.featureId);
+    const chatList = chats
+      .map(({ chat, title, movingSince }) => {
+        const last = runs.find((r) => r.sessionId === chat.sessionId);
         return {
-          id: session.id,
-          featureId: session.featureId,
+          id: chat.id,
+          sessionId: chat.sessionId,
           title,
-          agent: agent(session.coordinatorProfileId),
+          agent: agent(chat.coordinatorProfileId),
           /** Reports are held until the person writes again. */
-          waitingForPerson: session.unattendedTurns >= MAX_UNATTENDED_TURNS,
+          waitingForPerson: chat.unattendedTurns >= MAX_UNATTENDED_TURNS,
           run: last ? { id: last.id, status: last.status, liveSession: last.liveSession } : null,
-          lastActivityAt: new Date(last?.at ?? session.createdAt).toISOString(),
+          lastActivityAt: new Date(last?.at ?? chat.createdAt).toISOString(),
           /** The machine it moved to: a pointer, whose work goes on there. */
-          movedTo: session.movedTo,
-          moving: !session.movedTo && moveLocked({ movingSince, movedTo: null }),
+          movedTo: chat.movedTo,
+          moving: !chat.movedTo && moveLocked({ movingSince, movedTo: null }),
         };
       })
       .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
@@ -172,7 +172,7 @@ export function projectChatRoutes(ctx: AppContext) {
       links: context.links,
       files: context.files.map((f) => ({ id: f.id, name: f.name, mime: f.mime, sizeBytes: f.sizeBytes })),
       fileMaxBytes: null,
-      sessions: chats,
+      sessions: chatList,
       coordinatorAgent: agent(coordinator?.coordinatorProfileId),
       threadAgent: agent(coordinator?.threadProfileId),
       memory: coordinator?.memory ?? null,
@@ -194,12 +194,12 @@ export function projectChatRoutes(ctx: AppContext) {
       const body = c.req.valid("json");
       if (body.attachments?.length && !ctx.artifacts) return c.json({ error: "This server has no file storage, so it cannot take files with a first message." }, 409);
       const tx = db(c, ctx);
-      const [session] = await tx
+      const [chat] = await tx
         .select()
         .from(projectSessions)
         .where(and(eq(projectSessions.id, body.session), eq(projectSessions.projectId, projectId)))
         .limit(1);
-      if (!session) return c.json({ error: "not found" }, 404);
+      if (!chat) return c.json({ error: "not found" }, 404);
       const profile = await ownedProfile(tx, actor(c), body.agentProfileId);
       if (!profile) return c.json({ error: UNKNOWN_AGENT, code: "UNKNOWN_AGENT" }, 400);
       const coordinator = await ensureCoordinator(tx, projectId);
@@ -208,7 +208,7 @@ export function projectChatRoutes(ctx: AppContext) {
       respondAfterCommit(c, async () => {
         const started = await startThread(ctx, {
           coordinator,
-          session,
+          chat,
           person,
           profileId: profile.id,
           attachments: body.attachments,
@@ -216,7 +216,7 @@ export function projectChatRoutes(ctx: AppContext) {
           brief: body.prompt,
         });
         if (!started.ok) return c.json({ error: started.reason.charAt(0).toUpperCase() + started.reason.slice(1) }, 409);
-        return c.json({ featureId: started.feature.id, run: started.run }, 201);
+        return c.json({ sessionId: started.session.id, run: started.run }, 201);
       });
       return c.json({ error: "The thread could not be started; try once more." }, 500);
     })
@@ -243,18 +243,18 @@ export function projectChatRoutes(ctx: AppContext) {
       const base = body.memoryBase === undefined ? undefined : body.memoryBase?.trim() || null;
       const coordinatorProfileId = body.coordinator ? await profile(body.coordinator) : undefined;
       if (body.session && coordinatorProfileId) {
-        const [session] = await tx
+        const [chat] = await tx
           .select()
           .from(projectSessions)
           .where(and(eq(projectSessions.id, body.session), eq(projectSessions.projectId, projectId)))
           .limit(1);
-        if (!session) return c.json({ error: "not found" }, 404);
-        if (session.movedTo) return c.json({ error: `This workstream moved to ${session.movedTo}. Change its agent there.`, code: "CARD_MOVED" }, 409);
-        if (coordinatorProfileId !== session.coordinatorProfileId) {
-          await tx.update(projectSessions).set({ coordinatorProfileId, updatedAt: new Date() }).where(eq(projectSessions.id, session.id));
+        if (!chat) return c.json({ error: "not found" }, 404);
+        if (chat.movedTo) return c.json({ error: `This workstream moved to ${chat.movedTo}. Change its agent there.`, code: "CARD_MOVED" }, 409);
+        if (coordinatorProfileId !== chat.coordinatorProfileId) {
+          await tx.update(projectSessions).set({ coordinatorProfileId, updatedAt: new Date() }).where(eq(projectSessions.id, chat.id));
           // A held session would take the next message on the agent it was started with.
           deferAfterCommit(c, async () => {
-            await releaseHeldRuns(ctx, session.featureId, { waitMs: 0 }).catch(() => {});
+            await releaseHeldRuns(ctx, chat.sessionId, { waitMs: 0 }).catch(() => {});
           });
         }
       }
@@ -427,11 +427,11 @@ export function projectChatRoutes(ctx: AppContext) {
         : [];
       if (!pipeline || !firstStage) return c.json({ error: "Add a stage to this project's pipeline before starting a workstream." }, 400);
 
-      const featureId = crypto.randomUUID();
-      const [feature] = await tx
-        .insert(features)
+      const sessionId = crypto.randomUUID();
+      const [session] = await tx
+        .insert(sessions)
         .values({
-          id: featureId,
+          id: sessionId,
           projectId,
           pipelineId: pipeline.id,
           title: chatTitle(brief || body.prompt),
@@ -439,18 +439,18 @@ export function projectChatRoutes(ctx: AppContext) {
           kind: "coordinator",
           browser: body.browser ?? null,
           // Never published: the coordinator only reads.
-          branchName: `bento/coordinator-${featureId.slice(0, 8)}`,
+          branchName: `bento/coordinator-${sessionId.slice(0, 8)}`,
         })
         .returning();
-      if (!feature) return c.json({ error: "something went wrong starting the workstream; try again" }, 500);
-      const [session] = await tx.insert(projectSessions).values({ projectId, featureId: feature.id, coordinatorProfileId: profileId }).returning();
       if (!session) return c.json({ error: "something went wrong starting the workstream; try again" }, 500);
+      const [chat] = await tx.insert(projectSessions).values({ projectId, sessionId: session.id, coordinatorProfileId: profileId }).returning();
+      if (!chat) return c.json({ error: "something went wrong starting the workstream; try again" }, 500);
       await tx.update(projectCoordinators).set({ coordinatorProfileId: profileId, updatedAt: new Date() }).where(eq(projectCoordinators.id, coordinator.id));
 
       const coordinatorRun = (into: typeof tx, defer: (task: () => void) => void) =>
         startRunIfIdle(into, {
           type: "pipeline" as const,
-          featureId: feature.id,
+          sessionId: session.id,
           stageId: firstStage.id,
           agentProfileId: profileId,
           prompt: body.prompt,
@@ -469,14 +469,14 @@ export function projectChatRoutes(ctx: AppContext) {
         respondAfterCommit(c, async () => {
           const thread = await startThread(ctx, {
             coordinator,
-            session,
+            chat,
             person,
             profileId: named.id,
             attachments: body.attachments,
             title: sessionTitle(brief || named.name).slice(0, THREAD_TITLE_MAX),
             brief: brief || "Read the attached files and do what they ask.",
           });
-          const drop = () => ctx.db.delete(features).where(eq(features.id, feature.id));
+          const drop = () => ctx.db.delete(sessions).where(eq(sessions.id, session.id));
           if (!thread.ok) {
             await drop();
             return c.json({ error: thread.reason.charAt(0).toUpperCase() + thread.reason.slice(1) }, 409);
@@ -491,14 +491,14 @@ export function projectChatRoutes(ctx: AppContext) {
           }
           for (const task of later) task();
           if (executor === "server") await enqueueRun(ctx, run.id);
-          return c.json({ featureId: feature.id, sessionId: session.id, run, thread: { featureId: thread.feature.id } }, 201);
+          return c.json({ sessionId: session.id, chatId: chat.id, run, thread: { sessionId: thread.session.id } }, 201);
         });
         return c.json({ error: "something went wrong starting the workstream; try again" }, 500);
       }
 
       const run = await coordinatorRun(tx, (task) => deferAfterCommit(c, async () => task()));
       if (run === "busy" || run === "gone" || "outOfCompute" in run) {
-        await tx.delete(features).where(eq(features.id, feature.id));
+        await tx.delete(sessions).where(eq(sessions.id, session.id));
         if (run !== "busy" && run !== "gone") return c.json({ error: run.outOfCompute, code: "PLAN_LIMIT" }, 402);
         return c.json({ error: "something went wrong starting the workstream; try again" }, 500);
       }
@@ -507,7 +507,7 @@ export function projectChatRoutes(ctx: AppContext) {
         await tx.update(agentRuns).set({ inputFiles }).where(eq(agentRuns.id, run.id));
       }
       if (executor === "server") await enqueueRun(ctx, run.id);
-      return c.json({ featureId: feature.id, sessionId: session.id, run }, 201);
+      return c.json({ sessionId: session.id, chatId: chat.id, run }, 201);
     });
 }
 

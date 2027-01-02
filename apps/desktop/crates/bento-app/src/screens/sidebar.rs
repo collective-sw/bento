@@ -110,7 +110,7 @@ fn open_live(s: &mut State, machine: Option<&str>, id: &str) {
 }
 
 fn live_selected(s: &State, card: &Card) -> bool {
-    s.screen == Screen::Sessions && s.sessions.open.as_ref().is_some_and(|o| o.feature == card.id && o.machine == card.machine)
+    s.screen == Screen::Sessions && s.sessions.open.as_ref().is_some_and(|o| o.session == card.id && o.machine == card.machine)
 }
 
 /// A live card from another machine names it first.
@@ -233,14 +233,14 @@ mod tests {
         pages::show(&mut s, Screen::Sessions);
         pages::sessions::compose(&mut s);
         open_live(&mut s, None, "selected-session");
-        assert_eq!(s.sessions.open.as_ref().unwrap().feature, "selected-session");
+        assert_eq!(s.sessions.open.as_ref().unwrap().session, "selected-session");
         assert!(s.sessions.compose.is_none());
 
         pages::show(&mut s, Screen::Board);
 
         open_live(&mut s, Some("devbox"), "another-session");
         assert_eq!(s.screen, Screen::Sessions);
-        assert_eq!(s.sessions.open.as_ref().unwrap().feature, "another-session");
+        assert_eq!(s.sessions.open.as_ref().unwrap().session, "another-session");
         assert_eq!(s.sessions.open.as_ref().unwrap().machine.as_deref(), Some("devbox"));
     }
 }

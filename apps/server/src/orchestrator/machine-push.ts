@@ -25,13 +25,13 @@ export function newPullRequestUrl(at: { owner: string; repo: string; base: strin
 }
 
 /** The title and description an agent asked for, by repository name, not applied to a pull request yet. */
-export async function pendingPullRequestText(db: Db, featureId: string, branch: string): Promise<Map<string, { title?: string; body?: string }>> {
+export async function pendingPullRequestText(db: Db, sessionId: string, branch: string): Promise<Map<string, { title?: string; body?: string }>> {
   const rows = await db
     .select()
     .from(pullRequestUpdates)
     .where(
       and(
-        eq(pullRequestUpdates.featureId, featureId),
+        eq(pullRequestUpdates.sessionId, sessionId),
         eq(pullRequestUpdates.branch, branch),
         eq(pullRequestUpdates.kind, "description"),
         isNull(pullRequestUpdates.appliedAt),

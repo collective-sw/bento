@@ -7,7 +7,7 @@ import { actorMiddleware, maybeActor } from "./middleware/actor.js";
 import { tenantMiddleware } from "./middleware/tenant.js";
 import { artifactRoutes } from "./routes/artifacts.js";
 import { boardEventRoutes, runRoutes } from "./routes/runs.js";
-import { featureRoutes } from "./routes/features.js";
+import { sessionRoutes } from "./routes/sessions.js";
 import { profileRoutes } from "./routes/profiles.js";
 import { projectRoutes } from "./routes/projects.js";
 import { runnerRoutes } from "./routes/runner.js";
@@ -37,7 +37,7 @@ import { flagRoutes } from "./routes/flags.js";
 import { feedbackRoutes } from "./routes/feedback.js";
 import { cloneRoutes } from "./routes/clones.js";
 import { machineRoutes } from "./routes/machine.js";
-import { featureHandoffRoutes, handoffRoutes, workstreamHandoffRoutes } from "./routes/handoff.js";
+import { sessionHandoffRoutes, handoffRoutes, workstreamHandoffRoutes } from "./routes/handoff.js";
 import { remoteAccessGuard } from "./middleware/remote-access.js";
 
 export function createApp(ctx: AppContext) {
@@ -106,8 +106,8 @@ export function createApp(ctx: AppContext) {
   app.route("/api/clones", new Hono().use("*", actorMiddleware(ctx)).route("/", cloneRoutes(ctx)));
   // A move streams a card's repositories, so it too sits outside the tenant transaction.
   app.route("/api/handoff", new Hono().use("*", actorMiddleware(ctx)).route("/", handoffRoutes(ctx)));
-  app.route("/api/features", new Hono().use("/:id/handoff/*", actorMiddleware(ctx)).use("/:id/handoff", actorMiddleware(ctx)).route("/", featureHandoffRoutes(ctx)));
-  const workstreamHandoff = "/:id/chat/sessions/:sessionId/handoff";
+  app.route("/api/sessions", new Hono().use("/:id/handoff/*", actorMiddleware(ctx)).use("/:id/handoff", actorMiddleware(ctx)).route("/", sessionHandoffRoutes(ctx)));
+  const workstreamHandoff = "/:id/chat/sessions/:chatId/handoff";
   app.route(
     "/api/projects",
     new Hono().use(`${workstreamHandoff}/*`, actorMiddleware(ctx)).use(workstreamHandoff, actorMiddleware(ctx)).route("/", workstreamHandoffRoutes(ctx)),
@@ -120,7 +120,7 @@ export function createApp(ctx: AppContext) {
     .route("/projects", projectRoutes(ctx))
     .route("/projects", projectChatRoutes(ctx))
     .route("/board", boardEventRoutes(ctx))
-    .route("/features", featureRoutes(ctx))
+    .route("/sessions", sessionRoutes(ctx))
     .route("/artifacts", artifactRoutes(ctx))
     .route("/profiles", profileRoutes(ctx))
     .route("/stages", stageRoutes(ctx))
@@ -136,7 +136,7 @@ export function createApp(ctx: AppContext) {
     .route("/account", accountRoutes(ctx))
     .route("/settings", settingsRoutes(ctx))
     .route("/skills", skillRoutes(ctx))
-    .route("/features", skillProposalRoutes(ctx))
+    .route("/sessions", skillProposalRoutes(ctx))
     .route("/usage", usageRoutes(ctx));
 
   app.route("/api", api);

@@ -15,7 +15,7 @@ export type BrowserAnswer =
 
 export interface BrowserRequest {
   id: string;
-  featureId: string;
+  sessionId: string;
   command: BrowserCommand;
 }
 
@@ -45,7 +45,7 @@ export class BrowserHost {
     };
   }
 
-  ask(featureId: string, command: BrowserCommand, withinMs = ANSWER_WITHIN_MS): Promise<BrowserAnswer> {
+  ask(sessionId: string, command: BrowserCommand, withinMs = ANSWER_WITHIN_MS): Promise<BrowserAnswer> {
     const send = this.apps.at(-1);
     if (!send) return Promise.resolve({ ok: false, error: NO_BROWSER_HOST });
     const id = randomUUID();
@@ -58,7 +58,7 @@ export class BrowserHost {
           resolve(answer);
         },
       });
-      send({ id, featureId, command });
+      send({ id, sessionId, command });
     });
   }
 

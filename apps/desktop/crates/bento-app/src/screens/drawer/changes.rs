@@ -1,7 +1,7 @@
 //! A card's committed changes, drawn by both the Sessions inspector and the
 //! card drawer.
 
-use bento_client::FeatureChanges;
+use bento_client::SessionChanges;
 use rune::{El, ScrollSpec, Tx, col, el, row};
 use rune_kit::Kit;
 use rune_kit::diff::{self, DiffState, DiffView};
@@ -10,11 +10,11 @@ use crate::pages::artifacts::Load;
 use crate::state::State;
 use crate::theme::{Tokens, label, mono, Touch};
 
-pub fn has_diff(c: &FeatureChanges) -> bool {
+pub fn has_diff(c: &SessionChanges) -> bool {
     c.repositories.iter().any(|r| !r.diff.trim().is_empty())
 }
 
-pub fn is_empty(c: &FeatureChanges) -> bool {
+pub fn is_empty(c: &SessionChanges) -> bool {
     c.repositories.iter().all(|r| r.files.is_empty())
 }
 
@@ -35,7 +35,7 @@ pub fn wrapped(mut d: DiffState) -> DiffState {
 }
 
 /// Puts the changes' diff in `state`, keeping how it is shown when it already held one.
-pub fn show(state: &mut DiffState, c: &FeatureChanges) {
+pub fn show(state: &mut DiffState, c: &SessionChanges) {
     let files = c.repositories.iter().flat_map(|r| parse(&r.diff)).collect::<Vec<_>>();
     if state.files().is_empty() {
         let wrap = state.wrap();
@@ -47,7 +47,7 @@ pub fn show(state: &mut DiffState, c: &FeatureChanges) {
 }
 
 /// One row per changed file with its line counts; pressing one calls `pick` with its path.
-pub fn files(c: &FeatureChanges, t: &Tokens, pick: fn(&mut State, &str, &mut Tx)) -> El {
+pub fn files(c: &SessionChanges, t: &Tokens, pick: fn(&mut State, &str, &mut Tx)) -> El {
     let many = c.repositories.len() > 1;
     let mut list = col().w_full().gap(2.0);
     for r in &c.repositories {

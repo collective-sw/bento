@@ -96,17 +96,17 @@ pub struct SkillProposal {
 }
 
 impl Client {
-    pub fn skill_proposals(&self, feature: &str) -> Result<Vec<SkillProposal>> {
-        self.get(&format!("/api/features/{}/skill-proposals", encode(feature)))
+    pub fn skill_proposals(&self, session: &str) -> Result<Vec<SkillProposal>> {
+        self.get(&format!("/api/sessions/{}/skill-proposals", encode(session)))
     }
 
     /// Saves `reviewed`, the text the person saw and may have changed.
-    pub fn save_skill_proposal(&self, feature: &str, id: &str, reviewed: &NewSkill) -> Result<Skill> {
-        self.post(&format!("/api/features/{}/skill-proposals/{}/save", encode(feature), encode(id)), Some(reviewed))
+    pub fn save_skill_proposal(&self, session: &str, id: &str, reviewed: &NewSkill) -> Result<Skill> {
+        self.post(&format!("/api/sessions/{}/skill-proposals/{}/save", encode(session), encode(id)), Some(reviewed))
     }
 
-    pub fn dismiss_skill_proposal(&self, feature: &str, id: &str) -> Result<()> {
-        let path = format!("/api/features/{}/skill-proposals/{}/dismiss", encode(feature), encode(id));
+    pub fn dismiss_skill_proposal(&self, session: &str, id: &str) -> Result<()> {
+        let path = format!("/api/sessions/{}/skill-proposals/{}/dismiss", encode(session), encode(id));
         self.post::<serde_json::Value>(&path, Some(&serde_json::json!({}))).map(drop)
     }
 

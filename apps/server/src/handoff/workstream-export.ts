@@ -6,8 +6,8 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, lte } from "drizzle-orm
 import {
   agentProfiles,
   agentRuns,
-  featureMessages,
-  features,
+  sessionMessages,
+  sessions,
   mcpRunGrants,
   mcpServers,
   migrationStatus,
@@ -44,11 +44,11 @@ import {
 } from "./export.js";
 import { branchBase, branchHead, bundleEstimate, createBundleOf, dropRef, snapshotWorkAt, workstreamRef } from "./repo-work.js";
 
-type Feature = typeof features.$inferSelect;
-type Session = typeof projectSessions.$inferSelect;
+type Session = typeof sessions.$inferSelect;
+type Chat = typeof projectSessions.$inferSelect;
 
 export interface WorkstreamThread {
-  featureId: string;
+  sessionId: string;
   title: string;
   status: string;
   finished: boolean;
@@ -67,7 +67,7 @@ export interface WorkstreamThread {
  */
 export interface WorkstreamPlan extends Omit<HandoffPlan, "repositories"> {
   kind: "workstream";
-  sessionId: string;
+  chatId: string;
   /** The first card whose agent is mid turn, by its title. */
   workingThread: string | null;
   threads: WorkstreamThread[];
@@ -75,11 +75,11 @@ export interface WorkstreamPlan extends Omit<HandoffPlan, "repositories"> {
   context: { goal: string | null; instructions: string | null; memory: string | null; links: number; files: { name: string; sizeBytes: number }[] };
   repositories: (HandoffPlan["repositories"][number] & {
     bases: string[];
-    cards: { featureId: string; branch: string; head: string }[];
+    cards: { sessionId: string; branch: string; head: string }[];
   })[];
 }
 
-const finished = (f: Pick<Feature, "status">) => f.status === "done" || f.status === "cancelled";
+const finished = (f: Pick<Session, "status">) => f.status === "done" || f.status === "cancelled";
 
 export function contextHash(text: string | null | undefined): string | null {
   const trimmed = text?.trim();
@@ -87,16 +87,16 @@ export function contextHash(text: string | null | undefined): string | null {
 }
 
 /** The chat's card first, then its threads oldest first. Pointers included: the caller decides. */
-export async function workstreamCards(db: Db, session: Pick<Session, "id" | "featureId">): Promise<Feature[]> {
-  const [coordinator] = await db.select().from(features).where(eq(features.id, session.featureId));
-  const threads = await db.select().from(features).where(eq(features.projectSessionId, session.id)).orderBy(asc(features.createdAt), asc(features.id));
-  return [...(coordinator ? [coordinator] : []), ...threads.filter((t) => t.id !== session.featureId)];
+export async function workstreamCards(db: Db, chat: Pick<Chat, "id" | "sessionId">): Promise<Session[]> {
+  const [coordinator] = await db.select().from(sessions).where(eq(sessions.id, chat.sessionId));
+  const threads = await db.select().from(sessions).where(eq(sessions.projectSessionId, chat.id)).orderBy(asc(sessions.createdAt), asc(sessions.id));
+  return [...(coordinator ? [coordinator] : []), ...threads.filter((t) => t.id !== chat.sessionId)];
 }
 
 /** Why this workstream cannot go to another machine, or null. */
-export function workstreamRefusal(session: Session, cards: Feature[], project: { executor: string }): string | null {
-  if (session.movedTo) return `This workstream is already on ${session.movedTo}.`;
-  if (cards[0]?.id !== session.featureId) return "This workstream's chat is missing, so it cannot move.";
+export function workstreamRefusal(chat: Chat, cards: Session[], project: { executor: string }): string | null {
+  if (chat.movedTo) return `This workstream is already on ${chat.movedTo}.`;
+  if (cards[0]?.id !== chat.sessionId) return "This workstream's chat is missing, so it cannot move.";
   const moved = cards.find((c) => c.movedTo);
   if (moved) return `${moved.title} is already on ${moved.movedTo}, so this workstream cannot move as a whole.`;
   if (project.executor !== "server") return "This project's work is held for a runner, so its workstreams cannot move.";
@@ -104,7 +104,7 @@ export function workstreamRefusal(session: Session, cards: Feature[], project: {
 }
 
 /** Cards whose branch travels: every unfinished one, and a finished one whose worktree is still here. */
-async function carriesBranch(ctx: AppContext, card: Feature): Promise<boolean> {
+async function carriesBranch(ctx: AppContext, card: Session): Promise<boolean> {
   if (!card.branchName) return false;
   if (!finished(card)) return true;
   return exists(ctx.worktrees.workspacePath(card.id));
@@ -112,19 +112,19 @@ async function carriesBranch(ctx: AppContext, card: Feature): Promise<boolean> {
 
 export async function workstreamPlan(
   ctx: AppContext,
-  session: Session,
-  cards: Feature[],
+  chat: Chat,
+  cards: Session[],
   project: { executor: string; id: string },
-  working: (featureId: string) => Promise<boolean>,
+  working: (sessionId: string) => Promise<boolean>,
 ): Promise<WorkstreamPlan> {
   const coordinator = cards[0]!;
   const ids = cards.map((c) => c.id);
-  const runs = await ctx.db.select().from(agentRuns).where(inArray(agentRuns.featureId, ids));
-  const profileIds = [...new Set([...runs.map((r) => r.agentProfileId), ...(session.coordinatorProfileId ? [session.coordinatorProfileId] : [])])];
+  const runs = await ctx.db.select().from(agentRuns).where(inArray(agentRuns.sessionId, ids));
+  const profileIds = [...new Set([...runs.map((r) => r.agentProfileId), ...(chat.coordinatorProfileId ? [chat.coordinatorProfileId] : [])])];
   const profiles = profileIds.length ? await ctx.db.select().from(agentProfiles).where(inArray(agentProfiles.id, profileIds)) : [];
   const stageRows = new Map<string, { id: string; name: string; slug: string }>();
   for (const card of cards) {
-    for (const s of await referencedStages(ctx, card, runs.filter((r) => r.featureId === card.id))) stageRows.set(s.id, s);
+    for (const s of await referencedStages(ctx, card, runs.filter((r) => r.sessionId === card.id))) stageRows.set(s.id, s);
   }
   const grants = runs.length
     ? await ctx.db.select({ serverIds: mcpRunGrants.serverIds }).from(mcpRunGrants).where(inArray(mcpRunGrants.runId, runs.map((r) => r.id)))
@@ -134,16 +134,16 @@ export async function workstreamPlan(
   const migrations = await migrationStatus(ctx.pool).then((m) => m.applied, () => 0);
   const repos = await cardRepositories(ctx, project.id);
 
-  const agentOf = async (card: Feature) => {
+  const agentOf = async (card: Session) => {
     const latest = await latestConversationRun(ctx.db, card.id);
     const profile = latest ? profiles.find((p) => p.id === latest.agentProfileId) : undefined;
     return { latest, profile };
   };
 
-  let refusal = workstreamRefusal(session, cards, project);
+  let refusal = workstreamRefusal(chat, cards, project);
   const threads: WorkstreamThread[] = [];
   let workingThread: string | null = null;
-  const carrying: Feature[] = [];
+  const carrying: Session[] = [];
   for (const card of cards) {
     const busy = await working(card.id);
     if (busy && !workingThread) workingThread = card.id === coordinator.id ? "the chat" : card.title;
@@ -151,7 +151,7 @@ export async function workstreamPlan(
     if (card.id === coordinator.id) continue;
     const { profile } = await agentOf(card);
     threads.push({
-      featureId: card.id,
+      sessionId: card.id,
       title: card.title,
       status: card.status,
       finished: finished(card),
@@ -197,7 +197,7 @@ export async function workstreamPlan(
         }
         const base = checkedOut ? await branchBase(worktree, repo.defaultBranch) : tip;
         if (base && !entry.bases.includes(base)) entry.bases.push(base);
-        entry.cards.push({ featureId: card.id, branch, head: tip });
+        entry.cards.push({ sessionId: card.id, branch, head: tip });
         if (checkedOut) {
           entry.bundleBytes += await bundleEstimate(worktree, base);
           entry.fullBundleBytes = Math.max(entry.fullBundleBytes, await bundleEstimate(worktree, null));
@@ -225,8 +225,8 @@ export async function workstreamPlan(
   const files = await ctx.db.select({ name: projectFiles.name, sizeBytes: projectFiles.sizeBytes }).from(projectFiles).where(eq(projectFiles.projectId, project.id));
   return {
     kind: "workstream",
-    sessionId: session.id,
-    featureId: coordinator.id,
+    chatId: chat.id,
+    sessionId: coordinator.id,
     title: coordinator.title,
     status: coordinator.status,
     stage: null,
@@ -241,7 +241,7 @@ export async function workstreamPlan(
     stages: [...stageRows.values()].map((s) => s.name),
     mcpServers: servers.map((s) => s.name),
     sessionRecord: file ? await exists(file) : false,
-    turns: runs.filter((r) => r.featureId === coordinator.id && r.role !== "judge").length,
+    turns: runs.filter((r) => r.sessionId === coordinator.id && r.role !== "judge").length,
     threads,
     context: {
       goal: contextHash(shared?.goal),
@@ -255,30 +255,30 @@ export async function workstreamPlan(
 }
 
 /** The newest line a thread's coordinator was told about, by run and line, since event ids are each server's own. */
-async function toldEvent(db: Db, featureId: string, eventId: number | undefined): Promise<{ runId: string; seq: number } | null> {
+async function toldEvent(db: Db, sessionId: string, eventId: number | undefined): Promise<{ runId: string; seq: number } | null> {
   if (!eventId) return null;
   const [row] = await db
     .select({ runId: runEvents.runId, seq: runEvents.seq })
     .from(runEvents)
     .innerJoin(agentRuns, eq(agentRuns.id, runEvents.runId))
-    .where(and(eq(agentRuns.featureId, featureId), lte(runEvents.id, eventId)))
+    .where(and(eq(agentRuns.sessionId, sessionId), lte(runEvents.id, eventId)))
     .orderBy(desc(runEvents.id))
     .limit(1);
   return row ?? null;
 }
 
-async function workstreamCardRows(ctx: AppContext, card: Feature): Promise<WorkstreamCardRows> {
+async function workstreamCardRows(ctx: AppContext, card: Session): Promise<WorkstreamCardRows> {
   const base = await cardRows(ctx, card);
   const sources = await ctx.db
-    .select({ id: featureMessages.id, source: featureMessages.sourceFeatureId })
-    .from(featureMessages)
-    .where(and(eq(featureMessages.featureId, card.id), isNotNull(featureMessages.sourceFeatureId)));
+    .select({ id: sessionMessages.id, source: sessionMessages.sourceSessionId })
+    .from(sessionMessages)
+    .where(and(eq(sessionMessages.sessionId, card.id), isNotNull(sessionMessages.sourceSessionId)));
   const sourceOf = new Map(sources.map((m) => [m.id, m.source]));
   const told = card.coordinatorTold ?? {};
   return {
     ...base,
-    feature: {
-      ...base.feature,
+    session: {
+      ...base.session,
       kind: card.kind,
       thread: card.coordinatorId !== null,
       projectSessionId: card.projectSessionId,
@@ -288,7 +288,7 @@ async function workstreamCardRows(ctx: AppContext, card: Feature): Promise<Works
         ...(told.questionId ? { questionId: told.questionId } : {}),
       },
     },
-    messages: base.messages.map((m) => ({ ...m, sourceFeatureId: sourceOf.get(m.id) ?? null })),
+    messages: base.messages.map((m) => ({ ...m, sourceSessionId: sourceOf.get(m.id) ?? null })),
   };
 }
 
@@ -305,8 +305,8 @@ export interface PreparedWorkstreamExport {
  */
 export async function prepareWorkstreamExport(
   ctx: AppContext,
-  session: Session,
-  cards: Feature[],
+  chat: Chat,
+  cards: Session[],
   options: { handoffId: string; fullBundle: ReadonlySet<string>; label: string | null },
 ): Promise<PreparedWorkstreamExport> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "bento-handoff-out-"));
@@ -319,7 +319,7 @@ export async function prepareWorkstreamExport(
   };
   try {
     const entries: Entry[] = [];
-    const carrying: Feature[] = [];
+    const carrying: Session[] = [];
     for (const card of cards) if (await carriesBranch(ctx, card)) carrying.push(card);
     const manifestRepos: WorkstreamManifest["repositories"] = repos.map(() => ({ name: "", key: "", bases: [], branches: [] }));
     const keys = await Promise.all(repos.map((r) => keyOf(r)));
@@ -344,7 +344,7 @@ export async function prepareWorkstreamExport(
         const entry = manifestRepos[i]!;
         if (!base || options.fullBundle.has(repo.name)) wholeHistory.add(repo.name);
         else if (!entry.bases.includes(base)) entry.bases.push(base);
-        entry.branches.push({ featureId: card.id, branch: workBranch(card), head: snapshot.head, work: snapshot.work, dirtyFiles: snapshot.dirtyFiles });
+        entry.branches.push({ sessionId: card.id, branch: workBranch(card), head: snapshot.head, work: snapshot.work, dirtyFiles: snapshot.dirtyFiles });
       }
     }
     for (const [i, repo] of repos.entries()) {
@@ -355,7 +355,7 @@ export async function prepareWorkstreamExport(
       await createBundleOf(
         repo.localPath,
         file,
-        entry.branches.flatMap((b) => [`refs/heads/${b.branch}`, workstreamRef(options.handoffId, b.featureId)]),
+        entry.branches.flatMap((b) => [`refs/heads/${b.branch}`, workstreamRef(options.handoffId, b.sessionId)]),
         entry.bases,
       );
       entries.push({ header: { name: "bundle", repository: repo.name, size: (await stat(file)).size }, file });
@@ -368,14 +368,14 @@ export async function prepareWorkstreamExport(
     const profileIds = [
       ...new Set([
         ...allRuns.map((r) => r.agentProfileId),
-        ...(session.coordinatorProfileId ? [session.coordinatorProfileId] : []),
+        ...(chat.coordinatorProfileId ? [chat.coordinatorProfileId] : []),
         ...(shared?.threadProfileId ? [shared.threadProfileId] : []),
       ]),
     ];
     const profiles = profileIds.length ? await ctx.db.select().from(agentProfiles).where(inArray(agentProfiles.id, profileIds)) : [];
     const stageRows = new Map<string, { id: string; name: string; slug: string }>();
     for (const card of cards) {
-      for (const s of await referencedStages(ctx, card, allRuns.filter((r) => r.featureId === card.id))) stageRows.set(s.id, s);
+      for (const s of await referencedStages(ctx, card, allRuns.filter((r) => r.sessionId === card.id))) stageRows.set(s.id, s);
     }
 
     const artifactIds: string[] = [];
@@ -395,10 +395,10 @@ export async function prepareWorkstreamExport(
       }
     }
 
-    const sessions: WorkstreamManifest["sessions"] = [];
+    const cliSessions: WorkstreamManifest["cliSessions"] = [];
     const seen = new Set<string>();
     for (const card of cardRowList) {
-      const cwd = agentCwd(ctx, card.feature.id, repos);
+      const cwd = agentCwd(ctx, card.session.id, repos);
       for (const run of [...card.runs].reverse()) {
         if (!run.cliSessionId || seen.has(run.cliSessionId)) continue;
         seen.add(run.cliSessionId);
@@ -407,8 +407,8 @@ export async function prepareWorkstreamExport(
         if (!file || !(await exists(file))) continue;
         const bytes = await readFile(file);
         if (bytes.byteLength === 0) continue;
-        sessions.push({ featureId: card.feature.id, sessionId: run.cliSessionId, cli: profile!.cli, cwd });
-        entries.push({ header: { name: "session", sessionId: run.cliSessionId, size: bytes.byteLength }, bytes });
+        cliSessions.push({ sessionId: card.session.id, cliSessionId: run.cliSessionId, cli: profile!.cli, cwd });
+        entries.push({ header: { name: "session", cliSessionId: run.cliSessionId, size: bytes.byteLength }, bytes });
       }
     }
 
@@ -422,16 +422,16 @@ export async function prepareWorkstreamExport(
 
     const iso = (d: Date | null) => (d ? d.toISOString() : null);
     const rows: WorkstreamRows = {
-      session: {
-        id: session.id,
-        featureId: session.featureId,
-        coordinatorProfileId: session.coordinatorProfileId,
-        unattendedTurns: session.unattendedTurns,
-        sessionSince: iso(session.sessionSince),
-        summary: session.summary,
-        summaryAt: iso(session.summaryAt),
-        createdAt: session.createdAt.toISOString(),
-        updatedAt: session.updatedAt.toISOString(),
+      chat: {
+        id: chat.id,
+        sessionId: chat.sessionId,
+        coordinatorProfileId: chat.coordinatorProfileId,
+        unattendedTurns: chat.unattendedTurns,
+        sessionSince: iso(chat.sessionSince),
+        summary: chat.summary,
+        summaryAt: iso(chat.summaryAt),
+        createdAt: chat.createdAt.toISOString(),
+        updatedAt: chat.updatedAt.toISOString(),
       },
       project: {
         goal: shared?.goal ?? null,
@@ -447,8 +447,8 @@ export async function prepareWorkstreamExport(
       format: WORKSTREAM_FORMAT,
       kind: "workstream",
       handoffId: options.handoffId,
-      sessionId: session.id,
-      featureId: coordinator.id,
+      chatId: chat.id,
+      sessionId: coordinator.id,
       cards: cards.map((c) => c.id),
       createdAt: new Date().toISOString(),
       source: {
@@ -467,7 +467,7 @@ export async function prepareWorkstreamExport(
         extraArgs: p.extraArgs,
       })),
       stages: [...stageRows.values()],
-      sessions,
+      cliSessions,
       artifacts: artifactIds,
       files,
     };
@@ -484,9 +484,9 @@ export async function prepareWorkstreamExport(
     const ids = cards.map((c) => c.id);
     const renew = async () => {
       await ctx.db
-        .update(features)
+        .update(sessions)
         .set({ movingSince: new Date() })
-        .where(and(inArray(features.id, ids), eq(features.handoffId, options.handoffId), isNotNull(features.movingSince), isNull(features.movedTo)));
+        .where(and(inArray(sessions.id, ids), eq(sessions.handoffId, options.handoffId), isNotNull(sessions.movingSince), isNull(sessions.movedTo)));
     };
     return { manifest, stream: archiveStream(renew, all, cleanup) };
   } catch (err) {

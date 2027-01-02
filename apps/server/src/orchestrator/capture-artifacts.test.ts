@@ -32,9 +32,9 @@ test("artifacts are classified by extension, and only into safe viewers", () => 
 });
 
 test("storage keys are org-prefixed and never contain agent-chosen names", () => {
-  const key = artifactStorageKey("org-a", { featureId: "feat-1" }, "run-1", "art-1");
+  const key = artifactStorageKey("org-a", { sessionId: "feat-1" }, "run-1", "art-1");
   assert.equal(key, "org/org-a/feature/feat-1/run/run-1/art-1");
-  assert.equal(artifactStorageKey(null, { featureId: "f" }, "r", "a"), "org/local/feature/f/run/r/a");
+  assert.equal(artifactStorageKey(null, { sessionId: "f" }, "r", "a"), "org/local/feature/f/run/r/a");
   // A swarm's artifacts are keyed by the swarm, so the two boards share no
   // prefix.
   assert.equal(

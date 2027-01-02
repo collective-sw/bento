@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use bento_client::{AgentEvent, AgentProfile, FeatureChanges, FeatureDetail, FeatureEvent, MessageRole, RunArtifact, RunStatus, ToolPhase};
+use bento_client::{AgentEvent, AgentProfile, SessionChanges, SessionDetail, SessionEvent, MessageRole, RunArtifact, RunStatus, ToolPhase};
 use rune::ImageCache;
 use serde_json::{Value, json};
 
@@ -71,7 +71,7 @@ fn artifact(id: &str, path: &str, kind: &str, mime: &str) -> RunArtifact {
     }
 }
 
-fn history() -> Vec<FeatureEvent> {
+fn history() -> Vec<SessionEvent> {
     serde_json::from_value(json!([
         {"id": "h1", "kind": "stage_moved", "fromStageId": null, "toStageId": "investigation", "trigger": "manual", "actorName": "Dana Reyes", "actorEmail": "dana@example.com", "at": "2026-11-27T06:12:03.000Z"},
         {"id": "h2", "kind": "status_changed", "fromStatus": "active", "toStatus": "gated", "trigger": "agent_run", "at": "2026-11-27T06:30:54.000Z"}
@@ -97,26 +97,26 @@ fn fixture(s: &mut State) {
         msg(MessageRole::Assistant, "The guide is in `CONTRIBUTING.md`, linked from the README. Two open questions are in the write-up."),
     ];
     s.transcript = Transcript {
-        feature: "contributing".into(),
+        session: "contributing".into(),
         blocks: vec![Block { agent: "Product Manager".into(), status: RunStatus::Succeeded, continues: false, entries: data::entries(&events) }],
         ..Transcript::default()
     };
-    let detail: FeatureDetail = serde_json::from_value(json!({
+    let detail: SessionDetail = serde_json::from_value(json!({
         "id": "contributing", "projectId": "bento", "title": "Add a CONTRIBUTING guide", "status": "gated",
         "currentStageId": "investigation", "branchName": "feature/add-a-contributing-guide-6999e2e6",
         "runs": [
-            {"id": "run-contributing", "featureId": "contributing", "agentProfileId": "pm", "status": "succeeded", "costUsd": "0.31", "queuedAt": "2026-11-27T06:12:04.000Z"},
-            {"id": "run-first", "featureId": "contributing", "agentProfileId": "pm", "status": "failed", "error": "The model provider returned 529 Overloaded.", "queuedAt": "2026-11-27T06:02:00.000Z"}
+            {"id": "run-contributing", "sessionId": "contributing", "agentProfileId": "pm", "status": "succeeded", "costUsd": "0.31", "queuedAt": "2026-11-27T06:12:04.000Z"},
+            {"id": "run-first", "sessionId": "contributing", "agentProfileId": "pm", "status": "failed", "error": "The model provider returned 529 Overloaded.", "queuedAt": "2026-11-27T06:02:00.000Z"}
         ]
     }))
     .unwrap();
     let profiles: Vec<AgentProfile> = serde_json::from_value(json!([{"id": "pm", "name": "Product Manager", "cli": "claude-code", "model": "claude-sonnet-5"}])).unwrap();
-    let changes: FeatureChanges = serde_json::from_value(json!({"branch": "feature/add-a-contributing-guide-6999e2e6", "repositories": [{
+    let changes: SessionChanges = serde_json::from_value(json!({"branch": "feature/add-a-contributing-guide-6999e2e6", "repositories": [{
         "name": "bento", "branch": "feature/add-a-contributing-guide-6999e2e6", "diff": DIFF, "truncated": false,
         "files": [{"path": "CONTRIBUTING.md", "additions": 9, "deletions": 0}, {"path": "README.md", "additions": 2, "deletions": 1}]
     }]}))
     .unwrap();
-    let mut r = Review { feature: "contributing".into(), ..Review::default() };
+    let mut r = Review { session: "contributing".into(), ..Review::default() };
     changes::show(&mut r.diff, &changes);
     r.detail = Some(detail);
     r.profiles = profiles;
@@ -242,10 +242,10 @@ pub const SCENES: &[Scene] = &[
         crate::fixtures::board(s);
         // The live run has used tools and says nothing yet: the agent is working, no draft.
         s.transcript.draft.clear();
-        s.review = Review { feature: "webhooks".into(), changes: Load::Ready(FeatureChanges { branch: None, repositories: Vec::new() }), ..Review::default() };
+        s.review = Review { session: "webhooks".into(), changes: Load::Ready(SessionChanges { branch: None, repositories: Vec::new() }), ..Review::default() };
     }),
     ("drawer/empty-changes", |s| {
         tab(s, Tab::Changes);
-        s.review.changes = Load::Ready(FeatureChanges { branch: None, repositories: Vec::new() });
+        s.review.changes = Load::Ready(SessionChanges { branch: None, repositories: Vec::new() });
     }),
 ];

@@ -28,7 +28,7 @@ const REQUEST_RUNNING: &str = "Another action on this session is still going thr
 
 impl CardState {
     fn finished(&self) -> bool {
-        self.detail.as_ref().is_some_and(|d| d.feature.status.is_finished())
+        self.detail.as_ref().is_some_and(|d| d.session.status.is_finished())
     }
 
     /// Every card offers Create PR, whatever its stage. The button says why
@@ -47,7 +47,7 @@ impl CardState {
     /// Why Create PR cannot be pressed, in the console's words; None when it can.
     pub fn publish_refusal(&self) -> Option<&'static str> {
         let d = self.detail.as_ref()?;
-        if d.feature.branch_name.is_none() {
+        if d.session.branch_name.is_none() {
             Some(NO_BRANCH)
         } else if self.can_publish == Some(false) {
             Some(NO_GITHUB)
@@ -95,7 +95,7 @@ pub fn create_pr_action(s: &State, k: &Kit) -> Option<El> {
 }
 
 pub fn publish(s: &mut State) {
-    let Some(feature) = s.card.feature.clone() else { return };
+    let Some(session) = s.card.session.clone() else { return };
     if s.card.publishing || s.card.publish_refusal().is_some() {
         return;
     }
@@ -104,10 +104,10 @@ pub fn publish(s: &mut State) {
     s.card.pushed.clear();
     s.busy = true;
     s.toast("Creating the pull request.");
-    s.conn.spawn_on(crate::data::selected_client(s), move |c| Msg::Published { result: c.publish_feature(&feature).map_err(err), feature });
+    s.conn.spawn_on(crate::data::selected_client(s), move |c| Msg::Published { result: c.publish_session(&session).map_err(err), session });
 }
 
-pub fn published(s: &mut State, feature: &str, result: Result<Published, String>) {
+pub fn published(s: &mut State, session: &str, result: Result<Published, String>) {
     let p = match result {
         Ok(p) => p,
         Err(e) => {
@@ -115,7 +115,7 @@ pub fn published(s: &mut State, feature: &str, result: Result<Published, String>
             return;
         }
     };
-    let open = s.card.feature.as_deref() == Some(feature) && s.selected.as_deref() == Some(feature);
+    let open = s.card.session.as_deref() == Some(session) && s.selected.as_deref() == Some(session);
     if open && !p.uncommitted.is_empty() && crate::data::answer(s, COMMIT_AND_OPEN.into()) {
         s.toast(ASKED_TO_COMMIT);
         return;
@@ -123,7 +123,7 @@ pub fn published(s: &mut State, feature: &str, result: Result<Published, String>
     if let Some(note) = publish_toast(&p) {
         s.toast(note);
     }
-    if s.card.feature.as_deref() != Some(feature) {
+    if s.card.session.as_deref() != Some(session) {
         return;
     }
     s.card.notes = publish_notes(&p);
@@ -166,15 +166,15 @@ pub fn publish_notes(p: &Published) -> Vec<(String, bool)> {
 }
 
 fn start(s: &mut State, conflicts: bool) {
-    let Some(feature) = s.card.feature.clone() else { return };
+    let Some(session) = s.card.session.clone() else { return };
     s.busy = true;
     s.conn.spawn_on(crate::data::selected_client(s), move |c| {
         let (result, note) = if conflicts {
-            (c.resolve_conflicts(&feature), "Fixing conflicts. The stage agent rebases the branch, and the pull request updates when it finishes.")
+            (c.resolve_conflicts(&session), "Fixing conflicts. The stage agent rebases the branch, and the pull request updates when it finishes.")
         } else {
-            (c.fix_ci_tests(&feature), "Fixing CI. The stage agent will commit fixes, and the pull request updates when it finishes.")
+            (c.fix_ci_tests(&session), "Fixing CI. The stage agent will commit fixes, and the pull request updates when it finishes.")
         };
-        Msg::Started { result: result.map(drop).map_err(err), note, feature }
+        Msg::Started { result: result.map(drop).map_err(err), note, session }
     });
 }
 
@@ -235,7 +235,7 @@ fn pr_row(s: &State, r: RowSpec, n: usize, t: &Tokens, k: &Kit) -> El {
     // A repository with no pull request offers Create PR on its own row. One
     // with no remote says why it cannot.
     if r.pr.is_none() && r.live {
-        if r.repo_url.is_none() && c.detail.as_ref().is_some_and(|d| d.feature.branch_name.is_some()) {
+        if r.repo_url.is_none() && c.detail.as_ref().is_some_and(|d| d.session.branch_name.is_some()) {
             line = line.child(label(NO_REMOTE, 11.5, 400.0, t.faint).wrap().shrink());
         } else if let Some(p) = c.pushed.iter().find(|p| p.name == r.name) {
             line = line.child(crate::screens::github_access::finish(p, format!("pr-finish-{n}"), k));

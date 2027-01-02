@@ -12,7 +12,7 @@ import {
   agentRuns,
   createDb,
   createPool,
-  features,
+  sessions,
   pipelines,
   projects,
   runMigrations,
@@ -121,17 +121,17 @@ before(async () => {
     .insert(stages)
     .values({ pipelineId: pipeline!.id, slug: "s", name: "S", position: 0 })
     .returning({ id: stages.id });
-  const [feature] = await db
-    .insert(features)
+  const [session] = await db
+    .insert(sessions)
     .values({ projectId, pipelineId: pipeline!.id, title: "f" })
-    .returning({ id: features.id });
+    .returning({ id: sessions.id });
   const [profile] = await db
     .insert(agentProfiles)
     .values({ ownerId: userId, organizationId: null, name: "a", cli: "claude-code", model: "claude-sonnet-5" })
     .returning({ id: agentProfiles.id });
   const [run] = await db
     .insert(agentRuns)
-    .values({ type: "pipeline", featureId: feature!.id, stageId: stage!.id, agentProfileId: profile!.id, status: "running", prompt: "p" })
+    .values({ type: "pipeline", sessionId: session!.id, stageId: stage!.id, agentProfileId: profile!.id, status: "running", prompt: "p" })
     .returning({ id: agentRuns.id });
   runId = run!.id;
   for (const [name, value] of [

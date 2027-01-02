@@ -16,7 +16,7 @@ use crate::error::{Error, Result};
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HandoffPlan {
-    pub feature_id: String,
+    pub session_id: String,
     pub title: String,
     #[serde(default)]
     pub stage: Option<String>,
@@ -47,7 +47,7 @@ pub struct HandoffPlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
+    pub chat_id: Option<String>,
     /// The first of the workstream's cards whose agent is mid turn, by its title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_thread: Option<String>,
@@ -68,7 +68,7 @@ impl HandoffPlan {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanThread {
-    pub feature_id: String,
+    pub session_id: String,
     pub title: String,
     #[serde(default)]
     pub status: String,
@@ -154,7 +154,7 @@ pub struct HandoffCheck {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HandoffImported {
-    pub feature_id: String,
+    pub session_id: String,
     pub project_id: String,
     #[serde(default)]
     pub already_here: bool,
@@ -162,7 +162,7 @@ pub struct HandoffImported {
     pub session_moved: bool,
     /// A workstream's chat, by its id on the destination (the same as the source's).
     #[serde(default)]
-    pub session_id: Option<String>,
+    pub chat_id: Option<String>,
     #[serde(default)]
     pub threads: u64,
 }
@@ -172,14 +172,14 @@ pub struct HandoffImported {
 pub enum HandoffSubject {
     Card(String),
     /// The project's and the chat's ids, both on the source.
-    Workstream { project: String, session: String },
+    Workstream { project: String, chat: String },
 }
 
 impl HandoffSubject {
     fn path(&self) -> String {
         match self {
-            HandoffSubject::Card(feature) => format!("/api/features/{}/handoff", encode(feature)),
-            HandoffSubject::Workstream { project, session } => format!("/api/projects/{}/chat/sessions/{}/handoff", encode(project), encode(session)),
+            HandoffSubject::Card(session) => format!("/api/sessions/{}/handoff", encode(session)),
+            HandoffSubject::Workstream { project, chat } => format!("/api/projects/{}/chat/sessions/{}/handoff", encode(project), encode(chat)),
         }
     }
 }
@@ -206,7 +206,7 @@ struct Handover<'a> {
 #[serde(rename_all = "camelCase")]
 struct Discard<'a> {
     kind: &'static str,
-    session_id: &'a str,
+    chat_id: &'a str,
     handoff_id: &'a str,
     source: &'a str,
 }
@@ -282,16 +282,16 @@ impl Client {
     /// On the destination: whether the card or workstream is there under this move.
     pub fn handoff_arrived(&self, subject: &HandoffSubject, handoff_id: &str) -> Result<bool> {
         let (kind, id) = match subject {
-            HandoffSubject::Card(feature) => ("card", feature.as_str()),
-            HandoffSubject::Workstream { session, .. } => ("workstream", session.as_str()),
+            HandoffSubject::Card(session) => ("card", session.as_str()),
+            HandoffSubject::Workstream { chat, .. } => ("workstream", chat.as_str()),
         };
         let answer: ArrivedAnswer = self.post("/api/handoff/arrived", Some(&Arrived { kind, id, handoff_id }))?;
         Ok(answer.arrived)
     }
 
     /// On the destination: turns a workstream that just arrived into pointers back to `source`, unless it was used since.
-    pub fn discard_workstream(&self, session_id: &str, handoff_id: &str, source: &str) -> Result<serde_json::Value> {
-        self.post("/api/handoff/discard", Some(&Discard { kind: "workstream", session_id, handoff_id, source }))
+    pub fn discard_workstream(&self, chat_id: &str, handoff_id: &str, source: &str) -> Result<serde_json::Value> {
+        self.post("/api/handoff/discard", Some(&Discard { kind: "workstream", chat_id, handoff_id, source }))
     }
 }
 
@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn a_plan_and_a_check_read_as_the_server_writes_them() {
         let plan: HandoffPlan = serde_json::from_str(
-            r#"{"featureId":"f","title":"Fix login","status":"active","stage":null,"refusal":null,"agentWorking":false,"version":"0.9.4","migrations":90,"format":1,"agent":{"name":"Claude","cli":"claude-code","model":"opus"},"profiles":[{"name":"Claude","cli":"claude-code"}],"stages":["Build"],"mcpServers":["linear"],"sessionRecord":true,"turns":3,"repositories":[{"name":"app","key":"github.com/acme/app","branch":"bento/fix-login","head":"abc","base":"def","bundleBytes":2048,"fullBundleBytes":9000000,"dirtyFiles":2}]}"#,
+            r#"{"sessionId":"f","title":"Fix login","status":"active","stage":null,"refusal":null,"agentWorking":false,"version":"0.9.4","migrations":90,"format":1,"agent":{"name":"Claude","cli":"claude-code","model":"opus"},"profiles":[{"name":"Claude","cli":"claude-code"}],"stages":["Build"],"mcpServers":["linear"],"sessionRecord":true,"turns":3,"repositories":[{"name":"app","key":"github.com/acme/app","branch":"bento/fix-login","head":"abc","base":"def","bundleBytes":2048,"fullBundleBytes":9000000,"dirtyFiles":2}]}"#,
         )
         .unwrap();
         assert_eq!(plan.repositories[0].dirty_files, 2);
@@ -415,13 +415,13 @@ mod tests {
 
     #[test]
     fn a_workstream_plan_goes_back_to_the_check_whole() {
-        let raw = r#"{"kind":"workstream","sessionId":"s","featureId":"f","title":"Ship it","refusal":null,"agentWorking":true,"workingThread":"Fix login","version":null,"migrations":91,"format":2,"agent":null,"profiles":[],"stages":[],"mcpServers":[],"sessionRecord":false,"threads":[{"featureId":"t","title":"Fix login","status":"active","finished":false,"working":true,"agent":null,"carriesBranch":true}],"context":{"goal":"abc","instructions":null,"memory":null,"links":0,"files":[]},"repositories":[{"name":"app","key":"github.com/acme/app","branch":"bento/c","head":"h","base":null,"bundleBytes":1,"fullBundleBytes":2,"dirtyFiles":0,"bases":["b"],"cards":[{"featureId":"t","branch":"bento/t","head":"h"}]}]}"#;
+        let raw = r#"{"kind":"workstream","chatId":"s","sessionId":"f","title":"Ship it","refusal":null,"agentWorking":true,"workingThread":"Fix login","version":null,"migrations":91,"format":2,"agent":null,"profiles":[],"stages":[],"mcpServers":[],"sessionRecord":false,"threads":[{"sessionId":"t","title":"Fix login","status":"active","finished":false,"working":true,"agent":null,"carriesBranch":true}],"context":{"goal":"abc","instructions":null,"memory":null,"links":0,"files":[]},"repositories":[{"name":"app","key":"github.com/acme/app","branch":"bento/c","head":"h","base":null,"bundleBytes":1,"fullBundleBytes":2,"dirtyFiles":0,"bases":["b"],"cards":[{"sessionId":"t","branch":"bento/t","head":"h"}]}]}"#;
         let plan: HandoffPlan = serde_json::from_str(raw).unwrap();
         assert!(plan.is_workstream());
         assert_eq!(plan.threads[0].title, "Fix login");
         let back = serde_json::to_value(&plan).unwrap();
         let sent: serde_json::Value = serde_json::from_str(raw).unwrap();
-        for key in ["context", "kind", "sessionId", "workingThread", "threads"] {
+        for key in ["context", "kind", "chatId", "workingThread", "threads"] {
             assert_eq!(back[key], sent[key], "{key} goes back as it came");
         }
         assert_eq!(back["repositories"][0]["cards"], sent["repositories"][0]["cards"]);

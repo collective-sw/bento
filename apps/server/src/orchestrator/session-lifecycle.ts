@@ -1,11 +1,11 @@
 import { and, eq, isNull, ne } from "drizzle-orm";
-import { featureEvents, features, type Db } from "@bento/db";
+import { sessionEvents, sessions, type Db } from "@bento/db";
 import type { AppContext } from "../context.js";
 import { queueLinearOutbound } from "./linear-sync.js";
 import { queueSandboxReap } from "./reap-sandbox.js";
 
-export type FeatureEvent = {
-  featureId: string;
+export type SessionEvent = {
+  sessionId: string;
   kind: "stage_moved" | "status_changed";
   fromStageId?: string | null;
   toStageId?: string | null;
@@ -17,12 +17,12 @@ export type FeatureEvent = {
   detail?: Record<string, unknown> | null;
 };
 
-type FeatureEventWriter = Pick<Db, "insert">;
+type SessionEventWriter = Pick<Db, "insert">;
 
-/** Appends to a feature's history. Takes a writer to join the caller's transaction. */
-export async function insertFeatureEvent(db: FeatureEventWriter, event: FeatureEvent): Promise<void> {
-  await db.insert(featureEvents).values({
-    featureId: event.featureId,
+/** Appends to a session's history. Takes a writer to join the caller's transaction. */
+export async function insertSessionEvent(db: SessionEventWriter, event: SessionEvent): Promise<void> {
+  await db.insert(sessionEvents).values({
+    sessionId: event.sessionId,
     kind: event.kind,
     fromStageId: event.fromStageId ?? null,
     toStageId: event.toStageId ?? null,
@@ -39,40 +39,40 @@ export async function insertFeatureEvent(db: FeatureEventWriter, event: FeatureE
  * What a history row triggers, run after commit: a job queued inside a
  * transaction that rolls back would describe nothing.
  */
-export async function queueFeatureEventFollowUps(ctx: AppContext, event: FeatureEvent): Promise<void> {
+export async function queueSessionEventFollowUps(ctx: AppContext, event: SessionEvent): Promise<void> {
   // Mirror the transition to Linear when the card came from there. Queued, so
   // a slow Linear API never blocks the board.
   await queueLinearOutbound(ctx, {
-    featureId: event.featureId,
+    sessionId: event.sessionId,
     toStatus: event.toStatus,
     toStageId: event.toStageId,
   });
 }
 
 /** Marks a card done and gives its sandbox back. Returns null when it already was. */
-export async function finishFeature(
+export async function finishSession(
   ctx: AppContext,
-  featureId: string,
+  sessionId: string,
   actorUserId?: string,
 ): Promise<{ status: string; currentStageId: string | null } | null> {
-  const [feature] = await ctx.db.select().from(features).where(eq(features.id, featureId));
-  if (!feature) return null;
+  const [session] = await ctx.db.select().from(sessions).where(eq(sessions.id, sessionId));
+  if (!session) return null;
 
   /** Guarded on the stage and on not being done, so a double click finishes once. */
-  const events: FeatureEvent[] = [
+  const events: SessionEvent[] = [
     {
-      featureId: feature.id,
+      sessionId: session.id,
       kind: "stage_moved",
-      fromStageId: feature.currentStageId,
+      fromStageId: session.currentStageId,
       // Null, as at the end of the pipeline.
       toStageId: null,
       trigger: "manual",
       actorUserId: actorUserId ?? null,
     },
     {
-      featureId: feature.id,
+      sessionId: session.id,
       kind: "status_changed",
-      fromStatus: feature.status,
+      fromStatus: session.status,
       toStatus: "done",
       trigger: "manual",
       actorUserId: actorUserId ?? null,
@@ -83,49 +83,49 @@ export async function finishFeature(
   // card with half its history.
   const updated = await ctx.db.transaction(async (tx) => {
     const [row] = await tx
-      .update(features)
+      .update(sessions)
       .set({ status: "done", updatedAt: new Date() })
       .where(
         and(
-          eq(features.id, feature.id),
-          feature.currentStageId
-            ? eq(features.currentStageId, feature.currentStageId)
-            : isNull(features.currentStageId),
-          ne(features.status, "done"),
+          eq(sessions.id, session.id),
+          session.currentStageId
+            ? eq(sessions.currentStageId, session.currentStageId)
+            : isNull(sessions.currentStageId),
+          ne(sessions.status, "done"),
         ),
       )
       .returning();
     if (!row) return null;
-    for (const event of events) await insertFeatureEvent(tx, event);
+    for (const event of events) await insertSessionEvent(tx, event);
     return row;
   });
   if (!updated) return null;
 
-  for (const event of events) await queueFeatureEventFollowUps(ctx, event);
-  await queueSandboxReap(ctx, feature.id);
+  for (const event of events) await queueSessionEventFollowUps(ctx, event);
+  await queueSandboxReap(ctx, session.id);
 
   ctx.bus.emitBoardEvent({
-    type: "feature_updated",
-    projectId: feature.projectId,
-    featureId: feature.id,
+    type: "session_updated",
+    projectId: session.projectId,
+    sessionId: session.id,
     status: "done",
-    currentStageId: feature.currentStageId,
+    currentStageId: session.currentStageId,
   });
 
-  return { status: "done", currentStageId: feature.currentStageId };
+  return { status: "done", currentStageId: session.currentStageId };
 }
 
 /** Reopens a finished card. Nothing starts. */
-export async function reopenFeature(
+export async function reopenSession(
   ctx: AppContext,
-  featureId: string,
+  sessionId: string,
   actorUserId?: string,
 ): Promise<{ status: string; currentStageId: string | null } | null> {
-  const [feature] = await ctx.db.select().from(features).where(eq(features.id, featureId));
-  if (!feature || feature.status !== "done") return null;
+  const [session] = await ctx.db.select().from(sessions).where(eq(sessions.id, sessionId));
+  if (!session || session.status !== "done") return null;
 
-  const event: FeatureEvent = {
-    featureId: feature.id,
+  const event: SessionEvent = {
+    sessionId: session.id,
     kind: "status_changed",
     fromStatus: "done",
     toStatus: "active",
@@ -135,31 +135,31 @@ export async function reopenFeature(
 
   const updated = await ctx.db.transaction(async (tx) => {
     const [row] = await tx
-      .update(features)
+      .update(sessions)
       .set({ status: "active", updatedAt: new Date() })
-      .where(and(eq(features.id, feature.id), eq(features.status, "done")))
+      .where(and(eq(sessions.id, session.id), eq(sessions.status, "done")))
       .returning();
     if (!row) return null;
-    await insertFeatureEvent(tx, event);
+    await insertSessionEvent(tx, event);
     return row;
   });
   if (!updated) return null;
 
-  await queueFeatureEventFollowUps(ctx, event);
+  await queueSessionEventFollowUps(ctx, event);
 
   ctx.bus.emitBoardEvent({
-    type: "feature_updated",
-    projectId: feature.projectId,
-    featureId: feature.id,
+    type: "session_updated",
+    projectId: session.projectId,
+    sessionId: session.id,
     status: "active",
-    currentStageId: feature.currentStageId,
+    currentStageId: session.currentStageId,
   });
 
-  return { status: "active", currentStageId: feature.currentStageId };
+  return { status: "active", currentStageId: session.currentStageId };
 }
 
-export function defaultFeatureBranch(feature: { title: string; id: string }): string {
-  return `feature/${slugify(feature.title)}-${feature.id.slice(0, 8)}`;
+export function defaultSessionBranch(session: { title: string; id: string }): string {
+  return `feature/${slugify(session.title)}-${session.id.slice(0, 8)}`;
 }
 
 function slugify(title: string): string {
@@ -173,7 +173,7 @@ function slugify(title: string): string {
 }
 
 /** Gives back the machine of a card that is done or cancelled. */
-export async function reapIfFinished(ctx: AppContext, featureId: string): Promise<void> {
-  const [feature] = await ctx.db.select({ status: features.status }).from(features).where(eq(features.id, featureId));
-  if (feature?.status === "done" || feature?.status === "cancelled") await queueSandboxReap(ctx, featureId);
+export async function reapIfFinished(ctx: AppContext, sessionId: string): Promise<void> {
+  const [session] = await ctx.db.select({ status: sessions.status }).from(sessions).where(eq(sessions.id, sessionId));
+  if (session?.status === "done" || session?.status === "cancelled") await queueSandboxReap(ctx, sessionId);
 }

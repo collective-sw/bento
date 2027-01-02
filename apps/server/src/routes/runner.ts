@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, isNull, max, sql } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { agentEvent, forgetsBetweenRuns, trustedCostUsd, withTrustedCost } from "@bento/core";
-import { agentProfiles, agentRuns, features, projects, repositories, runEvents, stages } from "@bento/db";
+import { agentProfiles, agentRuns, sessions, projects, repositories, runEvents, stages } from "@bento/db";
 import { canAccessProject, visibleProjectFilter } from "../access.js";
 import type { AppContext } from "../context.js";
 import { tenantDb as db } from "../middleware/tenant.js";
@@ -18,7 +18,7 @@ import { reportSandboxReady, sandboxOrigin } from "../orchestrator/sandbox-metri
 import { asPipelineRun, isPipelineRun } from "../orchestrator/pipeline-run.js";
 import { branchForRun, cardBranch, mergedSentence } from "../orchestrator/branch-rotation.js";
 import { githubConnectionFor } from "../github.js";
-import { reapIfFinished } from "../orchestrator/feature-lifecycle.js";
+import { reapIfFinished } from "../orchestrator/session-lifecycle.js";
 
 const claimInput = z.object({
   /** Identifies the machine claiming work, for display and debugging. */
@@ -73,9 +73,9 @@ async function authorizeReport(
   // Runners execute pipeline runs only. A swarm run is not found.
   if (!run || !isPipelineRun(run)) return { error: "not found" as const, status: 404 as const };
 
-  const [feature] = await db(c, ctx).select().from(features).where(eq(features.id, run.featureId));
-  if (!feature) return { error: "not found" as const, status: 404 as const };
-  if (!(await canAccessProject(ctx, c, feature.projectId))) {
+  const [session] = await db(c, ctx).select().from(sessions).where(eq(sessions.id, run.sessionId));
+  if (!session) return { error: "not found" as const, status: 404 as const };
+  if (!(await canAccessProject(ctx, c, session.projectId))) {
     return { error: "not found" as const, status: 404 as const };
   }
   if (run.executor !== "runner") {
@@ -84,7 +84,7 @@ async function authorizeReport(
   if (run.claimedBy !== runnerId) {
     return { error: "this run was claimed by a different machine" as const, status: 409 as const };
   }
-  return { run, feature };
+  return { run, session };
 }
 
 export function runnerRoutes(ctx: AppContext) {
@@ -98,16 +98,16 @@ export function runnerRoutes(ctx: AppContext) {
       if (projectIds.length === 0) return c.json({ run: null });
 
       const candidates = await db(c, ctx)
-        .select({ run: agentRuns, feature: features })
+        .select({ run: agentRuns, session: sessions })
         .from(agentRuns)
-        .innerJoin(features, eq(features.id, agentRuns.featureId))
+        .innerJoin(sessions, eq(sessions.id, agentRuns.sessionId))
         .where(
           and(
             eq(agentRuns.status, "queued"),
             eq(agentRuns.type, "pipeline"),
             eq(agentRuns.executor, "runner"),
             isNull(agentRuns.claimedBy),
-            inArray(features.projectId, projectIds),
+            inArray(sessions.projectId, projectIds),
           ),
         )
         .orderBy(asc(agentRuns.queuedAt))
@@ -138,16 +138,16 @@ export function runnerRoutes(ctx: AppContext) {
       const repoRows = await db(c, ctx)
         .select()
         .from(repositories)
-        .where(eq(repositories.projectId, candidate.feature.projectId))
+        .where(eq(repositories.projectId, candidate.session.projectId))
         .orderBy(asc(repositories.position));
 
       if (!profile || !stage) return c.json({ error: "run has dangling references" }, 500);
-      const customProvider = await customProviderRunEnv(ctx, candidate.feature.organizationId, profile.cli, profile.model);
+      const customProvider = await customProviderRunEnv(ctx, candidate.session.organizationId, profile.cli, profile.model);
 
       ctx.bus.emitBoardEvent({
         type: "run_updated",
-        projectId: candidate.feature.projectId,
-        featureId: candidate.feature.id,
+        projectId: candidate.session.projectId,
+        sessionId: candidate.session.id,
         runId: candidate.run.id,
         status: "starting",
       });
@@ -163,18 +163,18 @@ export function runnerRoutes(ctx: AppContext) {
               db(c, ctx),
               await githubConnectionFor(ctx),
               {
-                featureId: candidate.feature.id,
-                branch: cardBranch(candidate.feature),
-                followUpBranch: candidate.feature.followUpBranch,
+                sessionId: candidate.session.id,
+                branch: cardBranch(candidate.session),
+                followUpBranch: candidate.session.followUpBranch,
               },
             )
-          : { branch: cardBranch(candidate.feature), replaced: [] };
+          : { branch: cardBranch(candidate.session), replaced: [] };
       /** Said here: the runner does not know why its branch changed. */
       if (replaced.length > 0) {
         await db(c, ctx)
-          .update(features)
+          .update(sessions)
           .set({ branchName: branch, followUpBranch: null, prNumber: null })
-          .where(eq(features.id, candidate.feature.id));
+          .where(eq(sessions.id, candidate.session.id));
         await appendRunEvent(ctx, candidate.run.id, {
           type: "message",
           role: "system",
@@ -192,21 +192,21 @@ export function runnerRoutes(ctx: AppContext) {
       // Same gate: judge and rebase prompts take no compacted history either.
       const compacted =
         candidate.run.prompt && takesStagePrompt && !resume
-          ? await compactedConversation(db(c, ctx), candidate.feature.id, candidate.run.id)
+          ? await compactedConversation(db(c, ctx), candidate.session.id, candidate.run.id)
           : "";
 
       return c.json({
         run: {
           id: candidate.run.id,
-          featureId: candidate.feature.id,
+          sessionId: candidate.session.id,
           stageId: stage.id,
           prompt: candidate.run.prompt,
           resumeSessionId: candidate.run.cliSessionId,
           role: candidate.run.role,
         },
-        feature: {
-          id: candidate.feature.id,
-          title: candidate.feature.title,
+        session: {
+          id: candidate.session.id,
+          title: candidate.session.title,
           branchName: branch,
           /**
            * True for a branch just started, which the runner cuts from the
@@ -243,9 +243,9 @@ export function runnerRoutes(ctx: AppContext) {
         .where(eq(agentProfiles.id, run.agentProfileId));
       // Resolved once per report batch, for the board's output line.
       const [owner] = await db(c, ctx)
-        .select({ featureId: features.id, projectId: features.projectId })
-        .from(features)
-        .where(eq(features.id, run.featureId));
+        .select({ sessionId: sessions.id, projectId: sessions.projectId })
+        .from(sessions)
+        .where(eq(sessions.id, run.sessionId));
 
       if (run.status === "starting") {
         /**
@@ -278,7 +278,7 @@ export function runnerRoutes(ctx: AppContext) {
             projectId: owner.projectId,
             organizationId: run.organizationId,
             userId: run.startedBy,
-            owner: { featureId: run.featureId },
+            owner: { sessionId: run.sessionId },
             stageId: run.stageId,
           });
         }
@@ -335,7 +335,7 @@ export function runnerRoutes(ctx: AppContext) {
           ctx.bus.emitBoardEvent({
             type: "run_output",
             projectId: owner.projectId,
-            featureId: owner.featureId,
+            sessionId: owner.sessionId,
             runId,
             text: spoken,
           });
@@ -350,7 +350,7 @@ export function runnerRoutes(ctx: AppContext) {
       const body = c.req.valid("json");
       const authorized = await authorizeReport(ctx, c, runId, body.runnerId);
       if ("error" in authorized) return c.json({ error: authorized.error }, authorized.status);
-      const { feature, run } = authorized;
+      const { session, run } = authorized;
       const [profile] = await db(c, ctx)
         .select({ cli: agentProfiles.cli, model: agentProfiles.model })
         .from(agentProfiles)
@@ -388,12 +388,12 @@ export function runnerRoutes(ctx: AppContext) {
         ctx.bus.emitRunDone(runId, body.ok ? "succeeded" : "failed");
         ctx.bus.emitBoardEvent({
           type: "run_updated",
-          projectId: feature.projectId,
-          featureId: feature.id,
+          projectId: session.projectId,
+          sessionId: session.id,
           runId,
           status: body.ok ? "succeeded" : "failed",
         });
-        await reapIfFinished(ctx, feature.id);
+        await reapIfFinished(ctx, session.id);
       }
       return c.json({ ok: true });
     });

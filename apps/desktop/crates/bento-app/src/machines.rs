@@ -669,7 +669,7 @@ mod tests {
         let theirs = list.iter().find(|p| p.repositories.iter().any(|r| r.key.is_some())).expect("a project with a remote").clone();
         let start = |title: &str| {
             let input = bento_client::NewSession { cli: "fake".into(), model: "fake".into(), prompt: "say hello".into(), title: Some(title.into()), attachments: Vec::new(), agent_profile_id: None, browser: None };
-            remote.start_session(&theirs.id, &input).unwrap().feature_id
+            remote.start_session(&theirs.id, &input).unwrap().session_id
         };
         let shows = |s: &mut State, id: &str| {
             let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -682,7 +682,7 @@ mod tests {
         let before = start("Started before the app connected");
         let mut s = board_waiting_for(remote.clone(), &theirs);
         let mut empty = remote.board(&theirs.id).unwrap();
-        empty.features.clear();
+        empty.sessions.clear();
         s.local_board = Some(empty);
         apply(&mut s, answered(list));
         shows(&mut s, &before);

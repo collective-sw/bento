@@ -39,8 +39,8 @@ import { browserForRun } from "./browser-access.js";
 import {
   agentProfiles,
   agentRuns,
-  featureMessages,
-  features,
+  sessionMessages,
+  sessions,
   projects,
   repositories,
   runArtifacts,
@@ -80,7 +80,7 @@ import {
 } from "../infra-failures.js";
 import { isBillable, provisionFault, type RunFault } from "./run-fault.js";
 import { githubConnectionFor, reviewForBranch } from "../github.js";
-import { createRepositorySeed, publishFeatureBranches } from "./publish.js";
+import { createRepositorySeed, publishSessionBranches } from "./publish.js";
 import { applyPendingPullRequestUpdates } from "./pull-request-updates.js";
 import {
   applyToOpenPullRequests,
@@ -104,7 +104,7 @@ import { reportSandboxReady, runOwnerProperties, type SandboxOrigin, type Sandbo
 export { sandboxProvisionConflict } from "./sandbox-provision.js";
 import { allCandidates, driversForRun, driverForSandbox, SandboxDriverUnavailable, type ProvisionDrivers } from "./sandbox-driver.js";
 import { buildResolverPrompt, buildSessionPrompt, PUBLISHING_BY_COMMAND_REMINDER, PUBLISHING_REMINDER, repositoryInstructions } from "./prompt.js";
-import { COORDINATOR_CARRY_CHARS, COORDINATOR_SUMMARY_AT, DEFAULT_MAX_THREADS, coordinatorFollowUp, coordinatorOf, coordinatorSessionFill, sessionOf, coordinatorSessionStarted, summaryOwed, threadProfileId, isCoordinatorCard, listThreads, tellAllCoordinators, tellCoordinator, threadChanged } from "./project-chat.js";
+import { COORDINATOR_CARRY_CHARS, COORDINATOR_SUMMARY_AT, DEFAULT_MAX_THREADS, coordinatorFollowUp, coordinatorOf, coordinatorSessionFill, chatOf, coordinatorSessionStarted, summaryOwed, threadProfileId, isCoordinatorCard, listThreads, tellAllCoordinators, tellCoordinator, threadChanged } from "./project-chat.js";
 import { finishMergedSessions } from "./project-pulls.js";
 import { RUN_INPUTS_NOT_PLACED, placeRunInputs, withAttachedFiles, type RunInputFile } from "../message-attachments.js";
 import { viewsForRun, type ViewsForRun } from "../views/teach.js";
@@ -388,13 +388,13 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
   const rotation =
     subject.kind === "pipeline" && subject.run.role === "stage"
       ? await branchForRun(ctx.db, publisher, {
-          featureId: subject.feature.id,
-          branch: cardBranch(subject.feature),
-          followUpBranch: subject.feature.followUpBranch,
+          sessionId: subject.session.id,
+          branch: cardBranch(subject.session),
+          followUpBranch: subject.session.followUpBranch,
         })
       : { branch: subject.branch, replaced: [] as Awaited<ReturnType<typeof branchForRun>>["replaced"] };
   const { branch, replaced } = rotation;
-  if (subject.kind === "pipeline" && replaced.length > 0) subject.feature = { ...subject.feature, followUpBranch: branch };
+  if (subject.kind === "pipeline" && replaced.length > 0) subject.session = { ...subject.session, followUpBranch: branch };
   // The follow-up branch starts at origin/<base>. Host drivers share a
   // checkout, so fetch it first.
   if (replaced.length > 0 && driver.workspace === "host") {
@@ -450,7 +450,7 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
         : {}),
       /** A card whose machine is gone is made again on the branch Bento pushed for it. */
       ...(subject.kind === "pipeline" && driver.workspace === "clone"
-        ? await cardRestoreBundles(ctx, subject.feature, branch, repoRows, saySystem)
+        ? await cardRestoreBundles(ctx, subject.session, branch, repoRows, saySystem)
         : {}),
       say: saySystem,
     };
@@ -540,7 +540,7 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
     ({ env: runEnv, grantToken } = personalAccount ? await proxyPersonalAccount(ctx, {
       runId, organizationId: subject.organizationId, actingUserId: run.startedBy,
       ...(subject.kind === "swarm" ? { swarmId: subject.swarm.id } : {}),
-      driver, cli: profile.cli, account: personalAccount, sessionKey: subject.kind === "pipeline" ? subject.feature.id : runId,
+      driver, cli: profile.cli, account: personalAccount, sessionKey: subject.kind === "pipeline" ? subject.session.id : runId,
     }) : await proxyModelCredentials(ctx, {
       runId,
       organizationId: subject.organizationId,
@@ -572,10 +572,10 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
 
   // A coordinator's thread commands authenticate with the run's grant, which
   // a run with no proxied key and no MCP server would otherwise never mint.
-  const coordinatorRun = subject.kind === "pipeline" && isCoordinatorCard(subject.feature);
+  const coordinatorRun = subject.kind === "pipeline" && isCoordinatorCard(subject.session);
   // A session opens and updates its own pull request with the same grant.
   const threadRun = subject.kind === "pipeline" && !coordinatorRun && run.role === "stage";
-  const browserWanted = subject.kind === "pipeline" && run.role === "stage" ? subject.feature.browser : null;
+  const browserWanted = subject.kind === "pipeline" && run.role === "stage" ? subject.session.browser : null;
   let toolsBase = coordinatorRun || threadRun || browserWanted === "bento" ? resolveGatewayBase(ctx, driver) : null;
   // A local server binds loopback, which not every Docker forwards to. The
   // proxy's readiness route is this server at the same address.
@@ -782,9 +782,9 @@ export async function executeRun(ctx: AppContext, runId: string): Promise<void> 
       driver,
       handle,
       adapter,
-      featureId: subject.feature.id,
+      ownerSessionId: subject.session.id,
       runId,
-      sessionId: run.cliSessionId,
+      cliSessionId: run.cliSessionId,
       cwd: workdir,
       ...(personalAccount ? { env: personalSessionEnv(profile.cli, personalAccount.provider) } : {}),
     });
@@ -1272,12 +1272,12 @@ async function settleAgentResult(ctx: AppContext, settlement: RunSettlement): Pr
         "The sandbox no longer holds this conversation, so it cannot be resumed. The agent starts over with the same instructions now.",
       );
       if (runRow && subject.kind === "pipeline") {
-        const feature = subject.feature;
+        const session = subject.session;
         // Busy means finishRun's queued-message delivery already started the
         // continuation.
         const next = await startRunIfIdle(ctx.db, {
           type: "pipeline" as const,
-          featureId: feature.id,
+          sessionId: session.id,
           stageId: runRow.stageId,
           agentProfileId: runRow.agentProfileId,
           prompt: runRow.prompt,
@@ -1290,8 +1290,8 @@ async function settleAgentResult(ctx: AppContext, settlement: RunSettlement): Pr
         if (next !== "busy" && next !== "gone" && !("outOfCompute" in next)) {
           ctx.bus.emitBoardEvent({
             type: "run_updated",
-            projectId: feature.projectId,
-            featureId: feature.id,
+            projectId: session.projectId,
+            sessionId: session.id,
             runId: next.id,
             status: "queued",
           });
@@ -1395,15 +1395,15 @@ async function settleAgentResult(ctx: AppContext, settlement: RunSettlement): Pr
 
   /** Only a card publishes. A swarm's work reaches its branch through the merge queue. */
   if (subject.kind === "pipeline") {
-    const { feature, stage } = subject;
+    const { session, stage } = subject;
     // Only a rebase publishes by itself; any other run publishes when its
     // person or its agent asks.
     const mustPublish = runRole === "rebase";
     const describedPullRequest =
       runRole === "stage" &&
-      (await captureRunPullRequestDescription(ctx, { driver: settlement.driver, handle, feature, runId }));
+      (await captureRunPullRequestDescription(ctx, { driver: settlement.driver, handle, session, runId }));
     // A publish below applies it to what it opens; otherwise only a pull request already open takes it now.
-    if (describedPullRequest && !mustPublish) await applyToOpenPullRequests(ctx, feature, saySystem);
+    if (describedPullRequest && !mustPublish) await applyToOpenPullRequests(ctx, session, saySystem);
     const wording =
       runRole === "rebase"
         ? {
@@ -1424,9 +1424,9 @@ async function settleAgentResult(ctx: AppContext, settlement: RunSettlement): Pr
     if (mustPublish && publisher) {
       const template = await pullRequestTemplateFor(ctx);
       const publishables = publishableRepositories({ repoRows, prepared, handle, driver: settlement.driver });
-      const { published, failures, notesOnly } = await publishFeatureBranches(ctx.db, publisher, {
-        featureId: feature.id,
-        featureTitle: feature.title,
+      const { published, failures, notesOnly } = await publishSessionBranches(ctx.db, publisher, {
+        sessionId: session.id,
+        sessionName: session.title,
         branch,
         repositories: publishables,
         template,
@@ -1439,7 +1439,7 @@ async function settleAgentResult(ctx: AppContext, settlement: RunSettlement): Pr
       const recovery = await recoverAncestryPublishFailures(
         ctx,
         ctx.db,
-        feature,
+        session,
         failures,
         failures.map((f) => ({
           name: f.name,
@@ -1458,7 +1458,7 @@ async function settleAgentResult(ctx: AppContext, settlement: RunSettlement): Pr
       const allPublished = [...published, ...recovery.draftPublished];
       if (allPublished.length > 0) {
         await applyPendingPullRequestUpdates(ctx.db, publisher, {
-          featureId: feature.id,
+          sessionId: session.id,
           branch,
           targets: allPublished,
           say: saySystem,
@@ -1603,12 +1603,12 @@ function execFailureReason(ctx: AppContext, err: unknown): string {
 const HOLD_MARGIN_MS = 60_000;
 
 /** An agent's tools are fixed when it starts, so one whose browser setting changed hears nothing more. */
-function endedByBrowserChange(ctx: AppContext, feature: Pick<typeof features.$inferSelect, "id" | "browser">, conversation: LiveConversation): LiveConversation {
+function endedByBrowserChange(ctx: AppContext, session: Pick<typeof sessions.$inferSelect, "id" | "browser">, conversation: LiveConversation): LiveConversation {
   return {
     ...conversation,
     goesOn: async () => {
-      const [now] = await ctx.db.select({ browser: features.browser }).from(features).where(eq(features.id, feature.id)).limit(1);
-      return !now || now.browser === feature.browser;
+      const [now] = await ctx.db.select({ browser: sessions.browser }).from(sessions).where(eq(sessions.id, session.id)).limit(1);
+      return !now || now.browser === session.browser;
     },
   };
 }
@@ -1623,28 +1623,28 @@ async function liveConversationFor(
   projectTools = true,
 ): Promise<LiveConversation | null> {
   if (subject.kind === "pipeline") {
-    const conversation = endedByBrowserChange(ctx, subject.feature, cardConversation(ctx, {
-      featureId: subject.feature.id,
+    const conversation = endedByBrowserChange(ctx, subject.session, cardConversation(ctx, {
+      sessionId: subject.session.id,
       runId: subject.run.id,
       role: subject.run.role,
       idleSec: liveIdleSeconds({ configured: ctx.env.BENTO_LIVE_IDLE_SEC, provider: driver.provider }),
       placeInputs: (files) => placeRunInputs(ctx, driver, handle, files),
     }));
-    const featureId = subject.feature.id;
+    const sessionId = subject.session.id;
     // A held thread's run does not end with its turn, so the turn's end and a
     // question are what its coordinator hears.
-    if (subject.feature.coordinatorId) {
+    if (subject.session.coordinatorId) {
       const record = conversation.questions?.record;
       return {
         ...conversation,
-        onWaiting: () => threadChanged(ctx, featureId),
+        onWaiting: () => threadChanged(ctx, sessionId),
         ...(conversation.questions && record
           ? {
               questions: {
                 ...conversation.questions,
                 record: async (ask) => {
                   const id = await record(ask);
-                  if (id) void threadChanged(ctx, featureId);
+                  if (id) void threadChanged(ctx, sessionId);
                   return id;
                 },
               },
@@ -1653,23 +1653,23 @@ async function liveConversationFor(
       };
     }
     // Reports that arrived during the coordinator's turn and woke nothing.
-    if (isCoordinatorCard(subject.feature)) {
+    if (isCoordinatorCard(subject.session)) {
       return {
         ...conversation,
         // Only a new run can ask for the summary or open the fresh session, so a
         // session is let go once it owes a summary it can be asked for, or is full.
         holdFor: async (ok) => {
-          const fill = await coordinatorSessionFill(ctx.db, featureId, ctx.env.BENTO_COORDINATOR_ROLLOVER_TOKENS).catch(() => 0);
+          const fill = await coordinatorSessionFill(ctx.db, sessionId, ctx.env.BENTO_COORDINATOR_ROLLOVER_TOKENS).catch(() => 0);
           if (fill >= 1) return 0;
           if (fill >= COORDINATOR_SUMMARY_AT && projectTools) {
-            const session = await sessionOf(ctx.db, featureId).catch(() => null);
-            if (session && summaryOwed(session)) return 0;
+            const chat = await chatOf(ctx.db, sessionId).catch(() => null);
+            if (chat && summaryOwed(chat)) return 0;
           }
           return conversation.holdFor(ok);
         },
         onWaiting: async () => {
-          const session = await sessionOf(ctx.db, featureId).catch(() => null);
-          if (session) await tellCoordinator(ctx, session.id).catch(() => {});
+          const chat = await chatOf(ctx.db, sessionId).catch(() => null);
+          if (chat) await tellCoordinator(ctx, chat.id).catch(() => {});
         },
       };
     }
@@ -1696,7 +1696,7 @@ function artifactCapture(
     organizationId: subject.organizationId,
     ...(subject.kind === "pipeline"
       ? {
-          owner: { featureId: subject.feature.id },
+          owner: { sessionId: subject.session.id },
           // Its files belong to the session, not the lane its runs name.
           stageSlug: "session",
           stageName: "Session",
@@ -1729,16 +1729,16 @@ async function settleFollowUpBranch(
 ): Promise<void> {
   const { subject } = run;
   if (subject.kind !== "pipeline") return;
-  if (!subject.feature.followUpBranch) return;
+  if (!subject.session.followUpBranch) return;
   const { driver, handle, repoRows } = run;
   try {
-    const taken = await takeFollowUpBranch(ctx, ctx.db, { featureId: subject.feature.id, driver, handle, repositories: repoRows });
+    const taken = await takeFollowUpBranch(ctx, ctx.db, { sessionId: subject.session.id, driver, handle, repositories: repoRows });
     // Read back, because the agent's own open_pull_request may have moved the card already.
     const [now] = await ctx.db
-      .select({ branchName: features.branchName, followUpBranch: features.followUpBranch, prNumber: features.prNumber })
-      .from(features)
-      .where(eq(features.id, subject.feature.id));
-    if (now) subject.feature = { ...subject.feature, ...now };
+      .select({ branchName: sessions.branchName, followUpBranch: sessions.followUpBranch, prNumber: sessions.prNumber })
+      .from(sessions)
+      .where(eq(sessions.id, subject.session.id));
+    if (now) subject.session = { ...subject.session, ...now };
     if (taken) {
       await appendRunEvent(ctx, run.runId, { type: "message", role: "system", text: taken.note });
       // Viewers read the card's changes when its agent starts to wait, which was before the branch moved.
@@ -1746,7 +1746,7 @@ async function settleFollowUpBranch(
     }
   } catch (err) {
     // The branch still waits, so the next turn or run asks again.
-    console.warn(`could not move session ${subject.feature.id} onto its follow-up branch:`, err);
+    console.warn(`could not move session ${subject.session.id} onto its follow-up branch:`, err);
     ctx.analytics?.captureException(err, null, null, { run_id: run.runId, source: "follow_up_branch" });
   }
 }
@@ -1829,7 +1829,7 @@ async function buildRunCommand(
    */
   const planSources =
     subject.kind === "swarm" && subject.run.role !== "resolver" ? await planSourcesInWorkspace(ctx, driver, handle, subject.swarm.id) : [];
-  const coordinator = subject.kind === "pipeline" && isCoordinatorCard(subject.feature);
+  const coordinator = subject.kind === "pipeline" && isCoordinatorCard(subject.session);
   // A reattach has no say here: its process already holds the commands.
   const projectTools = input.projectTools ?? resolveGatewayBase(ctx, driver) !== null;
   const resume = Boolean(run.cliSessionId) && !forgetsBetweenRuns(profile.cli);
@@ -1844,10 +1844,10 @@ async function buildRunCommand(
   // Judge and rebase prompts ignore a compacted history.
   const compacted =
     subject.kind === "pipeline" && run.prompt && run.role === "stage" && !resume
-      ? await compactedConversation(ctx.db, subject.feature.id, run.id, coordinator ? COORDINATOR_CARRY_CHARS : undefined)
+      ? await compactedConversation(ctx.db, subject.session.id, run.id, coordinator ? COORDINATOR_CARRY_CHARS : undefined)
       : "";
   if (coordinator && subject.kind === "pipeline" && !run.cliSessionId && input.sendInitialPrompt) {
-    await coordinatorSessionStarted(ctx.db, subject.feature.id, run);
+    await coordinatorSessionStarted(ctx.db, subject.session.id, run);
   }
   const followUp = run.inputFiles?.length && input.sendInitialPrompt ? await withRunInputs(ctx, driver, handle, run) : run.prompt;
   const basePrompt = agentRunPrompt({
@@ -1868,15 +1868,15 @@ async function buildRunCommand(
   // A fresh session with a history is told the threads too; its first prompt has the rules.
   const standing =
     coordinator && run.prompt && subject.kind === "pipeline" && (resume || compacted)
-      ? await coordinatorStanding(ctx, subject.feature, run, projectTools, resume)
+      ? await coordinatorStanding(ctx, subject.session, run, projectTools, resume)
       : "";
   // The coordinator hears the project's context on every message, a thread when its session starts.
-  const inProject = subject.kind === "pipeline" && run.role === "stage" && (coordinator || Boolean(subject.feature.coordinatorId));
+  const inProject = subject.kind === "pipeline" && run.role === "stage" && (coordinator || Boolean(subject.session.coordinatorId));
   const context =
     inProject && subject.kind === "pipeline" && input.sendInitialPrompt && (coordinator || !resume)
-      ? await projectContextFor(ctx, driver, handle, subject.feature.projectId, run.id, !coordinator)
+      ? await projectContextFor(ctx, driver, handle, subject.session.projectId, run.id, !coordinator)
       : "";
-  const workstreamThread = subject.kind === "pipeline" && Boolean(subject.feature.projectSessionId);
+  const workstreamThread = subject.kind === "pipeline" && Boolean(subject.session.projectSessionId);
   const sessionTools =
     !coordinator && input.projectTools === true && subject.kind === "pipeline"
       ? threadTools(workspacePullRequestFile(handle.workdir), workstreamThread)
@@ -1939,12 +1939,12 @@ async function buildRunCommand(
 // Raise it with each new command, so a session that predates one is told. 2 added the checklist, 3 save_skill, 4 the pull request title.
 const THREAD_TOOLS_VERSION = 4;
 
-async function sessionThreadToolsVersion(db: Db, run: { id: string; featureId: string | null; cliSessionId: string | null }): Promise<number> {
-  if (!run.featureId || !run.cliSessionId) return 0;
+async function sessionThreadToolsVersion(db: Db, run: { id: string; sessionId: string | null; cliSessionId: string | null }): Promise<number> {
+  if (!run.sessionId || !run.cliSessionId) return 0;
   const [previous] = await db
     .select({ threadTools: agentRuns.threadTools, version: agentRuns.threadToolsVersion })
     .from(agentRuns)
-    .where(and(eq(agentRuns.featureId, run.featureId), eq(agentRuns.cliSessionId, run.cliSessionId), ne(agentRuns.id, run.id)))
+    .where(and(eq(agentRuns.sessionId, run.sessionId), eq(agentRuns.cliSessionId, run.cliSessionId), ne(agentRuns.id, run.id)))
     .orderBy(desc(agentRuns.queuedAt))
     .limit(1);
   return previous?.threadTools ? previous.version || 1 : 0;
@@ -1961,7 +1961,7 @@ async function sessionCameFromElsewhere(db: AppContext["db"], run: PipelineRun):
     .from(agentRuns)
     .where(
       and(
-        eq(agentRuns.featureId, run.featureId),
+        eq(agentRuns.sessionId, run.sessionId),
         eq(agentRuns.type, "pipeline"),
         ne(agentRuns.role, "judge"),
         ne(agentRuns.id, run.id),
@@ -2054,8 +2054,8 @@ async function coordinatorPrompt(
   views: ViewsForRun | null,
 ): Promise<string> {
   const coordinator = await coordinatorOf(ctx.db, subject.project.id);
-  const session = await sessionOf(ctx.db, subject.feature.id);
-  const threadId = coordinator ? threadProfileId(coordinator, session?.coordinatorProfileId) : null;
+  const chat = await chatOf(ctx.db, subject.session.id);
+  const threadId = coordinator ? threadProfileId(coordinator, chat?.coordinatorProfileId) : null;
   const [threadAgent] = threadId ? await ctx.db.select({ name: agentProfiles.name }).from(agentProfiles).where(eq(agentProfiles.id, threadId)).limit(1) : [];
   return buildCoordinatorPrompt({
     projectName: subject.project.name,
@@ -2064,7 +2064,7 @@ async function coordinatorPrompt(
     threadAgent: threadAgent?.name ?? null,
     memory: coordinator?.memory ?? null,
     // Read before this session's start is stamped: a summary older than the session it replaces is stale.
-    summary: replaces && session && !summaryOwed(session) ? session.summary : null,
+    summary: replaces && chat && !summaryOwed(chat) ? chat.summary : null,
     maxThreads: coordinator?.maxThreads ?? DEFAULT_MAX_THREADS,
     toolsReachable,
     views,
@@ -2100,32 +2100,32 @@ async function projectContextFor(ctx: AppContext, driver: SandboxDriver, handle:
 
 async function coordinatorStanding(
   ctx: AppContext,
-  feature: { id: string; projectId: string },
+  session: { id: string; projectId: string },
   run: { id: string; queuedAt: Date },
   toolsReachable: boolean,
   resume: boolean,
 ): Promise<string> {
-  const coordinator = await coordinatorOf(ctx.db, feature.projectId);
-  const session = await sessionOf(ctx.db, feature.id);
+  const coordinator = await coordinatorOf(ctx.db, session.projectId);
+  const chat = await chatOf(ctx.db, session.id);
   // A person's edit reaches a running session once: with the first run after it.
   const [previous] =
     resume && coordinator?.memoryEditedAt
       ? await ctx.db
           .select({ queuedAt: agentRuns.queuedAt })
           .from(agentRuns)
-          .where(and(eq(agentRuns.featureId, feature.id), ne(agentRuns.id, run.id), lte(agentRuns.queuedAt, run.queuedAt)))
+          .where(and(eq(agentRuns.sessionId, session.id), ne(agentRuns.id, run.id), lte(agentRuns.queuedAt, run.queuedAt)))
           .orderBy(desc(agentRuns.queuedAt))
           .limit(1)
       : [];
   const memoryEdited = Boolean(coordinator?.memoryEditedAt && previous && coordinator.memoryEditedAt > previous.queuedAt);
   const nearlyFull =
-    resume && session && summaryOwed(session)
-      ? (await coordinatorSessionFill(ctx.db, feature.id, ctx.env.BENTO_COORDINATOR_ROLLOVER_TOKENS)) >= COORDINATOR_SUMMARY_AT
+    resume && chat && summaryOwed(chat)
+      ? (await coordinatorSessionFill(ctx.db, session.id, ctx.env.BENTO_COORDINATOR_ROLLOVER_TOKENS)) >= COORDINATOR_SUMMARY_AT
       : false;
   return coordinatorResumePreamble({
     instructions: resume ? coordinator?.instructions ?? null : null,
     memory: memoryEdited ? coordinator?.memory?.trim() || "(The person cleared it.)" : null,
-    threads: await listThreads(ctx.db, feature.projectId),
+    threads: await listThreads(ctx.db, session.projectId),
     toolsReachable: resume && toolsReachable,
     askSummary: nearlyFull,
   });
@@ -2149,7 +2149,7 @@ async function buildSubjectPrompt(
       { name: subject.profile.name, skill: subject.profile.skill },
       `${handle.workdir}/${WORKSPACE_ARTIFACT_DIR}`,
       cardTools,
-      projectTools ? threadTools(pullRequest.file, Boolean(subject.feature.projectSessionId)) : null,
+      projectTools ? threadTools(pullRequest.file, Boolean(subject.session.projectSessionId)) : null,
       pullRequest,
       views,
     );
@@ -2459,20 +2459,20 @@ async function swarmRestoreBundles(
  */
 async function cardRestoreBundles(
   ctx: AppContext,
-  feature: typeof features.$inferSelect,
+  session: typeof sessions.$inferSelect,
   branch: string,
   repoRows: (typeof repositories.$inferSelect)[],
   say: (text: string) => Promise<void>,
 ): Promise<{ startFromBundles?: Map<string, { branch: string; data: Buffer }> }> {
-  const pushedHeads = feature.pushedHeads?.[branch];
+  const pushedHeads = session.pushedHeads?.[branch];
   if (!pushedHeads || Object.keys(pushedHeads).length === 0) return {};
   const [live] = await ctx.db
     .select({ id: sandboxes.id })
     .from(sandboxes)
-    .where(and(eq(sandboxes.featureId, feature.id), ne(sandboxes.status, "destroyed")))
+    .where(and(eq(sandboxes.sessionId, session.id), ne(sandboxes.status, "destroyed")))
     .limit(1);
   if (live) return {};
-  const bundles = await remoteBranchBundles(ctx, { organizationId: feature.organizationId, branch, pushedHeads, repoRows });
+  const bundles = await remoteBranchBundles(ctx, { organizationId: session.organizationId, branch, pushedHeads, repoRows });
   for (const repo of repoRows) {
     if (!bundles.get(repo.name)?.inBase) continue;
     bundles.delete(repo.name);
@@ -2641,7 +2641,7 @@ async function finishRun(
       error: stopped ? null : (outcome.error ?? null),
     })
     .where(and(eq(agentRuns.id, runId), inArray(agentRuns.status, ACTIVE_RUN_STATUSES)))
-    .returning({ id: agentRuns.id, swarmId: agentRuns.swarmId, swarmTaskId: agentRuns.swarmTaskId, featureId: agentRuns.featureId });
+    .returning({ id: agentRuns.id, swarmId: agentRuns.swarmId, swarmTaskId: agentRuns.swarmTaskId, sessionId: agentRuns.sessionId });
   if (!closed) return;
   /*
    * Behind the compare and set, so a run is charged once. A rollup failure
@@ -2676,16 +2676,16 @@ async function finishRun(
       const event = { type: "message" as const, role: "system" as const, text: outcome.error };
       await appendRunEvent(ctx, runId, event);
       const [owner] = await ctx.db
-        .select({ featureId: features.id, projectId: features.projectId })
+        .select({ sessionId: sessions.id, projectId: sessions.projectId })
         .from(agentRuns)
-        .innerJoin(features, eq(features.id, agentRuns.featureId))
+        .innerJoin(sessions, eq(sessions.id, agentRuns.sessionId))
         .where(eq(agentRuns.id, runId));
       const spoken = runOutputPreview(event);
       if (owner && spoken) {
         ctx.bus.emitBoardEvent({
           type: "run_output",
           projectId: owner.projectId,
-          featureId: owner.featureId,
+          sessionId: owner.sessionId,
           runId,
           text: spoken,
         });
@@ -2701,7 +2701,7 @@ async function finishRun(
   await requeueUndelivered(ctx.db, runId);
   if (closed.swarmId) await requeueUndeliveredNodeMessages(ctx.db, runId);
   await deliverQueuedMessage(ctx, runId);
-  if (closed.featureId) await threadChanged(ctx, closed.featureId);
+  if (closed.sessionId) await threadChanged(ctx, closed.sessionId);
 }
 
 /**
@@ -2713,25 +2713,25 @@ export async function deliverQueuedMessage(ctx: AppContext, runId: string): Prom
   const [run] = await ctx.db.select().from(agentRuns).where(eq(agentRuns.id, runId));
   // Only a card has parked messages.
   if (!run || !isPipelineRun(run)) return;
-  const claimed = await claimQueuedMessages(ctx.db, run.featureId);
+  const claimed = await claimQueuedMessages(ctx.db, run.sessionId);
   if (claimed.length === 0) return;
   const ids = claimed.map((m) => m.id);
-  const [feature] = await ctx.db.select().from(features).where(eq(features.id, run.featureId));
-  if (!feature) {
+  const [session] = await ctx.db.select().from(sessions).where(eq(sessions.id, run.sessionId));
+  if (!session) {
     await requeueMessages(ctx.db, ids);
     return;
   }
 
   // With no checkout a follow-up run would be cancelled at once, so the
   // messages wait.
-  if (!(await projectHasRepositories(ctx.db, feature.projectId))) {
+  if (!(await projectHasRepositories(ctx.db, session.projectId))) {
     await requeueMessages(ctx.db, ids);
     return;
   }
 
   // A judge is not the conversation: the follow-up continues the newest non-judge run.
-  const conversation = run.role === "judge" ? await latestConversationRun(ctx.db, run.featureId) : run;
-  const source = await coordinatorFollowUp(ctx.db, feature, conversation ?? run, ctx.env.BENTO_COORDINATOR_ROLLOVER_TOKENS);
+  const conversation = run.role === "judge" ? await latestConversationRun(ctx.db, run.sessionId) : run;
+  const source = await coordinatorFollowUp(ctx.db, session, conversation ?? run, ctx.env.BENTO_COORDINATOR_ROLLOVER_TOKENS);
 
   // The continuation acts as the newest message's author, so a per-user MCP
   // server serves the sender's own connection.
@@ -2741,7 +2741,7 @@ export async function deliverQueuedMessage(ctx: AppContext, runId: string): Prom
   const inputFiles = claimed.flatMap((m) => m.inputFiles ?? []);
   const next = await startRunIfIdle(ctx.db, {
     type: "pipeline" as const,
-    featureId: feature.id,
+    sessionId: session.id,
     stageId: source.stageId,
     agentProfileId: source.agentProfileId,
     prompt: claimed.map((m) => m.text).join("\n"),
@@ -2765,8 +2765,8 @@ export async function deliverQueuedMessage(ctx: AppContext, runId: string): Prom
   await markMessagesDelivered(ctx.db, ids, next.id);
   ctx.bus.emitBoardEvent({
     type: "run_updated",
-    projectId: feature.projectId,
-    featureId: feature.id,
+    projectId: session.projectId,
+    sessionId: session.id,
     runId: next.id,
     status: "queued",
   });
@@ -2781,20 +2781,20 @@ export async function deliverQueuedMessage(ctx: AppContext, runId: string): Prom
 async function sweepStrandedMessages(ctx: AppContext): Promise<void> {
   await requeueDanglingClaims(ctx.db);
   await ctx.db.execute(sql`
-    update feature_messages set status = 'queued', run_id = null, sent_at = null
+    update session_messages set status = 'queued', run_id = null, sent_at = null
     where status = 'sent' and run_id in (
       select id from agent_runs where status in ('succeeded', 'failed', 'cancelled')
     )
   `);
   const stranded = await ctx.db
-    .selectDistinct({ featureId: featureMessages.featureId })
-    .from(featureMessages)
-    .where(eq(featureMessages.status, "queued"));
+    .selectDistinct({ sessionId: sessionMessages.sessionId })
+    .from(sessionMessages)
+    .where(eq(sessionMessages.status, "queued"));
   for (const row of stranded) {
     const [lastRun] = await ctx.db
       .select()
       .from(agentRuns)
-      .where(eq(agentRuns.featureId, row.featureId))
+      .where(eq(agentRuns.sessionId, row.sessionId))
       .orderBy(desc(agentRuns.queuedAt))
       .limit(1);
     if (!lastRun) continue;
@@ -2839,12 +2839,12 @@ export async function captureRunFinished(
   const analytics = ctx.analytics;
   if (!analytics) return;
   try {
-    /** Left joins: a swarm's run has no feature. */
+    /** Left joins: a swarm's run has no session. */
     const [row] = await ctx.db
       .select({
         startedBy: agentRuns.startedBy,
         type: agentRuns.type,
-        featureId: agentRuns.featureId,
+        sessionId: agentRuns.sessionId,
         stageId: agentRuns.stageId,
         swarmId: agentRuns.swarmId,
         swarmTaskId: agentRuns.swarmTaskId,
@@ -2859,13 +2859,13 @@ export async function captureRunFinished(
         agentProfileId: agentRuns.agentProfileId,
         harness: agentProfiles.cli,
         model: agentProfiles.model,
-        featureOrganizationId: features.organizationId,
-        featureProjectId: features.projectId,
+        sessionOrganizationId: sessions.organizationId,
+        sessionProjectId: sessions.projectId,
         swarmOrganizationId: swarms.organizationId,
         swarmProjectId: swarms.projectId,
       })
       .from(agentRuns)
-      .leftJoin(features, eq(features.id, agentRuns.featureId))
+      .leftJoin(sessions, eq(sessions.id, agentRuns.sessionId))
       .leftJoin(swarms, eq(swarms.id, agentRuns.swarmId))
       .innerJoin(agentProfiles, eq(agentProfiles.id, agentRuns.agentProfileId))
       .where(eq(agentRuns.id, runId))
@@ -2874,17 +2874,17 @@ export async function captureRunFinished(
     analytics.capture({
       event: "agent run finished",
       userId: row.startedBy ?? null,
-      organizationId: row.featureOrganizationId ?? row.swarmOrganizationId,
+      organizationId: row.sessionOrganizationId ?? row.swarmOrganizationId,
       properties: {
         status,
         success: status === "succeeded",
         run_id: runId,
         type: row.type,
-        feature_id: row.featureId,
+        feature_id: row.sessionId,
         stage_id: row.stageId,
         swarm_id: row.swarmId,
         swarm_task_id: row.swarmTaskId,
-        project_id: row.featureProjectId ?? row.swarmProjectId,
+        project_id: row.sessionProjectId ?? row.swarmProjectId,
         role: row.role,
         executor: row.executor,
         // The profile is editable and not snapshotted, so this is the profile
@@ -3097,9 +3097,9 @@ async function heldTurnEnd(ctx: AppContext, run: typeof agentRuns.$inferSelect):
   const event = last?.payload as AgentEvent | undefined;
   if (event?.type !== "result" || !(event.ok || event.interrupted)) return null;
   const [unanswered] = await ctx.db
-    .select({ id: featureMessages.id })
-    .from(featureMessages)
-    .where(and(eq(featureMessages.runId, run.id), eq(featureMessages.status, "sent")))
+    .select({ id: sessionMessages.id })
+    .from(sessionMessages)
+    .where(and(eq(sessionMessages.runId, run.id), eq(sessionMessages.status, "sent")))
     .limit(1);
   return unanswered ? null : event;
 }
@@ -3626,8 +3626,8 @@ async function resumeInterruptedRun(
   const persisted = recovery && driver.provider !== "docker"
     ? await loadPersistedIds(
         ctx, recovery,
-        subject.kind === "pipeline" ? subject.feature.id : run.id,
-        subject.kind === "pipeline" ? "feature" : "run",
+        subject.kind === "pipeline" ? subject.session.id : run.id,
+        subject.kind === "pipeline" ? "session" : "run",
       ).catch((err: unknown) => {
         console.warn(`could not load the transcript's ids for run ${run.id}; delivering the stream unfiltered:`, err);
         return null;
@@ -3639,9 +3639,9 @@ async function resumeInterruptedRun(
       driver,
       handle,
       adapter,
-      ...(subject.kind === "pipeline" ? { featureId: subject.feature.id } : {}),
+      ...(subject.kind === "pipeline" ? { ownerSessionId: subject.session.id } : {}),
       runId: run.id,
-      sessionId: run.cliSessionId,
+      cliSessionId: run.cliSessionId,
       cwd: workdir,
       ...(reattachedProvider ? { env: personalSessionEnv(profile.cli, reattachedProvider) } : {}),
       ...(persisted ? { seen: persisted } : {}),
@@ -3758,12 +3758,12 @@ async function driveRun(ctx: AppContext, runId: string): Promise<void> {
 function announceTurn(ctx: AppContext, runId: string, state: TurnState): void {
   ctx.bus.emitRunTurn(runId, state);
   void ctx.db
-    .select({ featureId: features.id, projectId: features.projectId })
+    .select({ sessionId: sessions.id, projectId: sessions.projectId })
     .from(agentRuns)
-    .innerJoin(features, eq(features.id, agentRuns.featureId))
+    .innerJoin(sessions, eq(sessions.id, agentRuns.sessionId))
     .where(eq(agentRuns.id, runId))
     .then(([owner]) => {
-      if (owner) ctx.bus.emitBoardEvent({ type: "run_updated", projectId: owner.projectId, featureId: owner.featureId, runId, status: "running" });
+      if (owner) ctx.bus.emitBoardEvent({ type: "run_updated", projectId: owner.projectId, sessionId: owner.sessionId, runId, status: "running" });
     })
     .catch(() => {});
 }
@@ -3845,7 +3845,7 @@ export async function registerJobs(ctx: AppContext): Promise<void> {
    * Sequential: housekeeping should not compete with agents for the
    * provider's rate limit.
    */
-  await ctx.boss.work<{ featureId?: string; swarmId?: string; swarmTaskId?: string }>(REAP_SANDBOX_QUEUE, { batchSize: 1 }, captureJobErrors(ctx.analytics, REAP_SANDBOX_QUEUE, async (jobs) => {
+  await ctx.boss.work<{ sessionId?: string; swarmId?: string; swarmTaskId?: string }>(REAP_SANDBOX_QUEUE, { batchSize: 1 }, captureJobErrors(ctx.analytics, REAP_SANDBOX_QUEUE, async (jobs) => {
     // The id the job carries says whose machine it is: a card's, a swarm's,
     // or a leaf worker's.
     for (const job of jobs) await runSandboxReapJob(ctx, job.data);
@@ -3940,12 +3940,12 @@ export async function registerJobs(ctx: AppContext): Promise<void> {
         role: "system",
         text: "The machine running this stopped reporting, so the work was returned to the queue.",
       });
-      const [feature] = await ctx.db.select().from(features).where(eq(features.id, run.featureId));
-      if (feature) {
+      const [session] = await ctx.db.select().from(sessions).where(eq(sessions.id, run.sessionId));
+      if (session) {
         ctx.bus.emitBoardEvent({
           type: "run_updated",
-          projectId: feature.projectId,
-          featureId: feature.id,
+          projectId: session.projectId,
+          sessionId: session.id,
           runId: run.id,
           status: "queued",
         });

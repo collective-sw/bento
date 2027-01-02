@@ -16,14 +16,14 @@ import type {
   AgentTool,
   AnalyticsQuery,
   CompletionRange,
-  Feature,
-  FeatureChanges,
-  FeatureCheckStatus,
-  FeatureMergeStatus,
-  FeaturePullRequest,
-  FeaturePullRequestRecord,
-  FeaturePullRequestStatus,
-  FeatureEvent,
+  Session,
+  SessionChanges,
+  SessionCheckStatus,
+  SessionMergeStatus,
+  SessionPullRequest,
+  SessionPullRequestRecord,
+  SessionPullRequestStatus,
+  SessionEvent,
   GateState,
   Pipeline,
   Project,
@@ -558,7 +558,7 @@ export class BentoClient {
     });
   }
   getTeamHours(from: string, to: string) {
-    return this.request<{ features: { featureId: string; title: string; agentHours: number }[] }>(
+    return this.request<{ sessions: { sessionId: string; title: string; agentHours: number }[] }>(
       `/api/team/hours?${new URLSearchParams({ from, to })}`,
     );
   }
@@ -685,13 +685,13 @@ export class BentoClient {
     );
   }
 
-  restoreSession(featureId: string) {
-    return this.request<Feature>(`/api/features/${featureId}/unarchive`, { method: "POST" });
+  restoreSession(sessionId: string) {
+    return this.request<Session>(`/api/sessions/${sessionId}/unarchive`, { method: "POST" });
   }
 
   /** Starts a conversation with an agent without a stage, as a card in the backlog. */
   startSession(projectId: string, input: { cli: AgentCli; model: string; prompt: string; title?: string }) {
-    return this.request<{ featureId: string; run: AgentRun }>(`/api/projects/${projectId}/sessions`, {
+    return this.request<{ sessionId: string; run: AgentRun }>(`/api/projects/${projectId}/sessions`, {
       method: "POST",
       body: JSON.stringify(input),
     });
@@ -974,8 +974,8 @@ export class BentoClient {
     });
   }
 
-  listFeatures(projectId: string) {
-    return this.request<Feature[]>(`/api/features?projectId=${encodeURIComponent(projectId)}`);
+  listBoardSessions(projectId: string) {
+    return this.request<Session[]>(`/api/sessions?projectId=${encodeURIComponent(projectId)}`);
   }
 
   /** Every card's newest run status and latest spoken line, in one request. */
@@ -988,7 +988,7 @@ export class BentoClient {
     const outputs: Record<string, string> = {};
     for (const line of (await res.text()).split("\n")) {
       const [kind, id, , , runStatus, , , output] = line.split("|");
-      if (kind !== "feature" || !id) continue;
+      if (kind !== "session" || !id) continue;
       if (runStatus && runStatus !== "-") statuses[id] = runStatus;
       if (output && output !== "-") outputs[id] = output;
     }
@@ -1003,66 +1003,66 @@ export class BentoClient {
    * `parentId` files the card as a part of another (a split). 400 when that
    * card is in another project, too deep, or full.
    */
-  createFeature(input: { projectId: string; title: string; description?: string; parentId?: string }) {
-    return this.request<Feature>("/api/features", { method: "POST", body: JSON.stringify(input) });
+  createSession(input: { projectId: string; title: string; description?: string; parentId?: string }) {
+    return this.request<Session>("/api/sessions", { method: "POST", body: JSON.stringify(input) });
   }
 
   /** The split group a card belongs to, or null. 404 without the beta flag. */
-  relatedFeatures(featureId: string) {
-    return this.request<RelatedGroup | null>(`/api/features/${featureId}/related`);
+  relatedSessions(sessionId: string) {
+    return this.request<RelatedGroup | null>(`/api/sessions/${sessionId}/related`);
   }
 
-  getFeature(featureId: string) {
+  getSession(sessionId: string) {
     return this.request<
-      Feature & {
+      Session & {
         runs: AgentRun[];
-        pullRequests: FeaturePullRequest[];
-        pullRequestHistory: FeaturePullRequestRecord[];
+        pullRequests: SessionPullRequest[];
+        pullRequestHistory: SessionPullRequestRecord[];
       }
-    >(`/api/features/${featureId}`);
+    >(`/api/sessions/${sessionId}`);
   }
 
   /**
    * Removes the card, runs, transcripts and sandbox; the branch and pull
    * request stay. 409 while an agent works it.
    */
-  deleteFeature(featureId: string) {
-    return this.request<{ ok: boolean }>(`/api/features/${featureId}`, { method: "DELETE" });
+  deleteSession(sessionId: string) {
+    return this.request<{ ok: boolean }>(`/api/sessions/${sessionId}`, { method: "DELETE" });
   }
 
-  advanceFeature(featureId: string) {
-    return this.request<Feature>(`/api/features/${featureId}/advance`, { method: "POST" });
+  advanceSession(sessionId: string) {
+    return this.request<Session>(`/api/sessions/${sessionId}/advance`, { method: "POST" });
   }
 
-  approveFeature(featureId: string) {
-    return this.request<{ feature: Feature; gateChecks: unknown[] }>(`/api/features/${featureId}/approve`, {
+  approveSession(sessionId: string) {
+    return this.request<{ session: Session; gateChecks: unknown[] }>(`/api/sessions/${sessionId}/approve`, {
       method: "POST",
     });
   }
 
-  rejectFeature(featureId: string, reason?: string) {
+  rejectSession(sessionId: string, reason?: string) {
     const query = reason ? `?reason=${encodeURIComponent(reason)}` : "";
-    return this.request<Feature>(`/api/features/${featureId}/reject${query}`, { method: "POST" });
+    return this.request<Session>(`/api/sessions/${sessionId}/reject${query}`, { method: "POST" });
   }
 
   /**
    * Any stage, or the backlog with null. Forward acts like advance, backward
    * like send-back; no approval is recorded.
    */
-  moveFeature(featureId: string, stageId: string | null) {
-    return this.request<Feature>(`/api/features/${featureId}/move`, {
+  moveSession(sessionId: string, stageId: string | null) {
+    return this.request<Session>(`/api/sessions/${sessionId}/move`, {
       method: "POST",
       body: JSON.stringify({ stageId }),
     });
   }
 
-  moveFeatureBack(featureId: string) {
-    return this.request<Feature>(`/api/features/${featureId}/back`, { method: "POST" });
+  moveSessionBack(sessionId: string) {
+    return this.request<Session>(`/api/sessions/${sessionId}/back`, { method: "POST" });
   }
 
   /** Marks the card done from its current stage, which it keeps for a reopen. */
-  finishFeature(featureId: string) {
-    return this.request<Feature>(`/api/features/${featureId}/finish`, { method: "POST" });
+  finishSession(sessionId: string) {
+    return this.request<Session>(`/api/sessions/${sessionId}/finish`, { method: "POST" });
   }
 
   cancelRun(runId: string) {
@@ -1091,8 +1091,8 @@ export class BentoClient {
     );
   }
 
-  getHistory(featureId: string) {
-    return this.request<FeatureEvent[]>(`/api/features/${featureId}/history`);
+  getHistory(sessionId: string) {
+    return this.request<SessionEvent[]>(`/api/sessions/${sessionId}/history`);
   }
 
   createStage(pipelineId: string, name: string) {
@@ -1104,15 +1104,15 @@ export class BentoClient {
     return this.request<{ ok: boolean }>(`/api/stages/${stageId}`, { method: "DELETE" });
   }
 
-  getGate(featureId: string) {
-    return this.request<GateState>(`/api/features/${featureId}/gate`);
+  getGate(sessionId: string) {
+    return this.request<GateState>(`/api/sessions/${sessionId}/gate`);
   }
 
   /**
    * Resumes the latest session when the agent is idle, queues when it is
    * working. The result says which.
    */
-  messageFeature(featureId: string, text: string, attachments?: { name: string; mime: string; data: string }[]) {
+  messageSession(sessionId: string, text: string, attachments?: { name: string; mime: string; data: string }[]) {
     return this.request<{
       queued: boolean;
       /** True when a live session took the message mid-run. */
@@ -1120,18 +1120,18 @@ export class BentoClient {
       /** How that session treats it: steered into the work, or read after this turn. */
       delivery?: "steer" | "queue";
       run?: AgentRun;
-    }>(`/api/features/${featureId}/message`, {
+    }>(`/api/sessions/${sessionId}/message`, {
       method: "POST",
       body: JSON.stringify({ text, ...(attachments?.length ? { attachments } : {}) }),
     });
   }
 
   /** Every finished run's events in order, plus messages still waiting for an agent. */
-  getConversation(featureId: string) {
+  getConversation(sessionId: string) {
     return this.request<{
       blocks: ConversationBlock[];
       pending: { id: string; text: string; status: "queued" | "sent"; createdAt: string }[];
-    }>(`/api/features/${featureId}/conversation`);
+    }>(`/api/sessions/${sessionId}/conversation`);
   }
 
   /** A page of a finished run's events before a sequence number, oldest first. */
@@ -1142,12 +1142,12 @@ export class BentoClient {
     );
   }
 
-  getChanges(featureId: string) {
-    return this.request<FeatureChanges>(`/api/features/${featureId}/changes`);
+  getChanges(sessionId: string) {
+    return this.request<SessionChanges>(`/api/sessions/${sessionId}/changes`);
   }
 
-  listArtifacts(featureId: string) {
-    return this.request<RunArtifact[]>(`/api/features/${featureId}/artifacts`);
+  listArtifacts(sessionId: string) {
+    return this.request<RunArtifact[]>(`/api/sessions/${sessionId}/artifacts`);
   }
 
   listProjectArtifacts(projectId: string) {
@@ -1282,32 +1282,32 @@ export class BentoClient {
     );
   }
 
-  publishFeature(featureId: string) {
+  publishSession(sessionId: string) {
     return this.request<{
       published: { name: string; repoUrl: string; prNumber: number; url: string; draft?: boolean }[];
       failures: { name: string; reason: string }[];
       rebaseRun: AgentRun | null;
-    }>(`/api/features/${featureId}/publish`, { method: "POST" });
+    }>(`/api/sessions/${sessionId}/publish`, { method: "POST" });
   }
 
-  recheckGate(featureId: string) {
-    return this.request<Feature>(`/api/features/${featureId}/recheck`, { method: "POST" });
+  recheckGate(sessionId: string) {
+    return this.request<Session>(`/api/sessions/${sessionId}/recheck`, { method: "POST" });
   }
 
-  getMergeStatus(featureId: string, includeHistory = false) {
-    return this.request<FeatureMergeStatus[]>(
-      `/api/features/${featureId}/merge-status${includeHistory ? "?history=all" : ""}`,
+  getMergeStatus(sessionId: string, includeHistory = false) {
+    return this.request<SessionMergeStatus[]>(
+      `/api/sessions/${sessionId}/merge-status${includeHistory ? "?history=all" : ""}`,
     );
   }
 
   /** How each of the card's pull requests ended, as GitHub says. */
-  getPullRequestStatus(featureId: string) {
-    return this.request<FeaturePullRequestStatus[]>(`/api/features/${featureId}/pull-request-status`);
+  getPullRequestStatus(sessionId: string) {
+    return this.request<SessionPullRequestStatus[]>(`/api/sessions/${sessionId}/pull-request-status`);
   }
 
-  getCheckStatus(featureId: string, includeHistory = false) {
-    return this.request<FeatureCheckStatus[]>(
-      `/api/features/${featureId}/check-status${includeHistory ? "?history=all" : ""}`,
+  getCheckStatus(sessionId: string, includeHistory = false) {
+    return this.request<SessionCheckStatus[]>(
+      `/api/sessions/${sessionId}/check-status${includeHistory ? "?history=all" : ""}`,
     );
   }
 
@@ -1315,20 +1315,20 @@ export class BentoClient {
    * Starts a run that fixes failing CI; the server publishes after. 409 when
    * nothing fails or the card is busy.
    */
-  fixCiTests(featureId: string) {
-    return this.request<AgentRun>(`/api/features/${featureId}/fix-ci-tests`, { method: "POST" });
+  fixCiTests(sessionId: string) {
+    return this.request<AgentRun>(`/api/sessions/${sessionId}/fix-ci-tests`, { method: "POST" });
   }
 
   /**
    * Starts a run that rebases and resolves conflicts; the server force pushes
    * with lease after. 409 when nothing conflicts or the card is busy.
    */
-  resolveConflicts(featureId: string) {
-    return this.request<AgentRun>(`/api/features/${featureId}/resolve-conflicts`, { method: "POST" });
+  resolveConflicts(sessionId: string) {
+    return this.request<AgentRun>(`/api/sessions/${sessionId}/resolve-conflicts`, { method: "POST" });
   }
 
-  linkPullRequest(featureId: string, prNumber: number) {
-    return this.request<Feature>(`/api/features/${featureId}/link-pr`, {
+  linkPullRequest(sessionId: string, prNumber: number) {
+    return this.request<Session>(`/api/sessions/${sessionId}/link-pr`, {
       method: "POST",
       body: JSON.stringify({ prNumber }),
     });
@@ -1547,7 +1547,7 @@ export class BentoClient {
     return this.request<Stage>(`/api/stages/${stageId}`, { method: "PATCH", body: JSON.stringify(patch) });
   }
 
-  startRun(input: { featureId: string; agentProfileId: string; stageId?: string; prompt?: string }) {
+  startRun(input: { sessionId: string; agentProfileId: string; stageId?: string; prompt?: string }) {
     return this.request<AgentRun>("/api/runs", { method: "POST", body: JSON.stringify(input) });
   }
 

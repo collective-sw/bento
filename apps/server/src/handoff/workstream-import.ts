@@ -4,7 +4,7 @@ import path from "node:path";
 import { and, asc, eq, inArray, or } from "drizzle-orm";
 import { z } from "zod";
 import {
-  features,
+  sessions,
   migrationStatus,
   projectCoordinators,
   projectFiles,
@@ -44,16 +44,16 @@ import { usedSince } from "./lock.js";
 import { branchHead, deleteBranch, dropRef, fetchBundleRefs, hasCommit, isAncestor, putBackIgnored, refreshFromRemote, restoreWork, setAsideIgnored, setBranch, verifyBundleRefs, workstreamRef } from "./repo-work.js";
 import { contextHash } from "./workstream-export.js";
 
-type Feature = typeof features.$inferSelect;
-type Session = typeof projectSessions.$inferSelect;
+type Session = typeof sessions.$inferSelect;
+type Chat = typeof projectSessions.$inferSelect;
 
 const agent = z.object({ name: z.string().max(200), cli: z.string().max(40), model: z.string().max(200) });
 
 export const workstreamCheckInput = z.object({
   plan: z.object({
     kind: z.literal("workstream"),
+    chatId: z.string().uuid(),
     sessionId: z.string().uuid(),
-    featureId: z.string().uuid(),
     title: z.string().max(2000),
     refusal: z.string().max(2000).nullable().optional(),
     version: z.string().max(100).nullable(),
@@ -67,7 +67,7 @@ export const workstreamCheckInput = z.object({
     threads: z
       .array(
         z.object({
-          featureId: z.string().uuid(),
+          sessionId: z.string().uuid(),
           title: z.string().max(2000),
           finished: z.boolean(),
           lane: z.string().max(200).nullable().default(null),
@@ -89,7 +89,7 @@ export const workstreamCheckInput = z.object({
           name: z.string().max(64),
           key: z.string().max(500),
           bases: z.array(z.string().max(64)).max(500),
-          cards: z.array(z.object({ featureId: z.string().uuid(), branch: z.string().max(200), head: z.string().max(64) })).max(500),
+          cards: z.array(z.object({ sessionId: z.string().uuid(), branch: z.string().max(200), head: z.string().max(64) })).max(500),
           bundleBytes: z.number().min(0),
           fullBundleBytes: z.number().min(0),
           dirtyFiles: z.number().int().min(0),
@@ -128,9 +128,9 @@ export async function checkWorkstream(ctx: AppContext, input: WorkstreamCheckInp
   }
   await checkVersions(ctx, plan, source, here, refuse);
 
-  const [existing] = await ctx.db.select().from(projectSessions).where(eq(projectSessions.id, plan.sessionId)).limit(1);
-  const cardIds = [plan.featureId, ...plan.threads.map((t) => t.featureId)];
-  const existingCards = await ctx.db.select().from(features).where(inArray(features.id, cardIds));
+  const [existing] = await ctx.db.select().from(projectSessions).where(eq(projectSessions.id, plan.chatId)).limit(1);
+  const cardIds = [plan.sessionId, ...plan.threads.map((t) => t.sessionId)];
+  const existingCards = await ctx.db.select().from(sessions).where(inArray(sessions.id, cardIds));
   if (existing && !existing.movedTo) {
     refuse("card", `This workstream is already on ${here} and was never moved away, so it is left as it is.`);
   } else if (existing) {
@@ -175,7 +175,7 @@ export async function checkWorkstream(ctx: AppContext, input: WorkstreamCheckInp
       for (const name of repo.ignored) if (!ignored.includes(name)) ignored.push(name);
       for (const card of repo.cards) {
         const there = await branchHead(row.localPath, card.branch);
-        const pointer = existingCards.find((c) => c.id === card.featureId && c.movedTo && workBranch(c) === card.branch);
+        const pointer = existingCards.find((c) => c.id === card.sessionId && c.movedTo && workBranch(c) === card.branch);
         if (there && there !== card.head && !pointer && !((await hasCommit(row.localPath, card.head)) && (await isAncestor(row.localPath, there, card.head)))) {
           refuse("branch", `${row.name} on ${here} has a branch named ${card.branch} with other commits. Rename or delete it there, then try again.`);
         }
@@ -241,8 +241,8 @@ export async function checkWorkstream(ctx: AppContext, input: WorkstreamCheckInp
 
 export interface WorkstreamImportResult {
   kind: "workstream";
+  chatId: string;
   sessionId: string;
-  featureId: string;
   projectId: string;
   threads: number;
   alreadyHere: boolean;
@@ -261,14 +261,14 @@ export async function applyWorkstream(ctx: AppContext, staged: StagedWorkstream)
     throw new HandoffRefused("Bento's database differs between the two machines. Update the older one, then try again.", "VERSION_MISMATCH");
   }
   const threadCount = manifest.cards.length - 1;
-  const [existing] = await ctx.db.select().from(projectSessions).where(eq(projectSessions.id, manifest.sessionId)).limit(1);
+  const [existing] = await ctx.db.select().from(projectSessions).where(eq(projectSessions.id, manifest.chatId)).limit(1);
   if (existing && existing.handoffId === manifest.handoffId && !existing.movedTo) {
-    return { kind: "workstream", sessionId: existing.id, featureId: existing.featureId, projectId: existing.projectId, threads: threadCount, alreadyHere: true, sessionMoved: false };
+    return { kind: "workstream", chatId: existing.id, sessionId: existing.sessionId, projectId: existing.projectId, threads: threadCount, alreadyHere: true, sessionMoved: false };
   }
   if (existing && !existing.movedTo) throw new HandoffRefused("This workstream is already on this machine.", "CARD_EXISTS");
-  const existingCards = await ctx.db.select().from(features).where(inArray(features.id, manifest.cards));
+  const existingCards = await ctx.db.select().from(sessions).where(inArray(sessions.id, manifest.cards));
   if (existingCards.some((c) => !c.movedTo)) throw new HandoffRefused("A session of this workstream is already on this machine.", "CARD_EXISTS");
-  if (existing && existing.featureId !== manifest.featureId) throw new HandoffRefused("This workstream's chat is another session here.", "CARD_EXISTS");
+  if (existing && existing.sessionId !== manifest.sessionId) throw new HandoffRefused("This workstream's chat is another session here.", "CARD_EXISTS");
 
   if (!manifest.repositories.length) throw new HandoffRefused("The workstream has no repository to move.", "PROJECT_MISSING");
   const project = await projectByKeys(ctx, manifest.repositories.map((r) => r.key));
@@ -289,8 +289,8 @@ export async function applyWorkstream(ctx: AppContext, staged: StagedWorkstream)
   const lane = laneIn(stageMap);
   const repoRows = manifest.repositories.map((r) => ({ spec: r, row: project.byKey.get(r.key)! }));
   const workspaceRepos = repoRows.map(({ row }) => ({ name: row.name, localPath: row.localPath, defaultBranch: row.defaultBranch }));
-  const byCard = new Map(rows.cards.map((c) => [c.feature.id, c]));
-  const carried = repoRows[0]!.spec.branches.map((b) => b.featureId);
+  const byCard = new Map(rows.cards.map((c) => [c.session.id, c]));
+  const carried = repoRows[0]!.spec.branches.map((b) => b.sessionId);
 
   const undo: (() => Promise<void>)[] = [];
   try {
@@ -304,7 +304,7 @@ export async function applyWorkstream(ctx: AppContext, staged: StagedWorkstream)
       await ctx.worktrees.removeWorkspace(workspaceRepos, card.id);
     }
     for (const { spec, row } of repoRows) {
-      const refs = spec.branches.map((b) => ({ branch: b.branch, head: b.head, workRef: workstreamRef(manifest.handoffId, b.featureId), work: b.work }));
+      const refs = spec.branches.map((b) => ({ branch: b.branch, head: b.head, workRef: workstreamRef(manifest.handoffId, b.sessionId), work: b.work }));
       for (const ref of refs) {
         if (ref.branch === row.defaultBranch) throw new HandoffRefused(`A session cannot arrive on ${row.name}'s default branch.`, "HANDOFF_INVALID");
       }
@@ -324,28 +324,28 @@ export async function applyWorkstream(ctx: AppContext, staged: StagedWorkstream)
         }
       }
     }
-    for (const featureId of carried) {
-      undo.push(() => ctx.worktrees.removeWorkspace(workspaceRepos, featureId));
-      const prepared = await ctx.worktrees.ensureAll(workspaceRepos, featureId, workBranch(byCard.get(featureId)!.feature));
+    for (const sessionId of carried) {
+      undo.push(() => ctx.worktrees.removeWorkspace(workspaceRepos, sessionId));
+      const prepared = await ctx.worktrees.ensureAll(workspaceRepos, sessionId, workBranch(byCard.get(sessionId)!.session));
       for (const { spec, row } of repoRows) {
-        const branch = spec.branches.find((b) => b.featureId === featureId)!;
+        const branch = spec.branches.find((b) => b.sessionId === sessionId)!;
         const worktree = prepared.find((p) => p.name === row.name)!.worktreePath;
         await restoreWork(worktree, branch.work);
-        const aside = kept.get(`${featureId}/${row.name}`);
+        const aside = kept.get(`${sessionId}/${row.name}`);
         if (aside) await putBackIgnored(worktree, aside.keep, aside.moved);
-        await dropRef(row.localPath, workstreamRef(manifest.handoffId, featureId));
+        await dropRef(row.localPath, workstreamRef(manifest.handoffId, sessionId));
       }
     }
 
     const placed = new Set<string>();
-    for (const session of manifest.sessions) {
-      const target = sessionFile(ctx, session.cli, session.sessionId, agentCwd(ctx, session.featureId, repoRows.map(({ row }) => row)));
+    for (const cli of manifest.cliSessions) {
+      const target = sessionFile(ctx, cli.cli, cli.cliSessionId, agentCwd(ctx, cli.sessionId, repoRows.map(({ row }) => row)));
       if (!target) continue;
       const before = await readFile(target).catch(() => null);
       await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-      await writeFile(target, staged.sessions.get(session.sessionId)!, { mode: 0o600 });
+      await writeFile(target, staged.cliSessions.get(cli.cliSessionId)!, { mode: 0o600 });
       undo.push(() => (before ? writeFile(target, before, { mode: 0o600 }) : rm(target, { force: true })));
-      placed.add(session.sessionId);
+      placed.add(cli.cliSessionId);
     }
 
     const keys: string[] = [];
@@ -356,7 +356,7 @@ export async function applyWorkstream(ctx: AppContext, staged: StagedWorkstream)
     for (const card of rows.cards) {
       for (const artifact of card.artifacts.filter((a) => a.stored)) {
         if (!ctx.artifacts) throw new HandoffRefused("This machine has no artifact storage for the workstream's files.", "NO_ARTIFACT_STORE");
-        const key = artifactStorageKey(projectRow.organizationId, { featureId: card.feature.id }, artifact.runId, artifact.id);
+        const key = artifactStorageKey(projectRow.organizationId, { sessionId: card.session.id }, artifact.runId, artifact.id);
         await ctx.artifacts.put(key, staged.artifacts.get(artifact.id)!, artifact.mime);
         keys.push(key);
       }
@@ -381,9 +381,9 @@ export async function applyWorkstream(ctx: AppContext, staged: StagedWorkstream)
         if (!locked?.movedTo) throw new HandoffRefused("This workstream changed here while it was arriving.", "CARD_EXISTS");
       }
       if (existingCards.length) {
-        const locked = await db.select().from(features).where(inArray(features.id, existingCards.map((c) => c.id))).orderBy(asc(features.id)).for("update");
+        const locked = await db.select().from(sessions).where(inArray(sessions.id, existingCards.map((c) => c.id))).orderBy(asc(sessions.id)).for("update");
         if (locked.some((c) => !c.movedTo)) throw new HandoffRefused("This workstream changed here while it was arriving.", "CARD_EXISTS");
-        const old = await db.select({ key: runArtifacts.storageKey }).from(runArtifacts).where(inArray(runArtifacts.featureId, existingCards.map((c) => c.id)));
+        const old = await db.select({ key: runArtifacts.storageKey }).from(runArtifacts).where(inArray(runArtifacts.sessionId, existingCards.map((c) => c.id)));
         for (const row of old) if (row.key && !keys.includes(row.key)) stale.push(row.key);
         for (const card of existingCards) await clearCard(db, card.id);
       }
@@ -401,7 +401,7 @@ export async function applyWorkstream(ctx: AppContext, staged: StagedWorkstream)
       }
 
       const cardValues = (card: WorkstreamCardRows) => {
-        const f = card.feature;
+        const f = card.session;
         return {
           projectId: project.projectId,
           pipelineId: pipeline.pipeline.id,
@@ -432,17 +432,17 @@ export async function applyWorkstream(ctx: AppContext, staged: StagedWorkstream)
       };
       const writeCard = async (card: WorkstreamCardRows, projectSessionId: string | null) => {
         const values = { ...cardValues(card), projectSessionId };
-        if (existingCards.some((c) => c.id === card.feature.id)) await db.update(features).set(values).where(eq(features.id, card.feature.id));
-        else await db.insert(features).values({ id: card.feature.id, ...values });
+        if (existingCards.some((c) => c.id === card.session.id)) await db.update(sessions).set(values).where(eq(sessions.id, card.session.id));
+        else await db.insert(sessions).values({ id: card.session.id, ...values });
       };
 
-      const coordinatorCard = byCard.get(manifest.featureId)!;
+      const coordinatorCard = byCard.get(manifest.sessionId)!;
       await writeCard(coordinatorCard, null);
-      const s = rows.session;
+      const s = rows.chat;
       // A session record that did not come is replaced the way a rollover replaces it: the next run starts fresh, and the summary is used only if it was written for the session it replaces.
-      const sessionValues = {
+      const chatValues = {
         projectId: project.projectId,
-        featureId: s.featureId,
+        sessionId: s.sessionId,
         coordinatorProfileId: s.coordinatorProfileId ? profileMap.get(s.coordinatorProfileId)! : null,
         unattendedTurns: s.unattendedTurns,
         sessionSince: s.sessionSince ? new Date(s.sessionSince) : null,
@@ -455,13 +455,13 @@ export async function applyWorkstream(ctx: AppContext, staged: StagedWorkstream)
         createdAt: new Date(s.createdAt),
         updatedAt: new Date(s.updatedAt),
       };
-      if (existing) await db.update(projectSessions).set(sessionValues).where(eq(projectSessions.id, s.id));
-      else await db.insert(projectSessions).values({ id: s.id, ...sessionValues });
-      for (const card of rows.cards) if (card.feature.id !== manifest.featureId) await writeCard(card, s.id);
+      if (existing) await db.update(projectSessions).set(chatValues).where(eq(projectSessions.id, s.id));
+      else await db.insert(projectSessions).values({ id: s.id, ...chatValues });
+      for (const card of rows.cards) if (card.session.id !== manifest.sessionId) await writeCard(card, s.id);
 
       for (const card of rows.cards) {
         await writeCardHistory(ctx, db, card, { stageMap, firstLane, profileMap, placed, organizationId: projectRow.organizationId, repoIds: new Map(repoRows.map(({ spec, row }) => [spec.name, row.id])) });
-        const told = card.feature.coordinatorTold;
+        const told = card.session.coordinatorTold;
         const [line] = told.event
           ? await db
               .select({ id: runEvents.id })
@@ -474,19 +474,19 @@ export async function applyWorkstream(ctx: AppContext, staged: StagedWorkstream)
           ...(told.runId ? { runId: told.runId } : {}),
           ...(told.questionId ? { questionId: told.questionId } : {}),
         };
-        if (Object.keys(coordinatorTold).length) await db.update(features).set({ coordinatorTold }).where(eq(features.id, card.feature.id));
+        if (Object.keys(coordinatorTold).length) await db.update(sessions).set({ coordinatorTold }).where(eq(sessions.id, card.session.id));
       }
       if (newFiles.length) {
         await db.insert(projectFiles).values(newFiles.map((f) => ({ ...f, projectId: project.projectId })));
       }
     });
     if (stale.length && ctx.artifacts) await ctx.artifacts.remove(stale).catch(() => {});
-    const coordinatorRuns = byCard.get(manifest.featureId)!.runs;
+    const coordinatorRuns = byCard.get(manifest.sessionId)!.runs;
     const latestSession = [...coordinatorRuns].reverse().find((r) => r.cliSessionId)?.cliSessionId;
     return {
       kind: "workstream",
+      chatId: manifest.chatId,
       sessionId: manifest.sessionId,
-      featureId: manifest.featureId,
       projectId: project.projectId,
       threads: threadCount,
       alreadyHere: false,
@@ -505,26 +505,26 @@ export async function applyWorkstream(ctx: AppContext, staged: StagedWorkstream)
  */
 export async function discardWorkstream(
   ctx: AppContext,
-  input: { sessionId: string; handoffId: string; source: string },
+  input: { chatId: string; handoffId: string; source: string },
 ): Promise<"discarded" | "unknown" | "used"> {
   return ctx.db.transaction(async (tx) => {
     const db = tx as unknown as Db;
-    const [session] = await db.select().from(projectSessions).where(eq(projectSessions.id, input.sessionId)).for("update");
-    if (!session || session.handoffId !== input.handoffId || session.movedTo || !session.arrivedAt) return "unknown";
-    const cards = await workstreamRowsFor(db, session);
-    for (const card of cards) if (await usedSince(db, card.id, session.arrivedAt)) return "used";
+    const [chat] = await db.select().from(projectSessions).where(eq(projectSessions.id, input.chatId)).for("update");
+    if (!chat || chat.handoffId !== input.handoffId || chat.movedTo || !chat.arrivedAt) return "unknown";
+    const cards = await workstreamRowsFor(db, chat);
+    for (const card of cards) if (await usedSince(db, card.id, chat.arrivedAt)) return "used";
     const now = new Date();
-    await db.update(projectSessions).set({ movedTo: input.source, movedAt: now }).where(eq(projectSessions.id, session.id));
-    if (cards.length) await db.update(features).set({ movedTo: input.source, movedAt: now, movingSince: null }).where(inArray(features.id, cards.map((c) => c.id)));
+    await db.update(projectSessions).set({ movedTo: input.source, movedAt: now }).where(eq(projectSessions.id, chat.id));
+    if (cards.length) await db.update(sessions).set({ movedTo: input.source, movedAt: now, movingSince: null }).where(inArray(sessions.id, cards.map((c) => c.id)));
     return "discarded";
   });
 }
 
-async function workstreamRowsFor(db: Db, session: Session): Promise<Feature[]> {
+async function workstreamRowsFor(db: Db, chat: Chat): Promise<Session[]> {
   return db
     .select()
-    .from(features)
-    .where(or(eq(features.projectSessionId, session.id), eq(features.id, session.featureId)))
-    .orderBy(asc(features.id))
+    .from(sessions)
+    .where(or(eq(sessions.projectSessionId, chat.id), eq(sessions.id, chat.sessionId)))
+    .orderBy(asc(sessions.id))
     .for("update");
 }

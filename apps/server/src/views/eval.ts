@@ -31,7 +31,7 @@ const { rows } = await pool.query<{ cli: string; model: string; text: string }>(
      join agent_profiles p on p.id = r.agent_profile_id
     where e.type = 'message' and e.payload->>'role' = 'assistant'
       -- Only a card's own conversation is taught views: not a judge, a rebase or a swarm.
-      and r.feature_id is not null and r.role = 'stage'
+      and r.session_id is not null and r.role = 'stage'
       and e.ts > now() - make_interval(days => $1)`,
   [days],
 );

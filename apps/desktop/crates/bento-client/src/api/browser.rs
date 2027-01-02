@@ -7,14 +7,14 @@ use crate::client::{Client, encode};
 use crate::error::{Error, Result};
 use crate::sse::Frame;
 use crate::stream::{Consumer, Flow, StreamHandle, spawn};
-use crate::types::{BrowserChoice, Feature};
+use crate::types::{BrowserChoice, Session};
 
 /// One thing an agent asks of a conversation's tab.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserRequest {
     pub id: String,
-    pub feature_id: String,
+    pub session_id: String,
     pub command: BrowserCommand,
 }
 
@@ -136,12 +136,12 @@ impl BrowserSetup {
 }
 
 impl Client {
-    pub fn set_feature_browser(&self, feature_id: &str, browser: Option<BrowserChoice>) -> Result<Feature> {
+    pub fn set_session_browser(&self, session_id: &str, browser: Option<BrowserChoice>) -> Result<Session> {
         #[derive(Serialize)]
         struct Body {
             browser: Option<BrowserChoice>,
         }
-        self.call("PUT", &format!("/api/features/{}/browser", encode(feature_id)), Some(Self::json(&Body { browser })?))
+        self.call("PUT", &format!("/api/sessions/{}/browser", encode(session_id)), Some(Self::json(&Body { browser })?))
     }
 
     /// Follows what agents ask of this app's browser panel, until the handle is dropped.
@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn requests_and_answers_match_the_server() {
-        let r: BrowserRequest = serde_json::from_str(r#"{"id":"r","featureId":"f","command":{"action":"open","url":"https://a.test"}}"#).unwrap();
+        let r: BrowserRequest = serde_json::from_str(r#"{"id":"r","sessionId":"f","command":{"action":"open","url":"https://a.test"}}"#).unwrap();
         assert_eq!(r.command, BrowserCommand::Open { url: "https://a.test".into() });
         assert_eq!(serde_json::from_str::<BrowserCommand>(r#"{"action":"screenshot"}"#).unwrap(), BrowserCommand::Screenshot);
         let body = |a: BrowserAnswer| serde_json::to_value(AnswerBody::from(&a)).unwrap();

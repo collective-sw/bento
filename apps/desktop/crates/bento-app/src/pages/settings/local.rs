@@ -233,7 +233,7 @@ pub fn view(s: &State, t: &Tokens, k: &Kit, layer: &mut Vec<El>) -> El {
     };
     let beta = switch_row(
         "local-beta",
-        "Try beta and experimental features",
+        "Try beta and experimental sessions",
         "",
         d.beta,
         false,

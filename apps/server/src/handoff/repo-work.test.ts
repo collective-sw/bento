@@ -33,7 +33,7 @@ async function source() {
   await git(repo, "commit", "-qm", "base");
   const worktree = path.join(await mkdtemp(path.join(tmpdir(), "handoff-wt-")), "app");
   await git(repo, "worktree", "add", "-q", "-b", "bento/card", worktree);
-  await writeFile(path.join(worktree, "feature.txt"), "committed\n");
+  await writeFile(path.join(worktree, "session.txt"), "committed\n");
   await git(worktree, "add", "-A");
   await git(worktree, "commit", "-qm", "work");
   await writeFile(path.join(worktree, "README.md"), "one\nchanged\n");
@@ -82,7 +82,7 @@ for (const full of [false, true]) {
     assert.equal(await git(wt, "rev-parse", "HEAD"), snap.head);
     assert.deepEqual(await porcelain(wt), [" D gone.txt", " M README.md", "?? new.txt"]);
     assert.equal(await readFile(path.join(wt, "README.md"), "utf8"), "one\nchanged\n");
-    assert.equal(await readFile(path.join(wt, "feature.txt"), "utf8"), "committed\n");
+    assert.equal(await readFile(path.join(wt, "session.txt"), "utf8"), "committed\n");
     assert.ok(!(await exists(path.join(wt, "ignored.log"))), "ignored files stay behind");
   });
 }

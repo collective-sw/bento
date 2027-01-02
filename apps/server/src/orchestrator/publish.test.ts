@@ -11,7 +11,7 @@ import {
   fetchRemoteBranchBundle,
   inaccessibleCloneExplanation,
   isAncestryPublishFailure,
-  publishFeatureBranches,
+  publishSessionBranches,
   resolvePublishBaseSha,
 } from "./publish.js";
 
@@ -46,8 +46,8 @@ test("resolvePublishBaseSha uses the fork point when main moved forward", async 
   const { stdout: fork } = await git(root, "rev-parse", "HEAD");
 
   await git(root, "checkout", "-b", "feature/behind");
-  await writeFile(path.join(root, "feature.txt"), "feature\n");
-  await git(root, "add", "feature.txt");
+  await writeFile(path.join(root, "session.txt"), "session\n");
+  await git(root, "add", "session.txt");
   await git(root, "commit", "-m", "feature work");
 
   await git(root, "checkout", "main");
@@ -248,8 +248,8 @@ test("draft publish opens a draft pull request", async () => {
 
   const branch = "feature/draft-me";
   await git(root, "checkout", "-b", branch);
-  await writeFile(path.join(root, "feature.txt"), "feature\n");
-  await git(root, "add", "feature.txt");
+  await writeFile(path.join(root, "session.txt"), "session\n");
+  await git(root, "add", "session.txt");
   await git(root, "commit", "-m", "feature work");
 
   const bare = await mkdtemp(path.join(tmpdir(), "bento-publish-draft-bare-"));
@@ -276,7 +276,7 @@ test("draft publish opens a draft pull request", async () => {
     async createPullRequestComment() {},
   };
 
-  const { published, failures } = await publishFeatureBranches(
+  const { published, failures } = await publishSessionBranches(
     {
       insert: () => ({
         values: () => ({
@@ -288,8 +288,8 @@ test("draft publish opens a draft pull request", async () => {
     } as never,
     publisher,
     {
-      featureId: "feature-id",
-      featureTitle: "Draft me",
+      sessionId: "session-id",
+      sessionName: "Draft me",
       branch,
       repositories: [
         {
@@ -353,15 +353,15 @@ test("a branch that only changed stage notes opens no pull request", async () =>
     select: () => ({ from: () => ({ where: () => Object.assign([], { limit: () => [] }) }) }),
   } as never;
   const plan = {
-    featureId: "feature-id",
-    featureTitle: "Plan only",
+    sessionId: "session-id",
+    sessionName: "Plan only",
     branch,
     repositories: [
       { id: null, name: "app", repoUrl: "https://github.com/acme/app", defaultBranch: "main", worktreePath: root },
     ],
   };
 
-  const notesOnly = await publishFeatureBranches(db, publisher, plan, { remoteUrl: () => bare });
+  const notesOnly = await publishSessionBranches(db, publisher, plan, { remoteUrl: () => bare });
   assert.deepEqual(notesOnly.failures, []);
   assert.deepEqual(notesOnly.published, []);
   assert.deepEqual(notesOnly.notesOnly, ["app"]);
@@ -369,10 +369,10 @@ test("a branch that only changed stage notes opens no pull request", async () =>
   const { stdout: remoteBranch } = await git(bare, "branch", "--list", branch);
   assert.equal(remoteBranch.trim(), "", "and nothing is pushed");
 
-  await writeFile(path.join(root, "feature.txt"), "code\n");
-  await git(root, "add", "feature.txt");
+  await writeFile(path.join(root, "session.txt"), "code\n");
+  await git(root, "add", "session.txt");
   await git(root, "commit", "-m", "code");
-  const withCode = await publishFeatureBranches(db, publisher, plan, { remoteUrl: () => bare });
+  const withCode = await publishSessionBranches(db, publisher, plan, { remoteUrl: () => bare });
   assert.deepEqual(withCode.notesOnly, []);
   assert.equal(withCode.published.length, 1);
   assert.equal(opened, 1);
@@ -391,9 +391,9 @@ test("a branch is restored from the remote, and one already in its base says so"
   await git(work, "push", "origin", "open");
   await git(work, "checkout", "main");
   await git(work, "checkout", "-b", "merged");
-  await writeFile(path.join(work, "feature.txt"), "feature\n");
-  await git(work, "add", "feature.txt");
-  await git(work, "commit", "-m", "feature");
+  await writeFile(path.join(work, "session.txt"), "session\n");
+  await git(work, "add", "session.txt");
+  await git(work, "commit", "-m", "session");
   await git(work, "push", "origin", "merged");
   await git(work, "checkout", "main");
   await git(work, "merge", "--no-ff", "-m", "merge", "merged");

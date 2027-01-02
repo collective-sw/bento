@@ -21,10 +21,10 @@ pub fn start(s: &mut State) {
 
 pub fn asked(s: &mut State, request: BrowserRequest) {
     let Some(client) = s.conn.client.clone() else { return };
-    let BrowserRequest { id, feature_id, command } = request;
+    let BrowserRequest { id, session_id, command } = request;
     let reply = move |answer: BrowserAnswer| send(&client, id, answer);
     let back = s.window();
-    if let Some(index) = tab(s, &feature_id, matches!(command, BrowserCommand::Open { .. })) {
+    if let Some(index) = tab(s, &session_id, matches!(command, BrowserCommand::Open { .. })) {
         match (command == BrowserCommand::Back).then(|| leave_window(s, index)).flatten() {
             Some(opener) => reply(Ok(done(s.browser.tabs[opener].web.shown()))),
             None => carry_out(&mut s.browser.tabs[index], command, reply),
@@ -79,8 +79,8 @@ fn done(shown: Shown) -> BrowserDone {
 }
 
 /// The conversation's tab, in whichever window has it, which it enters. `open` makes one when there is none.
-fn tab(s: &mut State, feature: &str, open: bool) -> Option<usize> {
-    let theirs = |s: &State| s.browser.tabs.iter().rposition(|t| t.feature.as_deref() == Some(feature));
+fn tab(s: &mut State, session: &str, open: bool) -> Option<usize> {
+    let theirs = |s: &State| s.browser.tabs.iter().rposition(|t| t.session.as_deref() == Some(session));
     let windows = s.windows();
     if let Some(window) = first(s, &windows, |s| theirs(s).is_some()) {
         s.enter(window);
@@ -95,12 +95,12 @@ fn tab(s: &mut State, feature: &str, open: bool) -> Option<usize> {
     if !open {
         return None;
     }
-    let window = first(s, &windows, |s| reads(s, feature)).unwrap_or(s.focused);
+    let window = first(s, &windows, |s| reads(s, session)).unwrap_or(s.focused);
     s.enter(window);
     s.browser.drop_idle();
-    let index = s.browser.add(WebView::new(), Some(feature.to_owned()));
+    let index = s.browser.add(WebView::new(), Some(session.to_owned()));
     // It opens beside the conversation being read, and never over a conversation in the side pane.
-    if reads(s, feature) && !s.browser.is_open() {
+    if reads(s, session) && !s.browser.is_open() {
         s.browser.active = index;
         s.browser.set_open(true);
     } else {
@@ -110,8 +110,8 @@ fn tab(s: &mut State, feature: &str, open: bool) -> Option<usize> {
 }
 
 /// The conversation is the one this window's main pane shows.
-fn reads(s: &State, feature: &str) -> bool {
-    matches!(s.screen, Screen::Sessions | Screen::Project) && crate::pages::sessions::showing(s).open.as_ref().is_some_and(|o| o.feature == feature)
+fn reads(s: &State, session: &str) -> bool {
+    matches!(s.screen, Screen::Sessions | Screen::Project) && crate::pages::sessions::showing(s).open.as_ref().is_some_and(|o| o.session == session)
 }
 
 fn first(s: &mut State, windows: &[WinId], is: impl Fn(&State) -> bool) -> Option<WinId> {
@@ -164,7 +164,7 @@ mod tests {
         let mut s = State::new();
         let (_, build) = crate::pages::scenes().find(|(name, _)| *name == "project/started-one").unwrap();
         build(&mut s);
-        let chat = s.chat.page.open.as_ref().unwrap().feature.clone();
+        let chat = s.chat.page.open.as_ref().unwrap().session.clone();
         tab(&mut s, &chat, true);
         assert!(s.browser.is_open(), "beside the workstream being read");
         assert!(!s.browser.address.focused);

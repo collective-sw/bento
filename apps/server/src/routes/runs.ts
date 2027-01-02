@@ -5,7 +5,7 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import type { AgentCli, AgentDelta, TurnState } from "@bento/core";
-import { agentProfiles, agentRuns, features, projects, runEvents, runQuestions, sandboxes, stages } from "@bento/db";
+import { agentProfiles, agentRuns, sessions, projects, runEvents, runQuestions, sandboxes, stages } from "@bento/db";
 import { laneForRun, nameBranch, openingPrompt } from "../orchestrator/first-run.js";
 import type { AppContext } from "../context.js";
 import { recordedRunEvent } from "../events.js";
@@ -20,13 +20,13 @@ import { CARD_BUSY, NO_REPOSITORIES, projectHasRepositories, startRunIfIdle } fr
 import { enqueueRun } from "../orchestrator/queue.js";
 import type { SandboxDriver } from "@bento/sandbox";
 import { driverForSandbox, SandboxDriverUnavailable } from "../orchestrator/sandbox-driver.js";
-import { canAccessProject, getAccessibleFeature, getAccessibleRun, getAccessibleRunOutput } from "../access.js";
+import { canAccessProject, getAccessibleSession, getAccessibleRun, getAccessibleRunOutput } from "../access.js";
 import { runsForCaller } from "../feature-flags.js";
 
 const createRun = z.object({
-  featureId: z.string().uuid(),
+  sessionId: z.string().uuid(),
   agentProfileId: z.string().uuid(),
-  /** Defaults to the feature's current stage. */
+  /** Defaults to the session's current stage. */
   stageId: z.string().uuid().optional(),
   prompt: z.string().optional(),
   resumeSessionId: z.string().optional(),
@@ -38,47 +38,47 @@ export function runRoutes(ctx: AppContext) {
   return new Hono()
     .post("/", zValidator("json", createRun), async (c) => {
       const body = c.req.valid("json");
-      const feature = await getAccessibleFeature(ctx, c, body.featureId);
-      if (!feature) return c.json({ error: "feature not found" }, 404);
-      const moved = moveRefusal(feature);
+      const session = await getAccessibleSession(ctx, c, body.sessionId);
+      if (!session) return c.json({ error: "session not found" }, 404);
+      const moved = moveRefusal(session);
       if (moved) return c.json(moved, 409);
-      const stageId = body.stageId ?? (await laneForRun(db(c, ctx), feature));
+      const stageId = body.stageId ?? (await laneForRun(db(c, ctx), session));
       if (!stageId) return c.json({ error: "This project's board has no lane, so no agent can start. Add one in Settings." }, 400);
       // A done card keeps the stage it finished in, so the stage check alone
       // is not enough.
-      if (feature.status === "done" || feature.status === "cancelled") {
-        return c.json({ error: `feature is ${feature.status}; reopen it first` }, 409);
+      if (session.status === "done" || session.status === "cancelled") {
+        return c.json({ error: `session is ${session.status}; reopen it first` }, 409);
       }
-      if (!(await projectHasRepositories(db(c, ctx), feature.projectId))) {
+      if (!(await projectHasRepositories(db(c, ctx), session.projectId))) {
         return c.json({ error: NO_REPOSITORIES }, 409);
       }
       const [[stage], [profile]] = await Promise.all([
         db(c, ctx).select().from(stages).where(eq(stages.id, stageId)).limit(1),
         db(c, ctx).select().from(agentProfiles).where(eq(agentProfiles.id, body.agentProfileId)).limit(1),
       ]);
-      if (!stage || stage.pipelineId !== feature.pipelineId) return c.json({ error: "stage not found" }, 404);
+      if (!stage || stage.pipelineId !== session.pipelineId) return c.json({ error: "stage not found" }, 404);
       if (!profile) return c.json({ error: "agent profile not found" }, 404);
 
-      const [project] = await db(c, ctx).select().from(projects).where(eq(projects.id, feature.projectId));
+      const [project] = await db(c, ctx).select().from(projects).where(eq(projects.id, session.projectId));
       const executor = project?.executor ?? "server";
 
-      await nameBranch(db(c, ctx), feature);
+      await nameBranch(db(c, ctx), session);
 
       // A held agent is released, so a run started by hand never answers
       // "busy" for an agent that is only waiting.
-      await releaseHeldRuns(ctx, feature.id);
+      await releaseHeldRuns(ctx, session.id);
       const run = await startRunIfIdle(db(c, ctx), {
         type: "pipeline" as const,
-        featureId: feature.id,
+        sessionId: session.id,
         stageId,
         agentProfileId: body.agentProfileId,
-        prompt: body.prompt?.trim() ? body.prompt : openingPrompt(feature),
+        prompt: body.prompt?.trim() ? body.prompt : openingPrompt(session),
         cliSessionId: body.resumeSessionId ?? null,
         executor,
         startedBy: actor(c),
       }, ctx.analytics, (task) => deferAfterCommit(c, async () => task()));
       if (run === "busy") return c.json({ error: CARD_BUSY }, 409);
-      if (run === "gone") return c.json({ error: "feature not found" }, 404);
+      if (run === "gone") return c.json({ error: "session not found" }, 404);
       if ("outOfCompute" in run) return c.json({ error: run.outOfCompute, code: "PLAN_LIMIT" }, 402);
 
       // Runner-executed runs stay queued until a machine claims them.
@@ -99,20 +99,20 @@ export function runRoutes(ctx: AppContext) {
       if (!previous.cliSessionId) return c.json({ error: "this agent did not record a session, so it cannot be continued; start a new one instead" }, 400);
       if (!TERMINAL.has(previous.status)) return c.json({ error: "the agent is still working" }, 409);
       // Same rule as starting a run: not on a card that has already finished.
-      const [owner] = await db(c, ctx).select().from(features).where(eq(features.id, previous.featureId));
+      const [owner] = await db(c, ctx).select().from(sessions).where(eq(sessions.id, previous.sessionId));
       const moved = owner ? moveRefusal(owner) : null;
       if (moved) return c.json(moved, 409);
       if (owner && (owner.status === "done" || owner.status === "cancelled")) {
-        return c.json({ error: `feature is ${owner.status}; reopen it first` }, 409);
+        return c.json({ error: `session is ${owner.status}; reopen it first` }, 409);
       }
       if (owner && !(await projectHasRepositories(db(c, ctx), owner.projectId))) {
         return c.json({ error: NO_REPOSITORIES }, 409);
       }
 
-      await releaseHeldRuns(ctx, previous.featureId);
+      await releaseHeldRuns(ctx, previous.sessionId);
       const run = await startRunIfIdle(db(c, ctx), {
         type: "pipeline" as const,
-        featureId: previous.featureId,
+        sessionId: previous.sessionId,
         stageId: previous.stageId,
         agentProfileId: previous.agentProfileId,
         prompt: c.req.valid("json").prompt,
@@ -142,8 +142,8 @@ export function runRoutes(ctx: AppContext) {
       await markCancelled(ctx, run.id);
       ctx.bus.emitBoardEvent({
         type: "run_updated",
-        projectId: found.feature.projectId,
-        featureId: found.feature.id,
+        projectId: found.session.projectId,
+        sessionId: found.session.id,
         runId: run.id,
         status: "cancelled",
       });
@@ -239,10 +239,10 @@ export function runRoutes(ctx: AppContext) {
         .from(sandboxes)
         .where(eq(sandboxes.id, run.sandboxId ?? ""))
         .limit(1);
-      const [feature] = await db(c, ctx).select().from(features).where(eq(features.id, run.featureId));
-      const moved = feature ? moveRefusal(feature) : null;
+      const [session] = await db(c, ctx).select().from(sessions).where(eq(sessions.id, run.sessionId));
+      const moved = session ? moveRefusal(session) : null;
       if (moved) return c.json(moved, 409);
-      const externalId = sandbox?.externalId ?? (feature ? `bento-${feature.id}` : "");
+      const externalId = sandbox?.externalId ?? (session ? `bento-${session.id}` : "");
       if (!externalId) return c.json({ error: "no sandbox to roll back" }, 409);
 
       let driver: SandboxDriver;

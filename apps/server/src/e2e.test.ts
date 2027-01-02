@@ -11,10 +11,10 @@ import {
   createDb,
   createPool,
   agentProfiles,
-  featureMessages,
-  featureEvents,
-  featurePullRequests,
-  features,
+  sessionMessages,
+  sessionEvents,
+  sessionPullRequests,
+  sessions,
   projectCoordinators,
   projectSessions,
   agentRuns,
@@ -41,7 +41,7 @@ import PgBoss from "pg-boss";
 import pg from "pg";
 import { createApp } from "./app.js";
 import { DiskArtifactStore } from "./artifact-store.js";
-import { publishFeatureBranches, resolvePublishBaseSha } from "./orchestrator/publish.js";
+import { publishSessionBranches, resolvePublishBaseSha } from "./orchestrator/publish.js";
 import { linkGitHubRemotes } from "./orchestrator/repo-remote.js";
 import { SecretBox } from "./secrets.js";
 import { ensureLocalUser, type AppContext } from "./context.js";
@@ -59,14 +59,14 @@ import {
 import { reapSandbox } from "./orchestrator/reap-sandbox.js";
 import { archiveIdleSessions } from "./orchestrator/session-auto-archive.js";
 import { appendRunEvent, saidEarlier } from "./orchestrator/transcript.js";
-import { defaultFeatureBranch, finishFeature } from "./orchestrator/feature-lifecycle.js";
+import { defaultSessionBranch, finishSession } from "./orchestrator/session-lifecycle.js";
 import { CARD_BUSY_DELETE, startRunIfIdle } from "./orchestrator/start-run.js";
 import { enqueueRun } from "./orchestrator/queue.js";
 import { resolveAgentEnv } from "./orchestrator/agent-env.js";
 import { gitIdentityEnv } from "./orchestrator/agent-auth.js";
 import { antigravityAdapter, claudeCodeAdapter, codexAdapter, fxAdapter, museAdapter, opencodeAdapter, getAdapter } from "@bento/agents";
 import { recoverMissedMessages } from "./orchestrator/recover-session.js";
-import { MAX_CHILDREN_PER_CARD } from "./feature-tree.js";
+import { MAX_CHILDREN_PER_CARD } from "./session-tree.js";
 import { runsInContainer } from "./routes/settings.js";
 
 const run = promisify(execFile);
@@ -146,7 +146,7 @@ before(async () => {
   app = createApp(ctx);
   const request = app.request.bind(app);
   app.request = ((input: string, init?: RequestInit) => {
-    const entered = typeof input === "string" && init?.method === "POST" ? /^\/api\/features\/([^/]+)\/advance$/.exec(input) : null;
+    const entered = typeof input === "string" && init?.method === "POST" ? /^\/api\/sessions\/([^/]+)\/advance$/.exec(input) : null;
     return entered ? enterNextStage(entered[1]!) : request(input, init);
   }) as typeof app.request;
 });
@@ -158,29 +158,29 @@ const stageAgents = new Map<string, string>();
  * Test setup only: files a card under its pipeline's next stage, and starts
  * the agent a test named for that stage through the runs route.
  */
-async function enterNextStage(featureId: string): Promise<Response> {
-  const [feature] = await ctx.db.select().from(features).where(eq(features.id, featureId));
-  if (!feature) return Response.json({ error: "not found" }, { status: 404 });
-  const lanes = await ctx.db.select().from(stages).where(eq(stages.pipelineId, feature.pipelineId)).orderBy(stages.position);
-  const at = lanes.findIndex((lane) => lane.id === feature.currentStageId);
+async function enterNextStage(sessionId: string): Promise<Response> {
+  const [session] = await ctx.db.select().from(sessions).where(eq(sessions.id, sessionId));
+  if (!session) return Response.json({ error: "not found" }, { status: 404 });
+  const lanes = await ctx.db.select().from(stages).where(eq(stages.pipelineId, session.pipelineId)).orderBy(stages.position);
+  const at = lanes.findIndex((lane) => lane.id === session.currentStageId);
   const next = lanes[at + 1];
   if (!next) {
-    await finishFeature(ctx, featureId, ctx.userId!);
+    await finishSession(ctx, sessionId, ctx.userId!);
   } else {
     await ctx.db
-      .update(features)
-      .set({ currentStageId: next.id, status: "active", branchName: feature.branchName ?? defaultFeatureBranch(feature) })
-      .where(eq(features.id, featureId));
+      .update(sessions)
+      .set({ currentStageId: next.id, status: "active", branchName: session.branchName ?? defaultSessionBranch(session) })
+      .where(eq(sessions.id, sessionId));
     const agent = stageAgents.get(next.id);
     if (agent) {
       await app.request("/api/runs", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ featureId, agentProfileId: agent, stageId: next.id }),
+        body: JSON.stringify({ sessionId, agentProfileId: agent, stageId: next.id }),
       });
     }
   }
-  const [after] = await ctx.db.select().from(features).where(eq(features.id, featureId));
+  const [after] = await ctx.db.select().from(sessions).where(eq(sessions.id, sessionId));
   return Response.json(after);
 }
 
@@ -212,40 +212,40 @@ async function waitForRun(runId: string, timeoutMs = 60_000): Promise<string> {
   throw new Error(`run ${runId} did not finish within ${timeoutMs}ms`);
 }
 
-async function waitForFeatureStatus(featureId: string, expected: string[], timeoutMs = 60_000) {
+async function waitForSessionStatus(sessionId: string, expected: string[], timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs;
   let last: { status: string; currentStageId: string | null } | null = null;
   while (Date.now() < deadline) {
     last = await json<{ status: string; currentStageId: string | null }>(
-      await app.request(`/api/features/${featureId}`),
+      await app.request(`/api/sessions/${sessionId}`),
     );
     if (expected.includes(last.status)) return last;
     await new Promise((r) => setTimeout(r, 250));
   }
-  throw new Error(`feature ${featureId} stayed ${last?.status} instead of ${expected.join("|")}`);
+  throw new Error(`session ${sessionId} stayed ${last?.status} instead of ${expected.join("|")}`);
 }
 
 /** Status is no signal: a card is already "active" on the stage it is leaving. */
-async function waitForStage(featureId: string, stageId: string, timeoutMs = 60_000) {
+async function waitForStage(sessionId: string, stageId: string, timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs;
   let last: { status: string; currentStageId: string | null } | null = null;
   while (Date.now() < deadline) {
     last = await json<{ status: string; currentStageId: string | null }>(
-      await app.request(`/api/features/${featureId}`),
+      await app.request(`/api/sessions/${sessionId}`),
     );
     if (last.currentStageId === stageId) return last;
     await new Promise((r) => setTimeout(r, 250));
   }
-  throw new Error(`feature ${featureId} stopped at stage ${last?.currentStageId} (status ${last?.status})`);
+  throw new Error(`session ${sessionId} stopped at stage ${last?.currentStageId} (status ${last?.status})`);
 }
 
 /** Returns the last trigger seen on timeout, so a regression fails on the real value. */
-async function waitForLastTransition(featureId: string, expected: string, timeoutMs = 30_000) {
+async function waitForLastTransition(sessionId: string, expected: string, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   let last: string | undefined;
   while (Date.now() < deadline) {
     const transitions = await json<{ trigger: string; toStageId: string }[]>(
-      await app.request(`/api/features/${featureId}/transitions`),
+      await app.request(`/api/sessions/${sessionId}/transitions`),
     );
     last = transitions.at(-1)?.trigger;
     if (last === expected) return last;
@@ -269,9 +269,9 @@ async function setupProject(name: string) {
   return { project, stages: pipeline.stages };
 }
 
-async function createFeature(projectId: string, title: string) {
+async function createSession(projectId: string, title: string) {
   return json<{ id: string }>(
-    await app.request("/api/features", {
+    await app.request("/api/sessions", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ projectId, title, description: "e2e" }),
@@ -371,7 +371,7 @@ test("a saved GitHub token lets local mode publish", async () => {
 /** The sharing path needs a real login on the machine and is verified live. */
 test("a run without credentials says so in the transcript", { timeout: 90_000 }, async () => {
   const { project, stages: projectStages } = await setupProject("No key");
-  const feature = await createFeature(project.id, "Needs a key");
+  const session = await createSession(project.id, "Needs a key");
   const claude = await json<{ id: string }>(
     await app.request("/api/profiles", {
       method: "POST",
@@ -380,13 +380,13 @@ test("a run without credentials says so in the transcript", { timeout: 90_000 },
     }),
   );
   await patchStage(projectStages[0]!.id, { defaultAgentProfileId: claude.id });
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
 
   const deadline = Date.now() + 30_000;
   let failed: { status: string; error: string | null } | undefined;
   while (Date.now() < deadline) {
     const { runs } = await json<{ runs: { status: string; error: string | null }[] }>(
-      await app.request(`/api/features/${feature.id}`),
+      await app.request(`/api/sessions/${session.id}`),
     );
     failed = runs[0];
     if (failed && failed.status === "failed") break;
@@ -396,16 +396,16 @@ test("a run without credentials says so in the transcript", { timeout: 90_000 },
   assert.match(failed?.error ?? "", /No ANTHROPIC_API_KEY is configured/);
   assert.match(failed?.error ?? "", /Save it in Settings/, "the message points at a door local mode actually has");
 
-  const { runs } = await json<{ runs: { id: string }[] }>(await app.request(`/api/features/${feature.id}`));
+  const { runs } = await json<{ runs: { id: string }[] }>(await app.request(`/api/sessions/${session.id}`));
   const transcript = await (await app.request(`/api/runs/${runs[0]!.id}/transcript`)).text();
   assert.match(transcript, /system> No ANTHROPIC_API_KEY/, "the reason is in the transcript, not a column nobody renders");
 });
 
 test("a card's committed changes and artifacts can be read back", async () => {
   const { project } = await setupProject("Changes read-back");
-  const feature = await createFeature(project.id, "Readable changes");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
-  const { branchName } = await json<{ branchName: string }>(await app.request(`/api/features/${feature.id}`));
+  const session = await createSession(project.id, "Readable changes");
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
+  const { branchName } = await json<{ branchName: string }>(await app.request(`/api/sessions/${session.id}`));
   assert.ok(branchName, "advancing assigns the branch");
 
   await run("git", ["-C", repoDir, "checkout", "-qb", branchName]);
@@ -427,7 +427,7 @@ test("a card's committed changes and artifacts can be read back", async () => {
       diff: string;
       artifacts: { path: string; content: string }[];
     }[];
-  }>(await app.request(`/api/features/${feature.id}/changes`));
+  }>(await app.request(`/api/sessions/${session.id}/changes`));
   assert.equal(changes.repositories.length, 1);
   const repo = changes.repositories[0]!;
   assert.ok(repo.files.some((f) => f.path === "sites.ts"), "the changed file is listed");
@@ -436,16 +436,16 @@ test("a card's committed changes and artifacts can be read back", async () => {
   assert.match(repo.artifacts[0]?.content ?? "", /Ship it/, "the write-up is readable in full");
 
   // A view's Open reads one file, by whichever path the agent wrote for it.
-  const file = (asked: string) => app.request(`/api/features/${feature.id}/file?path=${encodeURIComponent(asked)}`);
+  const file = (asked: string) => app.request(`/api/sessions/${session.id}/file?path=${encodeURIComponent(asked)}`);
   for (const asked of ["sites.ts", `${repo.name}/sites.ts`, `/workspace/${repo.name}/sites.ts`, "./sites.ts"]) {
     const read = await json<{ repository: string; path: string; text: string; hostPath: string | null }>(await file(asked));
     assert.deepEqual(read, { repository: repo.name, path: "sites.ts", text: "export const sites = [];\n", hostPath: null }, asked);
   }
   assert.equal((await file("committed-link.txt")).status, 404, "a committed link is not a file");
   // A view's Image reads a picture the same way, and only a picture.
-  const image = (asked: string) => app.request(`/api/features/${feature.id}/image?path=${encodeURIComponent(asked)}`);
+  const image = (asked: string) => app.request(`/api/sessions/${session.id}/image?path=${encodeURIComponent(asked)}`);
   const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
-  const pictures = ctx.worktrees.worktreePath(feature.id, repo.name);
+  const pictures = ctx.worktrees.worktreePath(session.id, repo.name);
   await mkdir(pictures, { recursive: true });
   await writeFile(path.join(pictures, "shot.png"), png);
   await writeFile(path.join(pictures, "page.png"), "<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>");
@@ -456,10 +456,10 @@ test("a card's committed changes and artifacts can be read back", async () => {
   assert.equal(shot.headers.get("content-security-policy"), "sandbox");
   assert.deepEqual(Buffer.from(await shot.arrayBuffer()), png);
   for (const asked of ["page.png", "sites.ts", "../shot.png", "missing.png"]) assert.equal((await image(asked)).status, 404, asked);
-  assert.equal((await app.request("/api/features/00000000-0000-4000-8000-000000000000/image?path=shot.png")).status, 404);
+  assert.equal((await app.request("/api/sessions/00000000-0000-4000-8000-000000000000/image?path=shot.png")).status, 404);
   await rm(pictures, { recursive: true, force: true });
   // The checkout wins over the branch while there is one, and a link out of it is not followed.
-  const checkout = ctx.worktrees.worktreePath(feature.id, repo.name);
+  const checkout = ctx.worktrees.worktreePath(session.id, repo.name);
   await mkdir(checkout, { recursive: true });
   await writeFile(path.join(checkout, "sites.ts"), "uncommitted\n");
   await symlink("/etc/hostname", path.join(checkout, "outside.txt"));
@@ -470,7 +470,7 @@ test("a card's committed changes and artifacts can be read back", async () => {
   for (const asked of ["outside.txt", "blob.bin", "../sites.ts", "/etc/hostname", "docs", "missing.ts", ""]) {
     assert.equal((await file(asked)).status, 404, asked);
   }
-  assert.equal((await app.request("/api/features/00000000-0000-4000-8000-000000000000/file?path=sites.ts")).status, 404);
+  assert.equal((await app.request("/api/sessions/00000000-0000-4000-8000-000000000000/file?path=sites.ts")).status, 404);
   assert.equal((await file("docs/bento/product-investigation.md")).status, 404, "a file the checkout lacks is not read from the branch");
   // A sandbox can replace its checkout with a link to anywhere on this machine.
   await rm(checkout, { recursive: true, force: true });
@@ -484,20 +484,20 @@ test("a card's committed changes and artifacts can be read back", async () => {
 /** Real capture, store and routes, with headers that keep agent bytes inert. */
 test("a run's artifacts are captured, listed, and served safely", { timeout: 90_000 }, async () => {
   const { project } = await setupProject("Artifact capture");
-  const feature = await createFeature(project.id, "Artifact card");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  const session = await createSession(project.id, "Artifact card");
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   const profile = await fakeProfile("artifact-fake");
   const run = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id, prompt: "make ARTIFACT files" }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id, prompt: "make ARTIFACT files" }),
     }),
   );
   assert.equal(await waitForRun(run.id), "succeeded");
 
   const listed = await json<{ id: string; path: string; kind: string; mime: string; size: number }[]>(
-    await app.request(`/api/features/${feature.id}/artifacts`),
+    await app.request(`/api/sessions/${session.id}/artifacts`),
   );
   const plan = listed.find((a) => a.path === "artifacts/fake-plan.md");
   const shot = listed.find((a) => a.path === "artifacts/fake-shot.png");
@@ -509,7 +509,7 @@ test("a run's artifacts are captured, listed, and served safely", { timeout: 90_
   const boards = await ctx.db
     .select({ type: runArtifacts.type })
     .from(runArtifacts)
-    .where(eq(runArtifacts.featureId, feature.id));
+    .where(eq(runArtifacts.sessionId, session.id));
   assert.ok(boards.length >= 2);
   assert.ok(boards.every((row) => row.type === "pipeline"), "a card's artifacts are the pipeline's, said outright");
 
@@ -527,7 +527,7 @@ test("a run's artifacts are captured, listed, and served safely", { timeout: 90_
 
   // Captured files leave the workspace, or the next run would capture them
   // again.
-  const leftBehind = await readdir(path.join(ctx.worktrees.workspacePath(feature.id), "artifacts")).catch(
+  const leftBehind = await readdir(path.join(ctx.worktrees.workspacePath(session.id), "artifacts")).catch(
     () => [] as string[],
   );
   assert.deepEqual(leftBehind, [], "captured files are removed from the artifacts directory");
@@ -544,10 +544,10 @@ test("a session starts an agent without a stage and stays in the backlog", { tim
 
   const res = await start("Where does the login flow live?\nJust explain it.");
   assert.equal(res.status, 201, await res.clone().text());
-  const first = (await res.json()) as { featureId: string; run: { id: string; agentProfileId: string } };
+  const first = (await res.json()) as { sessionId: string; run: { id: string; agentProfileId: string } };
   assert.equal(await waitForRun(first.run.id), "succeeded");
 
-  const [card] = await ctx.db.select().from(features).where(eq(features.id, first.featureId));
+  const [card] = await ctx.db.select().from(sessions).where(eq(sessions.id, first.sessionId));
   assert.ok(card);
   assert.equal(card.currentStageId, null, "a session never enters a stage on its own");
   assert.equal(card.status, "backlog");
@@ -555,7 +555,7 @@ test("a session starts an agent without a stage and stays in the backlog", { tim
   assert.match(card.description, /Just explain it\./);
   assert.ok(card.branchName, "the session has a branch of its own from the start");
 
-  const transitions = await json<unknown[]>(await app.request(`/api/features/${first.featureId}/transitions`));
+  const transitions = await json<unknown[]>(await app.request(`/api/sessions/${first.sessionId}/transitions`));
   assert.deepEqual(transitions, []);
 
   // The same harness and model pair reuses the agent profile.
@@ -564,12 +564,12 @@ test("a session starts an agent without a stage and stays in the backlog", { tim
   assert.equal(profile?.model, "fake-session-1");
   const again = await start("And the logout flow?");
   assert.equal(again.status, 201);
-  const second = (await again.json()) as { featureId: string; run: { id: string; agentProfileId: string } };
+  const second = (await again.json()) as { sessionId: string; run: { id: string; agentProfileId: string } };
   assert.equal(second.run.agentProfileId, first.run.agentProfileId);
-  assert.notEqual(second.featureId, first.featureId, "every session is its own conversation");
+  assert.notEqual(second.sessionId, first.sessionId, "every session is its own conversation");
   assert.equal(await waitForRun(second.run.id), "succeeded");
 
-  const followUp = await app.request(`/api/features/${first.featureId}/message`, {
+  const followUp = await app.request(`/api/sessions/${first.sessionId}/message`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ text: "Thanks, one more question" }),
@@ -578,34 +578,34 @@ test("a session starts an agent without a stage and stays in the backlog", { tim
   const resumed = (await followUp.json()) as { run: { id: string; agentProfileId: string } };
   assert.equal(resumed.run.agentProfileId, first.run.agentProfileId);
   assert.equal(await waitForRun(resumed.run.id), "succeeded");
-  const [after] = await ctx.db.select().from(features).where(eq(features.id, first.featureId));
+  const [after] = await ctx.db.select().from(sessions).where(eq(sessions.id, first.sessionId));
   assert.equal(after?.currentStageId, null);
 
-  const listed = await json<{ sessions: { featureId: string }[] }>(
+  const listed = await json<{ sessions: { sessionId: string }[] }>(
     await app.request(`/api/projects/${project.id}/sessions`),
   );
   assert.deepEqual(
-    new Set(listed.sessions.map((s) => s.featureId)),
-    new Set([first.featureId, second.featureId]),
+    new Set(listed.sessions.map((s) => s.sessionId)),
+    new Set([first.sessionId, second.sessionId]),
   );
 
   const sessionIds = async (query = "") =>
-    (await json<{ sessions: { featureId: string }[] }>(await app.request(`/api/projects/${project.id}/sessions${query}`))).sessions.map(
-      (s) => s.featureId,
+    (await json<{ sessions: { sessionId: string }[] }>(await app.request(`/api/projects/${project.id}/sessions${query}`))).sessions.map(
+      (s) => s.sessionId,
     );
-  const archived = await app.request(`/api/features/${first.featureId}/archive`, { method: "POST" });
+  const archived = await app.request(`/api/sessions/${first.sessionId}/archive`, { method: "POST" });
   assert.equal(archived.status, 200, await archived.clone().text());
-  assert.deepEqual(await sessionIds(), [second.featureId], "an archived session leaves the list");
+  assert.deepEqual(await sessionIds(), [second.sessionId], "an archived session leaves the list");
   const archivedCount = async () =>
     (await json<{ archivedCount: number }>(await app.request(`/api/projects/${project.id}/sessions`))).archivedCount;
   assert.equal(await archivedCount(), 1);
-  assert.deepEqual(await sessionIds("?archived=true"), [first.featureId]);
-  assert.deepEqual(await sessionIds("?archived=true&q=LOGIN%20flow"), [first.featureId], "search is by title, any case");
+  assert.deepEqual(await sessionIds("?archived=true"), [first.sessionId]);
+  assert.deepEqual(await sessionIds("?archived=true&q=LOGIN%20flow"), [first.sessionId], "search is by title, any case");
   assert.deepEqual(await sessionIds("?archived=true&q=logout"), []);
   assert.deepEqual(await sessionIds("?archived=true&q=%25"), [], "a wildcard is matched literally");
-  const restored = await app.request(`/api/features/${first.featureId}/unarchive`, { method: "POST" });
+  const restored = await app.request(`/api/sessions/${first.sessionId}/unarchive`, { method: "POST" });
   assert.equal(restored.status, 200);
-  assert.deepEqual(new Set(await sessionIds()), new Set([first.featureId, second.featureId]));
+  assert.deepEqual(new Set(await sessionIds()), new Set([first.sessionId, second.sessionId]));
   assert.deepEqual(await sessionIds("?archived=true"), []);
   assert.equal(await archivedCount(), 0);
 
@@ -619,10 +619,10 @@ test("a session starts an agent without a stage and stays in the backlog", { tim
 
 test("the first message on a session nobody started starts the project's latest agent on it", { timeout: 90_000 }, async () => {
   const { project } = await setupProject("Filed by Linear");
-  const filed = await createFeature(project.id, "Login loops");
-  await ctx.db.update(features).set({ description: "Sign in twice to see it." }).where(eq(features.id, filed.id));
+  const filed = await createSession(project.id, "Login loops");
+  await ctx.db.update(sessions).set({ description: "Sign in twice to see it." }).where(eq(sessions.id, filed.id));
   const message = (text: string) =>
-    app.request(`/api/features/${filed.id}/message`, {
+    app.request(`/api/sessions/${filed.id}/message`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ text }),
@@ -631,9 +631,9 @@ test("the first message on a session nobody started starts the project's latest 
   const nobody = await message("Please fix this");
   assert.equal(nobody.status, 400, "no agent has worked in the project, so none can be chosen");
   assert.match(((await nobody.json()) as { error: string }).error, /No agent has worked in this project yet/);
-  await ctx.db.update(features).set({ status: "done" }).where(eq(features.id, filed.id));
+  await ctx.db.update(sessions).set({ status: "done" }).where(eq(sessions.id, filed.id));
   assert.equal((await message("Please fix this")).status, 400);
-  const [closed] = await ctx.db.select({ status: features.status }).from(features).where(eq(features.id, filed.id));
+  const [closed] = await ctx.db.select({ status: sessions.status }).from(sessions).where(eq(sessions.id, filed.id));
   assert.equal(closed?.status, "done", "a refused message does not reopen it");
 
   const started = await app.request(`/api/projects/${project.id}/sessions`, {
@@ -652,7 +652,7 @@ test("the first message on a session nobody started starts the project's latest 
   const [row] = await ctx.db.select().from(agentRuns).where(eq(agentRuns.id, run.id));
   assert.equal(row?.prompt, "Login loops\n\nSign in twice to see it.\n\nPlease fix this", "the agent is told what was filed");
   assert.equal(row?.shownPrompt, "Please fix this", "the conversation opens with what the person wrote");
-  const [card] = await ctx.db.select().from(features).where(eq(features.id, filed.id));
+  const [card] = await ctx.db.select().from(sessions).where(eq(sessions.id, filed.id));
   assert.ok(card?.branchName, "its work can be published");
   assert.equal(card?.status, "active", "a message that was taken reopened it");
 
@@ -661,19 +661,19 @@ test("the first message on a session nobody started starts the project's latest 
   const history = await compactedConversation(ctx.db, filed.id);
   assert.match(history, /^This session was filed as:\nLogin loops\n\nSign in twice to see it\.\n\nyou: Please fix this/, "an agent without the CLI session still has the issue");
   const [otherRun] = await ctx.db.select().from(agentRuns).where(eq(agentRuns.id, other.id));
-  assert.doesNotMatch(await compactedConversation(ctx.db, otherRun!.featureId!), /filed as/, "a session's own first message is not repeated");
+  assert.doesNotMatch(await compactedConversation(ctx.db, otherRun!.sessionId!), /filed as/, "a session's own first message is not repeated");
 });
 
 test("a message sent while an agent works is delivered whatever lane the session is in", async () => {
   const { project, stages: lanes } = await setupProject("Old lane");
-  const feature = await createFeature(project.id, "Moved after its first lane");
+  const session = await createSession(project.id, "Moved after its first lane");
   const profile = await fakeProfile("old-lane-fake");
-  await ctx.db.update(features).set({ currentStageId: lanes[1]!.id, boardStageId: lanes[0]!.id }).where(eq(features.id, feature.id));
+  await ctx.db.update(sessions).set({ currentStageId: lanes[1]!.id, boardStageId: lanes[0]!.id }).where(eq(sessions.id, session.id));
   const [run] = await ctx.db.insert(agentRuns).values({
-    type: "pipeline", featureId: feature.id, stageId: lanes[0]!.id, agentProfileId: profile.id,
+    type: "pipeline", sessionId: session.id, stageId: lanes[0]!.id, agentProfileId: profile.id,
     prompt: "work", status: "succeeded", executor: "runner", endedAt: new Date(),
   }).returning();
-  await ctx.db.insert(featureMessages).values({ featureId: feature.id, text: "old lane follow up" });
+  await ctx.db.insert(sessionMessages).values({ sessionId: session.id, text: "old lane follow up" });
   await deliverQueuedMessage(ctx, run!.id);
   const next = await ctx.db.select().from(agentRuns).where(eq(agentRuns.prompt, "old lane follow up"));
   assert.equal(next.length, 1);
@@ -688,12 +688,12 @@ test("idle sessions follow the project's archive window and can be restored", as
   const ago = (days: number) => new Date(now.getTime() - days * 86_400_000);
   const old = ago(31);
   const session = async (title: string, options: {
-    projectId?: string; card?: Partial<typeof features.$inferInsert>; run?: Partial<typeof agentRuns.$inferInsert>;
+    projectId?: string; card?: Partial<typeof sessions.$inferInsert>; run?: Partial<typeof agentRuns.$inferInsert>;
   } = {}) => {
-    const card = await createFeature(options.projectId ?? project.id, title);
-    await ctx.db.update(features).set({ updatedAt: old, ...options.card }).where(eq(features.id, card.id));
+    const card = await createSession(options.projectId ?? project.id, title);
+    await ctx.db.update(sessions).set({ updatedAt: old, ...options.card }).where(eq(sessions.id, card.id));
     await ctx.db.insert(agentRuns).values({
-      type: "pipeline", featureId: card.id, agentProfileId: profile.id, prompt: "fixture",
+      type: "pipeline", sessionId: card.id, agentProfileId: profile.id, prompt: "fixture",
       stageId: (options.projectId === disabled.id ? disabledStages : projectStages)[0]!.id,
       status: "succeeded", executor: "runner", queuedAt: old, endedAt: old, ...options.run,
     });
@@ -706,14 +706,14 @@ test("idle sessions follow the project's archive window and can be restored", as
   const pending = await session("Has a pending message");
   // Later recovery tests sweep the shared database for pending replies.
   t.after(async () => {
-    await ctx.db.delete(featureMessages).where(eq(featureMessages.featureId, pending));
+    await ctx.db.delete(sessionMessages).where(eq(sessionMessages.sessionId, pending));
   });
-  await ctx.db.insert(featureMessages).values({ featureId: pending, text: "Still waiting", status: "queued", createdAt: old });
+  await ctx.db.insert(sessionMessages).values({ sessionId: pending, text: "Still waiting", status: "queued", createdAt: old });
   const messaged = await session("Recent message");
-  await ctx.db.insert(featureMessages).values({ featureId: messaged, text: "Recently delivered", status: "delivered", createdAt: ago(1) });
+  await ctx.db.insert(sessionMessages).values({ sessionId: messaged, text: "Recently delivered", status: "delivered", createdAt: ago(1) });
   await session("Workstream", { card: { kind: "coordinator" } });
-  const unstarted = await createFeature(project.id, "Imported and never started");
-  await ctx.db.update(features).set({ updatedAt: old }).where(eq(features.id, unstarted.id));
+  const unstarted = await createSession(project.id, "Imported and never started");
+  await ctx.db.update(sessions).set({ updatedAt: old }).where(eq(sessions.id, unstarted.id));
   const alreadyArchived = await session("Manually archived", { card: { archivedAt: old } });
   const optOut = await session("Idle but opted out", { projectId: disabled.id });
 
@@ -725,12 +725,12 @@ test("idle sessions follow the project's archive window and can be restored", as
   assert.equal((await json<{ sessionAutoArchiveDays: number }>(await app.request(url(project.id)))).sessionAutoArchiveDays, 30);
   for (const invalid of [-1, 2.5, 3651]) assert.equal((await setting(project.id, invalid)).status, 400);
   assert.equal((await json<{ sessionAutoArchiveDays: number }>(await setting(disabled.id, 0))).sessionAutoArchiveDays, 0);
-  const archivedIds = async (id: string) => new Set((await json<{ sessions: { featureId: string }[] }>(
+  const archivedIds = async (id: string) => new Set((await json<{ sessions: { sessionId: string }[] }>(
     await app.request(`${url(id)}/sessions?archived=true`),
-  )).sessions.map(({ featureId }) => featureId));
+  )).sessions.map(({ sessionId }) => sessionId));
   const events: string[] = [];
   const unsubscribe = ctx.bus.onBoardEvent(project.id, (event) => {
-    if (event.type === "feature_updated") events.push(event.featureId);
+    if (event.type === "session_updated") events.push(event.sessionId);
   });
   try {
     await archiveIdleSessions(ctx, now);
@@ -741,7 +741,7 @@ test("idle sessions follow the project's archive window and can be restored", as
   } finally {
     unsubscribe();
   }
-  assert.equal((await app.request(`/api/features/${stale}/unarchive`, { method: "POST" })).status, 200);
+  assert.equal((await app.request(`/api/sessions/${stale}/unarchive`, { method: "POST" })).status, 200);
   await setting(project.id, 7);
   await setting(disabled.id, 7);
   await archiveIdleSessions(ctx, now);
@@ -787,9 +787,9 @@ test("a project started with a new repository runs an agent in it", { timeout: 9
     body: JSON.stringify({ cli: "fake", model: "fake-session-1", prompt: "Start a new app here" }),
   });
   assert.equal(started.status, 201, await started.clone().text());
-  const { featureId, run: firstRun } = (await started.json()) as { featureId: string; run: { id: string } };
+  const { sessionId, run: firstRun } = (await started.json()) as { sessionId: string; run: { id: string } };
   assert.equal(await waitForRun(firstRun.id), "succeeded");
-  const [card] = await ctx.db.select().from(features).where(eq(features.id, featureId));
+  const [card] = await ctx.db.select().from(sessions).where(eq(sessions.id, sessionId));
   const { stdout } = await run("git", ["-C", project.localPath, "rev-list", "--count", `main..${card!.branchName}`]);
   assert.ok(Number(stdout.trim()) >= 1, "the agent's commit is on the session's branch");
 });
@@ -810,9 +810,9 @@ test("files sent with a session's first message reach its workspace and its prom
   const { run } = (await res.json()) as { run: { id: string } };
   assert.equal(await waitForRun(run.id), "succeeded");
 
-  const [row] = await ctx.db.select({ inputFiles: agentRuns.inputFiles, featureId: agentRuns.featureId }).from(agentRuns).where(eq(agentRuns.id, run.id));
+  const [row] = await ctx.db.select({ inputFiles: agentRuns.inputFiles, sessionId: agentRuns.sessionId }).from(agentRuns).where(eq(agentRuns.id, run.id));
   assert.equal(row?.inputFiles, null, "placed files are no longer waiting");
-  const workspace = ctx.worktrees.workspacePath(row!.featureId!);
+  const workspace = ctx.worktrees.workspacePath(row!.sessionId!);
   const inputs = (await readdir(workspace)).filter((name) => name.startsWith(".bento-input-"));
   assert.equal(inputs.length, 1, "the files are in one folder of the workspace");
   assert.equal(await readFile(path.join(workspace, inputs[0]!, "1-notes_one.txt"), "utf8"), "attached bytes");
@@ -826,11 +826,11 @@ test("files attached to a follow-up message wait for a run when the session has 
     body: JSON.stringify({ cli: "fake", model: "fake-session-followup", prompt: "First turn" }),
   });
   assert.equal(started.status, 201, await started.clone().text());
-  const { featureId, run: first } = (await started.json()) as { featureId: string; run: { id: string } };
+  const { sessionId, run: first } = (await started.json()) as { sessionId: string; run: { id: string } };
   assert.equal(await waitForRun(first.id), "succeeded");
-  await ctx.db.update(sandboxes).set({ status: "destroyed" }).where(eq(sandboxes.featureId, featureId));
+  await ctx.db.update(sandboxes).set({ status: "destroyed" }).where(eq(sandboxes.sessionId, sessionId));
 
-  const res = await app.request(`/api/features/${featureId}/message`, {
+  const res = await app.request(`/api/sessions/${sessionId}/message`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -843,12 +843,12 @@ test("files attached to a follow-up message wait for a run when the session has 
   assert.equal(await waitForRun(run.id), "succeeded");
 
   const [message] = await ctx.db
-    .select({ inputFiles: featureMessages.inputFiles, status: featureMessages.status })
-    .from(featureMessages)
-    .where(eq(featureMessages.featureId, featureId));
+    .select({ inputFiles: sessionMessages.inputFiles, status: sessionMessages.status })
+    .from(sessionMessages)
+    .where(eq(sessionMessages.sessionId, sessionId));
   assert.equal(message?.status, "delivered");
   assert.equal(message?.inputFiles, null, "the stashed files are no longer waiting");
-  const workspace = ctx.worktrees.workspacePath(featureId);
+  const workspace = ctx.worktrees.workspacePath(sessionId);
   const inputs = (await readdir(workspace)).filter((name) => name.startsWith(".bento-input-"));
   assert.equal(inputs.length, 1, "the files are in one folder of the new workspace");
   assert.equal(await readFile(path.join(workspace, inputs[0]!, "1-shot.png"), "utf8"), "fake png");
@@ -859,12 +859,12 @@ test("files attached to a follow-up message wait for a run when the session has 
 
 test("files attached while a session's run has no workspace yet wait for the next run", { timeout: 90_000 }, async () => {
   const { project, stages } = await setupProject("Session queued files");
-  const feature = await createFeature(project.id, "Queued with a file");
+  const session = await createSession(project.id, "Queued with a file");
   const profile = await fakeProfile("queued-files-fake");
-  await ctx.db.update(features).set({ currentStageId: stages[0]!.id }).where(eq(features.id, feature.id));
+  await ctx.db.update(sessions).set({ currentStageId: stages[0]!.id }).where(eq(sessions.id, session.id));
   const [first] = await ctx.db.insert(agentRuns).values({
     type: "pipeline",
-    featureId: feature.id,
+    sessionId: session.id,
     stageId: stages[0]!.id,
     agentProfileId: profile.id,
     prompt: "work",
@@ -872,7 +872,7 @@ test("files attached while a session's run has no workspace yet wait for the nex
     executor: "server",
   }).returning();
 
-  const res = await app.request(`/api/features/${feature.id}/message`, {
+  const res = await app.request(`/api/sessions/${session.id}/message`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -888,14 +888,14 @@ test("files attached while a session's run has no workspace yet wait for the nex
   let follow: { id: string } | undefined;
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline && !follow) {
-    const { runs } = await json<{ runs: { id: string }[] }>(await app.request(`/api/features/${feature.id}`));
+    const { runs } = await json<{ runs: { id: string }[] }>(await app.request(`/api/sessions/${session.id}`));
     follow = runs.find((r) => r.id !== first!.id);
     if (!follow) await new Promise((resolve) => setTimeout(resolve, 250));
   }
   assert.ok(follow, "the queued message starts its own run");
   assert.equal(await waitForRun(follow.id), "succeeded");
 
-  const workspace = ctx.worktrees.workspacePath(feature.id);
+  const workspace = ctx.worktrees.workspacePath(session.id);
   const inputs = (await readdir(workspace)).filter((name) => name.startsWith(".bento-input-"));
   assert.equal(inputs.length, 1);
   assert.equal(await readFile(path.join(workspace, inputs[0]!, "1-notes.txt"), "utf8"), "queued bytes");
@@ -905,12 +905,12 @@ test("files attached while a session's run has no workspace yet wait for the nex
 
 test("files attached before a live session starts reach its parked message", { timeout: 90_000 }, async () => {
   const { project, stages } = await setupProject("Live parked files");
-  const feature = await createFeature(project.id, "Live with a file");
+  const session = await createSession(project.id, "Live with a file");
   const profile = await fakeProfile("live-parked-files-fake");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   const [first] = await ctx.db.insert(agentRuns).values({
     type: "pipeline",
-    featureId: feature.id,
+    sessionId: session.id,
     stageId: stages[0]!.id,
     agentProfileId: profile.id,
     prompt: "LIVE hello",
@@ -918,7 +918,7 @@ test("files attached before a live session starts reach its parked message", { t
     executor: "server",
   }).returning();
 
-  const res = await app.request(`/api/features/${feature.id}/message`, {
+  const res = await app.request(`/api/sessions/${session.id}/message`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -934,7 +934,7 @@ test("files attached before a live session starts reach its parked message", { t
   const transcript = await (await app.request(`/api/runs/${first!.id}/transcript`)).text();
   assert.match(transcript, /Attached files in your workspace/);
   assert.match(transcript, /1-shot\.png/);
-  const workspace = ctx.worktrees.workspacePath(feature.id);
+  const workspace = ctx.worktrees.workspacePath(session.id);
   const inputs = (await readdir(workspace)).filter((name) => name.startsWith(".bento-input-"));
   assert.equal(inputs.length, 1);
   assert.equal(await readFile(path.join(workspace, inputs[0]!, "1-shot.png"), "utf8"), "live png");
@@ -942,12 +942,12 @@ test("files attached before a live session starts reach its parked message", { t
 
 test("GET /api/projects/:id/artifacts aggregates pipeline cards without leaking content", async () => {
   const { project, stages: projectStages } = await setupProject("Artifact aggregate");
-  const older = await createFeature(project.id, "Older card");
-  const newer = await createFeature(project.id, "Newer card");
+  const older = await createSession(project.id, "Older card");
+  const newer = await createSession(project.id, "Newer card");
   const profile = await fakeProfile("aggregate-fake");
   const [runOld, runNew] = await ctx.db.insert(agentRuns).values(
-    [older, newer].map((feature) => ({
-      type: "pipeline" as const, featureId: feature.id, stageId: projectStages[0]!.id,
+    [older, newer].map((session) => ({
+      type: "pipeline" as const, sessionId: session.id, stageId: projectStages[0]!.id,
       agentProfileId: profile.id, prompt: "", status: "succeeded" as const, executor: "server" as const,
     })),
   ).returning();
@@ -957,7 +957,7 @@ test("GET /api/projects/:id/artifacts aggregates pipeline cards without leaking 
     {
       runId: runOld!.id,
       type: "pipeline",
-      featureId: older.id,
+      sessionId: older.id,
       stageSlug: "plan",
       stageName: "Plan",
       path: "artifacts/old.md",
@@ -970,7 +970,7 @@ test("GET /api/projects/:id/artifacts aggregates pipeline cards without leaking 
     {
       runId: runNew!.id,
       type: "pipeline",
-      featureId: newer.id,
+      sessionId: newer.id,
       stageSlug: "plan",
       stageName: "Plan",
       path: "artifacts/newest.md",
@@ -983,7 +983,7 @@ test("GET /api/projects/:id/artifacts aggregates pipeline cards without leaking 
     {
       runId: runNew!.id,
       type: "pipeline",
-      featureId: newer.id,
+      sessionId: newer.id,
       stageSlug: "plan",
       stageName: "Plan",
       path: "artifacts/diagram.mmd",
@@ -1000,7 +1000,7 @@ test("GET /api/projects/:id/artifacts aggregates pipeline cards without leaking 
 
   const listed = await json<
     {
-      featureId: string;
+      sessionId: string;
       title: string;
       artifactCount: number;
       kinds: string[];
@@ -1033,7 +1033,7 @@ test("GET /api/projects/:id/artifacts aggregates pipeline cards without leaking 
 
 test("a card's sandbox wait is measured from queueing, new first and reused after", { timeout: 90_000 }, async () => {
   const { project, stages } = await setupProject("Sandbox wait");
-  const feature = await createFeature(project.id, "Timed card");
+  const session = await createSession(project.id, "Timed card");
   const firstStage = stages[0]!;
   const profile = await fakeProfile("timed-fake");
   const readyEvents = () => analytics.events.filter((e) => e.event === SANDBOX_READY_EVENT);
@@ -1042,11 +1042,11 @@ test("a card's sandbox wait is measured from queueing, new first and reused afte
       await app.request("/api/runs", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id, prompt: "hello" }),
+        body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id, prompt: "hello" }),
       }),
     );
 
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   const before = readyEvents().length;
   const first = await startRun();
   assert.equal(await waitForRun(first.id), "succeeded");
@@ -1057,7 +1057,7 @@ test("a card's sandbox wait is measured from queueing, new first and reused afte
   assert.equal(made.userId, ctx.userId);
   assert.equal(made.properties?.run_id, first.id);
   assert.equal(made.properties?.role, "stage");
-  assert.equal(made.properties?.feature_id, feature.id);
+  assert.equal(made.properties?.feature_id, session.id);
   assert.equal(made.properties?.stage_id, firstStage.id);
   assert.equal(made.properties?.project_id, project.id);
   assert.equal(made.properties?.provider, "local-process");
@@ -1090,7 +1090,7 @@ test("a card's sandbox wait is measured from queueing, new first and reused afte
   assert.equal("sandboxExecution" in runBody, false, "native execution identity stays internal even for beta testers");
   assert.equal(runBody.sandboxProvider, "local-process", "the run route says which provider ran it");
   const card = await json<{ runs: { id: string; sandboxProvider: string | null }[] }>(
-    await app.request(`/api/features/${feature.id}`),
+    await app.request(`/api/sessions/${session.id}`),
   );
   assert.equal(card.runs.find((r) => r.id === first.id)?.sandboxProvider, "local-process", "and so does the card");
   await setLocalBeta(false);
@@ -1098,7 +1098,7 @@ test("a card's sandbox wait is measured from queueing, new first and reused afte
     const hiddenRun = await json<Record<string, unknown>>(await app.request(`/api/runs/${first.id}`));
     assert.equal("sandboxProvider" in hiddenRun, false, "the run route leaves it out");
     assert.equal("sandboxExecution" in hiddenRun, false, "nested provider identity cannot bypass the beta flag");
-    const hiddenCard = await json<{ runs: Record<string, unknown>[] }>(await app.request(`/api/features/${feature.id}`));
+    const hiddenCard = await json<{ runs: Record<string, unknown>[] }>(await app.request(`/api/sessions/${session.id}`));
     assert.ok(hiddenCard.runs.length > 0);
     assert.ok(hiddenCard.runs.every((r) => !("sandboxProvider" in r)), "and so does the card");
     assert.ok(hiddenCard.runs.every((r) => !("sandboxExecution" in r)), "card responses also hide recovery identities");
@@ -1118,39 +1118,39 @@ test("a card's sandbox wait is measured from queueing, new first and reused afte
 /** A standing note, like a tool with no MCP support, is not repeated by every follow-up. */
 test("a system note an earlier run of the card said is not said again", { timeout: 90_000 }, async () => {
   const { project } = await setupProject("Said once");
-  const feature = await createFeature(project.id, "Note once");
-  const other = await createFeature(project.id, "Another card");
-  for (const id of [feature.id, other.id]) await app.request(`/api/features/${id}/advance`, { method: "POST" });
+  const session = await createSession(project.id, "Note once");
+  const other = await createSession(project.id, "Another card");
+  for (const id of [session.id, other.id]) await app.request(`/api/sessions/${id}/advance`, { method: "POST" });
   const fake = await fakeProfile("said-once-fake");
-  const start = async (featureId: string) =>
+  const start = async (sessionId: string) =>
     json<{ id: string }>(
       await app.request("/api/runs", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ featureId, agentProfileId: fake.id, prompt: "hello" }),
+        body: JSON.stringify({ sessionId, agentProfileId: fake.id, prompt: "hello" }),
       }),
     );
   const note = "pi does not support remote MCP servers yet, so this organization's MCP servers are not attached to this agent.";
-  const card = (featureId: string) => ({ featureId, swarmId: null, swarmTaskId: null });
-  const first = await start(feature.id);
+  const card = (sessionId: string) => ({ sessionId, swarmId: null, swarmTaskId: null });
+  const first = await start(session.id);
   assert.equal(await waitForRun(first.id), "succeeded");
   await appendRunEvent(ctx, first.id, { type: "message", role: "system", text: note });
-  const second = await start(feature.id);
+  const second = await start(session.id);
   assert.equal(await waitForRun(second.id), "succeeded");
   const elsewhere = await start(other.id);
   assert.equal(await waitForRun(elsewhere.id), "succeeded");
 
-  assert.equal(await saidEarlier(ctx, second.id, card(feature.id), note), true);
-  assert.equal(await saidEarlier(ctx, first.id, card(feature.id), note), false, "a run's own line is not an earlier one");
+  assert.equal(await saidEarlier(ctx, second.id, card(session.id), note), true);
+  assert.equal(await saidEarlier(ctx, first.id, card(session.id), note), false, "a run's own line is not an earlier one");
   assert.equal(await saidEarlier(ctx, elsewhere.id, card(other.id), note), false, "another card has not heard it");
-  assert.equal(await saidEarlier(ctx, second.id, card(feature.id), "Something else."), false);
+  assert.equal(await saidEarlier(ctx, second.id, card(session.id), "Something else."), false);
 });
 
 test("a run whose sandbox never came up records no provider, and says so once in analytics", { timeout: 90_000 }, async () => {
   const { project } = await setupProject("No provider");
-  const feature = await createFeature(project.id, "Nothing provisions");
+  const session = await createSession(project.id, "Nothing provisions");
   const profile = await fakeProfile("down-fake");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
 
   const failing = new LocalProcessDriver();
   failing.provision = async () => {
@@ -1164,7 +1164,7 @@ test("a run whose sandbox never came up records no provider, and says so once in
       await app.request("/api/runs", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id, prompt: "hello" }),
+        body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id, prompt: "hello" }),
       }),
     );
     assert.equal(await waitForRun(started.id), "failed");
@@ -1180,7 +1180,7 @@ test("a run whose sandbox never came up records no provider, and says so once in
         ["final", "local-process", "default"],
       ],
     );
-    assert.equal(failed[1]?.properties?.feature_id, feature.id);
+    assert.equal(failed[1]?.properties?.feature_id, session.id);
     assert.equal(failed[1]?.properties?.project_id, project.id);
     assert.equal(failed[1]?.properties?.role, "stage");
   } finally {
@@ -1192,8 +1192,8 @@ test("a run is free for a stopped sandbox only when the provider confirms it sto
   const { project } = await setupProject("Stopped sandbox");
   const profile = await fakeProfile("stopped-fake");
   const runEndingWithStopWords = async (machineUp: boolean) => {
-    const feature = await createFeature(project.id, `stop words, machine ${machineUp ? "up" : "down"}`);
-    await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+    const session = await createSession(project.id, `stop words, machine ${machineUp ? "up" : "down"}`);
+    await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
     const driver = new LocalProcessDriver();
     const exec = driver.exec.bind(driver);
     driver.exec = (handle, argv, opts) => {
@@ -1211,7 +1211,7 @@ test("a run is free for a stopped sandbox only when the provider confirms it sto
         await app.request("/api/runs", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id, prompt: "hello" }),
+          body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id, prompt: "hello" }),
         }),
       );
       assert.equal(await waitForRun(started.id), "failed");
@@ -1231,9 +1231,9 @@ test("a run is free for a stopped sandbox only when the provider confirms it sto
 
 test("changes exclude work inherited from the branch point", async () => {
   const { project } = await setupProject("Fork point");
-  const feature = await createFeature(project.id, "Fork point card");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
-  const { branchName } = await json<{ branchName: string }>(await app.request(`/api/features/${feature.id}`));
+  const session = await createSession(project.id, "Fork point card");
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
+  const { branchName } = await json<{ branchName: string }>(await app.request(`/api/sessions/${session.id}`));
 
   const commit = async (message: string) => {
     await run("git", ["-C", repoDir, "add", "-A"]);
@@ -1248,7 +1248,7 @@ test("changes exclude work inherited from the branch point", async () => {
   await run("git", ["-C", repoDir, "checkout", "-q", "main"]);
 
   const changes = await json<{ repositories: { files: { path: string }[] }[] }>(
-    await app.request(`/api/features/${feature.id}/changes`),
+    await app.request(`/api/sessions/${session.id}/changes`),
   );
   const paths = changes.repositories[0]?.files.map((f) => f.path) ?? [];
   assert.deepEqual(paths, ["mine.ts"], "only the card's own commits count as its changes");
@@ -1256,7 +1256,7 @@ test("changes exclude work inherited from the branch point", async () => {
 
 test("a project can be renamed, and removing it takes its board", async () => {
   const { project } = await setupProject("Working title");
-  const feature = await createFeature(project.id, "Card that goes with it");
+  const session = await createSession(project.id, "Card that goes with it");
 
   const renamed = await json<{ name: string }>(
     await app.request(`/api/projects/${project.id}`, {
@@ -1281,7 +1281,7 @@ test("a project can be renamed, and removing it takes its board", async () => {
 
   assert.equal((await app.request(`/api/projects/${project.id}`)).status, 404);
   assert.equal(
-    (await app.request(`/api/features/${feature.id}`)).status,
+    (await app.request(`/api/sessions/${session.id}`)).status,
     404,
     "the cards go with the project rather than outliving it",
   );
@@ -1303,8 +1303,8 @@ test("stages can be added, and removed only when empty", async () => {
   assert.equal(created.position, initial.length, "the new stage joins at the end");
   assert.equal(created.gateType, "manual", "new stages wait for a person until told otherwise");
 
-  const feature = await createFeature(project.id, "Occupier");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  const session = await createSession(project.id, "Occupier");
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   const refused = await app.request(`/api/stages/${initial[0]!.id}`, { method: "DELETE" });
   assert.equal(refused.status, 409);
   assert.match(((await refused.json()) as { error: string }).error, /Move them first/);
@@ -1333,15 +1333,15 @@ test("patching a stage emits one stage_updated board event", async () => {
 /** The fake's LIVE mode reads stdin lines and answers each with a turn. */
 test("a live session hears messages mid-run without a second run", { timeout: 120_000 }, async () => {
   const { project } = await setupProject("Live session");
-  const feature = await createFeature(project.id, "Live card");
+  const session = await createSession(project.id, "Live card");
   const profile = await fakeProfile("live-fake");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
 
   const first = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id, prompt: "LIVE hello" }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id, prompt: "LIVE hello" }),
     }),
   );
 
@@ -1353,7 +1353,7 @@ test("a live session hears messages mid-run without a second run", { timeout: 12
   }
 
   const sent = await json<{ queued: boolean; live?: boolean; delivery?: string }>(
-    await app.request(`/api/features/${feature.id}/message`, {
+    await app.request(`/api/sessions/${session.id}/message`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ text: "change of plan" }),
@@ -1362,11 +1362,11 @@ test("a live session hears messages mid-run without a second run", { timeout: 12
   assert.equal(sent.queued, false, "a live session hears the message now");
   assert.equal(sent.live, true);
   assert.equal(sent.delivery, "queue", "the fake declares queue-behind-turn semantics");
-  const parked = await json<{ pending: { text: string }[] }>(await app.request(`/api/features/${feature.id}/conversation`));
+  const parked = await json<{ pending: { text: string }[] }>(await app.request(`/api/sessions/${session.id}/conversation`));
   assert.deepEqual(parked.pending, [], "a message the agent has is not also shown as waiting");
 
   assert.equal(await waitForRun(first.id, 90_000), "succeeded");
-  const { runs } = await json<{ runs: unknown[] }>(await app.request(`/api/features/${feature.id}`));
+  const { runs } = await json<{ runs: unknown[] }>(await app.request(`/api/sessions/${session.id}`));
   assert.equal(runs.length, 1, "the conversation stayed inside one run");
 
   const transcript = await (await app.request(`/api/runs/${first.id}/transcript`)).text();
@@ -1377,24 +1377,24 @@ test("a live session hears messages mid-run without a second run", { timeout: 12
 
 test("a message sent after the browser changed starts the agent again, with its session", { timeout: 120_000 }, async () => {
   const { project } = await setupProject("Browser change");
-  const feature = await createFeature(project.id, "Browser card");
+  const session = await createSession(project.id, "Browser card");
   const profile = await fakeProfile("browser-fake");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   const send = (method: string, path: string, body: object) =>
     app.request(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
-  const first = await json<{ id: string }>(await send("POST", "/api/runs", { featureId: feature.id, agentProfileId: profile.id, prompt: "LIVE hello" }));
+  const first = await json<{ id: string }>(await send("POST", "/api/runs", { sessionId: session.id, agentProfileId: profile.id, prompt: "LIVE hello" }));
   const deadline = Date.now() + 30_000;
   while (!ctx.liveInputs.has(first.id) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
-  await json(await send("PUT", `/api/features/${feature.id}/browser`, { browser: "bento" }));
-  await json(await send("POST", `/api/features/${feature.id}/message`, { text: "open the page" }));
+  await json(await send("PUT", `/api/sessions/${session.id}/browser`, { browser: "bento" }));
+  await json(await send("POST", `/api/sessions/${session.id}/message`, { text: "open the page" }));
 
   assert.equal(await waitForRun(first.id, 60_000), "succeeded");
   const old = await (await app.request(`/api/runs/${first.id}/transcript`)).text();
   assert.doesNotMatch(old, /open the page/, "the agent without a browser never heard it");
   let runs: { id: string; cliSessionId: string | null }[] = [];
   while (runs.length < 2 && Date.now() < deadline + 30_000) {
-    ({ runs } = await json<{ runs: typeof runs }>(await app.request(`/api/features/${feature.id}`)));
+    ({ runs } = await json<{ runs: typeof runs }>(await app.request(`/api/sessions/${session.id}`)));
     await new Promise((r) => setTimeout(r, 100));
   }
   const next = runs.find((r) => r.id !== first.id);
@@ -1408,15 +1408,15 @@ test("a live session stays open after a turn so a later message needs no second 
   ctx.env.BENTO_LIVE_IDLE_SEC = 20;
   try {
     const { project } = await setupProject("Live idle hold");
-    const feature = await createFeature(project.id, "Idle card");
+    const session = await createSession(project.id, "Idle card");
     const profile = await fakeProfile("idle-fake");
-    await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+    await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
 
     const first = await json<{ id: string }>(
       await app.request("/api/runs", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id, prompt: "LIVE hello" }),
+        body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id, prompt: "LIVE hello" }),
       }),
     );
 
@@ -1437,7 +1437,7 @@ test("a live session stays open after a turn so a later message needs no second 
     assert.ok(sawFirstTurn, "the first turn finished while the run stayed open");
 
     const sent = await json<{ queued: boolean; live?: boolean }>(
-      await app.request(`/api/features/${feature.id}/message`, {
+      await app.request(`/api/sessions/${session.id}/message`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ text: "keep going" }),
@@ -1447,7 +1447,7 @@ test("a live session stays open after a turn so a later message needs no second 
     assert.equal(sent.live, true);
 
     assert.equal(await waitForRun(first.id, 90_000), "succeeded");
-    const { runs } = await json<{ runs: unknown[] }>(await app.request(`/api/features/${feature.id}`));
+    const { runs } = await json<{ runs: unknown[] }>(await app.request(`/api/sessions/${session.id}`));
     assert.equal(runs.length, 1, "the later message stayed inside the same run");
     const transcript = await (await app.request(`/api/runs/${first.id}/transcript`)).text();
     assert.match(transcript, /you> keep going/);
@@ -1465,16 +1465,16 @@ test("an interrupted live run that hears nothing is stopped, not failed, and the
   ctx.env.BENTO_LIVE_IDLE_SEC = 3;
   try {
     const { project } = await setupProject("Live interrupt");
-    const feature = await createFeature(project.id, "Interrupt card");
+    const session = await createSession(project.id, "Interrupt card");
     const profile = await fakeProfile("interrupt-fake");
-    await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
-    const before = await json<{ currentStageId: string | null }>(await app.request(`/api/features/${feature.id}`));
+    await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
+    const before = await json<{ currentStageId: string | null }>(await app.request(`/api/sessions/${session.id}`));
 
     const first = await json<{ id: string }>(
       await app.request("/api/runs", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id, prompt: "LIVE INTERRUPTIBLE SLOW work" }),
+        body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id, prompt: "LIVE INTERRUPTIBLE SLOW work" }),
       }),
     );
 
@@ -1520,18 +1520,18 @@ test("an interrupted live run that hears nothing is stopped, not failed, and the
     assert.doesNotMatch(transcript, /agent run will end/, "a stopped turn does not narrate the run's end");
     assert.match(transcript, /Session paused\. Your next message will resume it\./);
     assert.doesNotMatch(transcript, /\[failed/);
-    const after = await json<{ currentStageId: string | null }>(await app.request(`/api/features/${feature.id}`));
+    const after = await json<{ currentStageId: string | null }>(await app.request(`/api/sessions/${session.id}`));
     assert.equal(after.currentStageId, before.currentStageId, "the card did not advance on a stopped run");
 
     const sent = await json<{ queued: boolean }>(
-      await app.request(`/api/features/${feature.id}/message`, {
+      await app.request(`/api/sessions/${session.id}/message`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ text: "carry on, differently" }),
       }),
     );
     assert.equal(sent.queued, false, "the message started the next run rather than waiting");
-    const { runs } = await json<{ runs: { id: string; status: string }[] }>(await app.request(`/api/features/${feature.id}`));
+    const { runs } = await json<{ runs: { id: string; status: string }[] }>(await app.request(`/api/sessions/${session.id}`));
     assert.equal(runs.length, 2, "a new run for the next message");
     const next = runs.find((r) => r.id !== first.id)!;
     assert.equal(await waitForRun(next.id, 60_000), "succeeded");
@@ -1564,15 +1564,15 @@ function sseFrames(body: ReadableStream<Uint8Array>) {
 /** Fragments travel as run_delta frames and are never stored. */
 test("the message being typed streams live and is never persisted", { timeout: 120_000 }, async () => {
   const { project } = await setupProject("Delta streaming");
-  const feature = await createFeature(project.id, "Typing card");
+  const session = await createSession(project.id, "Typing card");
   const profile = await fakeProfile("delta-fake");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
 
   const run = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id, prompt: "LIVE hello" }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id, prompt: "LIVE hello" }),
     }),
   );
 
@@ -1622,21 +1622,21 @@ test("the message being typed streams live and is never persisted", { timeout: 1
 /** A headless run cannot hear mid-flight. Two messages arrive as one delivery. */
 test("a message sent mid-run is queued and delivered when the run ends", { timeout: 120_000 }, async () => {
   const { project } = await setupProject("Queued messages");
-  const feature = await createFeature(project.id, "Chatty card");
+  const session = await createSession(project.id, "Chatty card");
   const profile = await fakeProfile("queue-fake");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
 
   const first = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
       // SLOW keeps the run alive long enough to talk over it.
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id, prompt: "SLOW keep going" }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id, prompt: "SLOW keep going" }),
     }),
   );
 
   const say = (text: string) =>
-    app.request(`/api/features/${feature.id}/message`, {
+    app.request(`/api/sessions/${session.id}/message`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ text }),
@@ -1660,7 +1660,7 @@ test("a message sent mid-run is queued and delivered when the run ends", { timeo
   const followDeadline = Date.now() + 20_000;
   while (Date.now() < followDeadline && !follow) {
     const { runs } = await json<{ runs: { id: string; prompt: string; cliSessionId: string | null }[] }>(
-      await app.request(`/api/features/${feature.id}`),
+      await app.request(`/api/sessions/${session.id}`),
     );
     follow = runs.find((r) => r.id !== first.id);
     if (!follow) await new Promise((r) => setTimeout(r, 250));
@@ -1674,7 +1674,7 @@ test("a message sent mid-run is queued and delivered when the run ends", { timeo
   assert.match(transcript, /you> first thought/, "the conversation shows the user's line");
 
   const conversation = await json<{ blocks: { agentName: string; events: { type: string; role?: string; text?: string }[] }[] }>(
-    await app.request(`/api/features/${feature.id}/conversation`),
+    await app.request(`/api/sessions/${session.id}/conversation`),
   );
   assert.equal(conversation.blocks.length, 2, "both finished runs are in the conversation");
   assert.equal(conversation.blocks[0]?.agentName, "queue-fake");
@@ -1688,20 +1688,20 @@ test("a message sent mid-run is queued and delivered when the run ends", { timeo
 /** The dead session id must be wiped, or every retry resumes it again. */
 test("a resume against a lost conversation restarts fresh instead of failing forever", { timeout: 120_000 }, async () => {
   const { project } = await setupProject("Dead session");
-  const feature = await createFeature(project.id, "Amnesiac card");
+  const session = await createSession(project.id, "Amnesiac card");
   const profile = await fakeProfile("deadsession-fake");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
 
   const first = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id, prompt: "settle in" }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id, prompt: "settle in" }),
     }),
   );
   assert.equal(await waitForRun(first.id, 90_000), "succeeded");
 
-  await app.request(`/api/features/${feature.id}/message`, {
+  await app.request(`/api/sessions/${session.id}/message`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ text: "DEADSESSION carry on" }),
@@ -1719,7 +1719,7 @@ test("a resume against a lost conversation restarts fresh instead of failing for
   let retried: RunRow | undefined;
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline && !(failed && retried?.status === "succeeded")) {
-    const { runs } = await json<{ runs: RunRow[] }>(await app.request(`/api/features/${feature.id}`));
+    const { runs } = await json<{ runs: RunRow[] }>(await app.request(`/api/sessions/${session.id}`));
     const followUps = runs.filter((r) => r.prompt === "DEADSESSION carry on");
     failed = followUps.find((r) => r.status === "failed");
     retried = followUps.find((r) => r.status === "succeeded");
@@ -1743,13 +1743,13 @@ test("a resume against a lost conversation restarts fresh instead of failing for
  */
 test("concurrent transcript appends all land, with contiguous seqs", async () => {
   const { project, stages: projectStages } = await setupProject("Concurrent transcript");
-  const feature = await createFeature(project.id, "Two writers");
+  const session = await createSession(project.id, "Two writers");
   const profile = await fakeProfile("append-fake");
   const [run] = await ctx.db
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: feature.id,
+      sessionId: session.id,
       stageId: projectStages[0]!.id,
       agentProfileId: profile.id,
       prompt: "hold still",
@@ -1782,10 +1782,10 @@ test("concurrent transcript appends all land, with contiguous seqs", async () =>
 
 test("transcript timestamps agree across live events, pages and SSE replay", async () => {
   const { project, stages: projectStages } = await setupProject("Transcript clocks");
-  const feature = await createFeature(project.id, "A recorded reply");
+  const session = await createSession(project.id, "A recorded reply");
   const profile = await fakeProfile("transcript-clock-fake");
   const [run] = await ctx.db.insert(agentRuns).values({
-    type: "pipeline", featureId: feature.id, stageId: projectStages[0]!.id,
+    type: "pipeline", sessionId: session.id, stageId: projectStages[0]!.id,
     agentProfileId: profile.id, prompt: "", status: "succeeded", executor: "server",
   }).returning();
   const live: RecordedRunEvent[] = [];
@@ -1810,7 +1810,7 @@ test("transcript timestamps agree across live events, pages and SSE replay", asy
 /** What a detached agent said survives only in the CLI's session record. */
 test("resuming a session recovers the messages the agent sent while detached", async () => {
   const { project, stages: projectStages } = await setupProject("Session recovery");
-  const feature = await createFeature(project.id, "Went dark");
+  const session = await createSession(project.id, "Went dark");
   const profile = await fakeProfile("recovery-fake");
 
   const plant = async (status: "failed" | "running") => {
@@ -1818,7 +1818,7 @@ test("resuming a session recovers the messages the agent sent while detached", a
       .insert(agentRuns)
       .values({
         type: "pipeline",
-        featureId: feature.id,
+        sessionId: session.id,
         stageId: projectStages[0]!.id,
         agentProfileId: profile.id,
         prompt: status === "failed" ? "do the task" : "hello",
@@ -1876,9 +1876,9 @@ test("resuming a session recovers the messages the agent sent while detached", a
     driver: ctx.drivers.default,
     handle,
     adapter,
-    featureId: feature.id,
+    ownerSessionId: session.id,
     runId: resumed.id,
-    sessionId: "ses_recovery1",
+    cliSessionId: "ses_recovery1",
     cwd: workdir,
   };
   await recoverMissedMessages(ctx, recoverArgs);
@@ -1910,19 +1910,19 @@ test("resuming a session recovers the messages the agent sent while detached", a
   assert.equal((await transcript()).length, 3, "a second recovery adds nothing");
 
   // A session id with shell metacharacters never reaches a shell.
-  await recoverMissedMessages(ctx, { ...recoverArgs, sessionId: 'ses"; rm -rf /tmp/x; "' });
+  await recoverMissedMessages(ctx, { ...recoverArgs, cliSessionId: 'ses"; rm -rf /tmp/x; "' });
   assert.equal((await transcript()).length, 3);
 });
 
 test("a run already ended cannot be cancelled over its terminal state", async () => {
   const { project, stages: projectStages } = await setupProject("Terminal CAS");
-  const feature = await createFeature(project.id, "Finished card");
+  const session = await createSession(project.id, "Finished card");
   const profile = await fakeProfile("cas-fake");
   const [run] = await ctx.db
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: feature.id,
+      sessionId: session.id,
       stageId: projectStages[0]!.id,
       agentProfileId: profile.id,
       prompt: "already over",
@@ -1940,14 +1940,14 @@ test("a run already ended cannot be cancelled over its terminal state", async ()
 /** Each frame's SSE id is its seq, which EventSource returns as Last-Event-ID. */
 test("the run stream resumes from Last-Event-ID instead of replaying everything", async () => {
   const { project, stages: projectStages } = await setupProject("Stream resume");
-  const feature = await createFeature(project.id, "Watched run");
+  const session = await createSession(project.id, "Watched run");
   const profile = await fakeProfile("stream-fake");
 
   const [run] = await ctx.db
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: feature.id,
+      sessionId: session.id,
       stageId: projectStages[0]!.id,
       agentProfileId: profile.id,
       prompt: "already done",
@@ -1984,7 +1984,7 @@ test(
   { timeout: 120_000 },
   async () => {
     const { project, stages: projectStages } = await setupProject("Restart recovery");
-    const feature = await createFeature(project.id, "Interrupted card");
+    const session = await createSession(project.id, "Interrupted card");
     const profile = await fakeProfile("restart-fake");
     const stage = projectStages[0]!;
 
@@ -1993,7 +1993,7 @@ test(
         .insert(agentRuns)
         .values({
           type: "pipeline",
-          featureId: feature.id,
+          sessionId: session.id,
           stageId: stage.id,
           agentProfileId: profile.id,
           prompt: "half finished work",
@@ -2008,12 +2008,12 @@ test(
     const starting = await plant("starting", "server");
     const waiting = await plant("queued", "server");
     // On its own card: an active run would keep the parked message parked.
-    const runnerCard = await createFeature(project.id, "Runner card");
+    const runnerCard = await createSession(project.id, "Runner card");
     const [onARunner] = await ctx.db
       .insert(agentRuns)
       .values({
         type: "pipeline",
-        featureId: runnerCard.id,
+        sessionId: runnerCard.id,
         stageId: stage.id,
         agentProfileId: profile.id,
         prompt: "half finished work",
@@ -2022,7 +2022,7 @@ test(
       })
       .returning();
 
-    await ctx.db.insert(featureMessages).values({ featureId: feature.id, text: "is anyone there" });
+    await ctx.db.insert(sessionMessages).values({ sessionId: session.id, text: "is anyone there" });
 
     const closed: string[] = [];
     const offWorking = ctx.bus.onRunDone(working.id, (s) => closed.push(`${working.id}:${s}`));
@@ -2064,7 +2064,7 @@ test(
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline && !resume) {
       const detail = await json<{ runs: { id: string; prompt: string }[] }>(
-        await app.request(`/api/features/${feature.id}`),
+        await app.request(`/api/sessions/${session.id}`),
       );
       resume = detail.runs.find((r) => r.prompt === "is anyone there");
       if (!resume) await new Promise((r) => setTimeout(r, 250));
@@ -2081,12 +2081,12 @@ test("a restart ends an agent that only waited for a message as finished, not fa
   const profile = await fakeProfile("quit-waiting-fake");
 
   const plant = async (title: string, payloads: Record<string, unknown>[]) => {
-    const feature = await createFeature(project.id, title);
+    const session = await createSession(project.id, title);
     const [run] = await ctx.db
       .insert(agentRuns)
       .values({
         type: "pipeline",
-        featureId: feature.id,
+        sessionId: session.id,
         stageId: projectStages[0]!.id,
         agentProfileId: profile.id,
         prompt: "look around",
@@ -2123,7 +2123,7 @@ test("a restart ends an agent that only waited for a message as finished, not fa
 
 test("a restart reattaches to a run still working in its sandbox", { timeout: 60_000 }, async () => {
   const { project, stages: projectStages } = await setupProject("Reattach recovery");
-  const feature = await createFeature(project.id, "Reattached card");
+  const session = await createSession(project.id, "Reattached card");
   const profile = await fakeProfile("reattach-fake");
   const stage = projectStages[0]!;
 
@@ -2131,9 +2131,9 @@ test("a restart reattaches to a run still working in its sandbox", { timeout: 60
     .insert(sandboxes)
     .values({
       projectId: project.id,
-      featureId: feature.id,
+      sessionId: session.id,
       provider: "sprite",
-      externalId: `bento-${feature.id}`,
+      externalId: `bento-${session.id}`,
       status: "busy",
       workdir: "/workspace",
     })
@@ -2142,7 +2142,7 @@ test("a restart reattaches to a run still working in its sandbox", { timeout: 60
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: feature.id,
+      sessionId: session.id,
       stageId: stage.id,
       agentProfileId: profile.id,
       prompt: "half finished work",
@@ -2193,7 +2193,7 @@ test("a restart reattaches to a run still working in its sandbox", { timeout: 60
     assert.match(transcript, /reattached to the agent still working/, "the transcript says the run was followed");
     assert.doesNotMatch(transcript, /so it stopped here/, "no interrupted close on a run that survived");
     assert.equal(attached.length, 1, "recovery attached exactly once");
-    assert.equal(attached[0]?.externalId, `bento-${feature.id}`, "the attach went to the run's own sandbox");
+    assert.equal(attached[0]?.externalId, `bento-${session.id}`, "the attach went to the run's own sandbox");
     // The run predates the column, so the reattached machine names the
     // provider.
     const [resumed] = await ctx.db.select().from(agentRuns).where(eq(agentRuns.id, running!.id));
@@ -2206,7 +2206,7 @@ test("a restart reattaches to a run still working in its sandbox", { timeout: 60
 /** The claude-code adapter is real. Only the sandbox is fake. */
 test("a restart recovers what the agent said while no server was attached", { timeout: 60_000 }, async () => {
   const { project, stages: projectStages } = await setupProject("Reattach gap");
-  const feature = await createFeature(project.id, "Card with a gap");
+  const session = await createSession(project.id, "Card with a gap");
   const profile = await json<{ id: string }>(
     await app.request("/api/profiles", {
       method: "POST",
@@ -2220,9 +2220,9 @@ test("a restart recovers what the agent said while no server was attached", { ti
     .insert(sandboxes)
     .values({
       projectId: project.id,
-      featureId: feature.id,
+      sessionId: session.id,
       provider: "sprite",
-      externalId: `bento-${feature.id}`,
+      externalId: `bento-${session.id}`,
       status: "busy",
       workdir: "/workspace",
     })
@@ -2231,7 +2231,7 @@ test("a restart recovers what the agent said while no server was attached", { ti
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: feature.id,
+      sessionId: session.id,
       stageId: stage.id,
       agentProfileId: profile.id,
       prompt: "half finished work",
@@ -2354,14 +2354,14 @@ test("a restart closes runs the sandbox cannot give back", { timeout: 60_000 }, 
   const stage = projectStages[0]!;
 
   const plant = async (title: string, status: "running" | "starting") => {
-    const feature = await createFeature(project.id, title);
+    const session = await createSession(project.id, title);
     const [sandbox] = await ctx.db
       .insert(sandboxes)
       .values({
         projectId: project.id,
-        featureId: feature.id,
+        sessionId: session.id,
         provider: "sprite",
-        externalId: `bento-${feature.id}`,
+        externalId: `bento-${session.id}`,
         status: "busy",
         workdir: "/workspace",
       })
@@ -2370,7 +2370,7 @@ test("a restart closes runs the sandbox cannot give back", { timeout: 60_000 }, 
       .insert(agentRuns)
       .values({
         type: "pipeline",
-        featureId: feature.id,
+        sessionId: session.id,
         stageId: stage.id,
         agentProfileId: profile.id,
         prompt: "half finished work",
@@ -2426,7 +2426,7 @@ test("a restart closes runs the sandbox cannot give back", { timeout: 60_000 }, 
 /** The opening prompt is not replayed after a restart. */
 test("a resumed live conversation hears new messages and never repeats the prompt", { timeout: 60_000 }, async () => {
   const { project, stages: projectStages } = await setupProject("Reattach live");
-  const feature = await createFeature(project.id, "Live resumed card");
+  const session = await createSession(project.id, "Live resumed card");
   const profile = await fakeProfile("reattach-live-fake");
   const stage = projectStages[0]!;
 
@@ -2434,9 +2434,9 @@ test("a resumed live conversation hears new messages and never repeats the promp
     .insert(sandboxes)
     .values({
       projectId: project.id,
-      featureId: feature.id,
+      sessionId: session.id,
       provider: "sprite",
-      externalId: `bento-${feature.id}`,
+      externalId: `bento-${session.id}`,
       status: "busy",
       workdir: "/workspace",
     })
@@ -2445,7 +2445,7 @@ test("a resumed live conversation hears new messages and never repeats the promp
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: feature.id,
+      sessionId: session.id,
       stageId: stage.id,
       agentProfileId: profile.id,
       prompt: "LIVE half finished work",
@@ -2497,7 +2497,7 @@ test("a resumed live conversation hears new messages and never repeats the promp
     assert.ok(ctx.liveInputs.has(running!.id), "the resumed run accepts live messages again");
 
     const reply = await json<{ queued: boolean; live?: boolean }>(
-      await app.request(`/api/features/${feature.id}/message`, {
+      await app.request(`/api/sessions/${session.id}/message`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ text: "a follow-up mid resume" }),
@@ -2517,7 +2517,7 @@ test("a resumed live conversation hears new messages and never repeats the promp
 /** The id is known when the CLI announces itself, so it is written then. */
 test("a run records its session id at init, not only at the end", { timeout: 60_000 }, async () => {
   const { project, stages: projectStages } = await setupProject("Early session id");
-  const feature = await createFeature(project.id, "Session id card");
+  const session = await createSession(project.id, "Session id card");
   const profile = await fakeProfile("early-session-fake");
   const stage = projectStages[0]!;
 
@@ -2525,7 +2525,7 @@ test("a run records its session id at init, not only at the end", { timeout: 60_
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: feature.id,
+      sessionId: session.id,
       stageId: stage.id,
       agentProfileId: profile.id,
       prompt: "SLOW work",
@@ -2565,7 +2565,7 @@ test("a run records its session id at init, not only at the end", { timeout: 60_
 
 test("two messages racing into the parking slot both survive", { timeout: 60_000 }, async () => {
   const { project, stages: projectStages } = await setupProject("Message race");
-  const feature = await createFeature(project.id, "Race card");
+  const session = await createSession(project.id, "Race card");
   const profile = await fakeProfile("race-fake");
   const stage = projectStages[0]!;
 
@@ -2573,7 +2573,7 @@ test("two messages racing into the parking slot both survive", { timeout: 60_000
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: feature.id,
+      sessionId: session.id,
       stageId: stage.id,
       agentProfileId: profile.id,
       prompt: "SLOW work",
@@ -2590,7 +2590,7 @@ test("two messages racing into the parking slot both survive", { timeout: 60_000
   }
 
   const send = (text: string) =>
-    app.request(`/api/features/${feature.id}/message`, {
+    app.request(`/api/sessions/${session.id}/message`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ text }),
@@ -2599,7 +2599,7 @@ test("two messages racing into the parking slot both survive", { timeout: 60_000
   assert.equal((await json<{ queued: boolean }>(first!)).queued, true);
   assert.equal((await json<{ queued: boolean }>(second!)).queued, true);
 
-  const rows = await ctx.db.select().from(featureMessages).where(eq(featureMessages.featureId, feature.id));
+  const rows = await ctx.db.select().from(sessionMessages).where(eq(sessionMessages.sessionId, session.id));
   const parked = rows.map((m) => m.text).sort();
   assert.deepEqual(parked, ["actually stop", "wait"], "both racing messages are their own rows");
 
@@ -2609,7 +2609,7 @@ test("two messages racing into the parking slot both survive", { timeout: 60_000
 
 test("a message the agent never confirmed is redelivered to the next run", { timeout: 60_000 }, async () => {
   const { project, stages: projectStages } = await setupProject("Unread redelivery");
-  const feature = await createFeature(project.id, "Unread card");
+  const session = await createSession(project.id, "Unread card");
   const profile = await fakeProfile("unread-fake");
   const stage = projectStages[0]!;
 
@@ -2617,7 +2617,7 @@ test("a message the agent never confirmed is redelivered to the next run", { tim
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: feature.id,
+      sessionId: session.id,
       stageId: stage.id,
       agentProfileId: profile.id,
       prompt: "half finished work",
@@ -2626,8 +2626,8 @@ test("a message the agent never confirmed is redelivered to the next run", { tim
     })
     .returning();
   const [message] = await ctx.db
-    .insert(featureMessages)
-    .values({ featureId: feature.id, text: "fix the header", status: "sent", runId: running!.id, sentAt: new Date() })
+    .insert(sessionMessages)
+    .values({ sessionId: session.id, text: "fix the header", status: "sent", runId: running!.id, sentAt: new Date() })
     .returning();
 
   await markCancelled(ctx, running!.id);
@@ -2636,7 +2636,7 @@ test("a message the agent never confirmed is redelivered to the next run", { tim
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline && !resume) {
     const detail = await json<{ runs: { id: string; prompt: string }[] }>(
-      await app.request(`/api/features/${feature.id}`),
+      await app.request(`/api/sessions/${session.id}`),
     );
     resume = detail.runs.find((r) => r.prompt === "fix the header");
     if (!resume) await new Promise((r) => setTimeout(r, 250));
@@ -2644,25 +2644,25 @@ test("a message the agent never confirmed is redelivered to the next run", { tim
   assert.ok(resume, "the unread message becomes the next run's prompt");
   assert.equal(await waitForRun(resume.id), "succeeded");
 
-  const [after] = await ctx.db.select().from(featureMessages).where(eq(featureMessages.id, message!.id));
+  const [after] = await ctx.db.select().from(sessionMessages).where(eq(sessionMessages.id, message!.id));
   assert.equal(after?.status, "delivered", "the redelivering run's result confirms it");
   assert.equal(after?.runId, resume.id, "and the message records which run answered");
 });
 
 test("a message is shown once from the moment it is sent until its run answers", async () => {
   const { project, stages: projectStages } = await setupProject("Shown once");
-  const feature = await createFeature(project.id, "Shown once card");
+  const session = await createSession(project.id, "Shown once card");
   const profile = await fakeProfile("shown-once-fake");
   const stage = projectStages[0]!;
   const pending = async () =>
-    (await json<{ pending: { text: string }[] }>(await app.request(`/api/features/${feature.id}/conversation`))).pending.map((m) => m.text);
+    (await json<{ pending: { text: string }[] }>(await app.request(`/api/sessions/${session.id}/conversation`))).pending.map((m) => m.text);
 
   // A run a message started, still waiting for a slot: nothing has written its prompt yet.
   const [queued] = await ctx.db
     .insert(agentRuns)
-    .values({ type: "pipeline", featureId: feature.id, stageId: stage.id, agentProfileId: profile.id, prompt: "fix the footer", status: "queued", executor: "server" })
+    .values({ type: "pipeline", sessionId: session.id, stageId: stage.id, agentProfileId: profile.id, prompt: "fix the footer", status: "queued", executor: "server" })
     .returning();
-  await ctx.db.insert(featureMessages).values({ featureId: feature.id, text: "fix the footer", status: "delivered", runId: queued!.id, deliveredAt: new Date() });
+  await ctx.db.insert(sessionMessages).values({ sessionId: session.id, text: "fix the footer", status: "delivered", runId: queued!.id, deliveredAt: new Date() });
   assert.deepEqual(await pending(), ["fix the footer"], "a message whose run has not started is still shown");
 
   await ctx.db.update(agentRuns).set({ status: "starting" }).where(eq(agentRuns.id, queued!.id));
@@ -2674,7 +2674,7 @@ test("a message is shown once from the moment it is sent until its run answers",
 /** Requeueing a run's own prompt made a failing card spawn runs forever. */
 test("a run's own prompt is never handed to another run", { timeout: 60_000 }, async () => {
   const { project, stages: projectStages } = await setupProject("Prompt redelivery");
-  const feature = await createFeature(project.id, "Looping card");
+  const session = await createSession(project.id, "Looping card");
   const profile = await fakeProfile("loop-fake");
   const stage = projectStages[0]!;
 
@@ -2683,7 +2683,7 @@ test("a run's own prompt is never handed to another run", { timeout: 60_000 }, a
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: feature.id,
+      sessionId: session.id,
       stageId: stage.id,
       agentProfileId: profile.id,
       prompt: "earlier work",
@@ -2693,8 +2693,8 @@ test("a run's own prompt is never handed to another run", { timeout: 60_000 }, a
     })
     .returning();
   const [message] = await ctx.db
-    .insert(featureMessages)
-    .values({ featureId: feature.id, text: "retry the header" })
+    .insert(sessionMessages)
+    .values({ sessionId: session.id, text: "retry the header" })
     .returning();
 
   await deliverQueuedMessage(ctx, previous!.id);
@@ -2705,8 +2705,8 @@ test("a run's own prompt is never handed to another run", { timeout: 60_000 }, a
   assert.equal(first.length, 1, "the message became exactly one run");
   const [afterDelivery] = await ctx.db
     .select()
-    .from(featureMessages)
-    .where(eq(featureMessages.id, message!.id));
+    .from(sessionMessages)
+    .where(eq(sessionMessages.id, message!.id));
   assert.equal(afterDelivery?.status, "delivered", "handing a message to a run as its prompt delivers it");
   assert.equal(afterDelivery?.runId, first[0]!.id);
 
@@ -2721,13 +2721,13 @@ test("a run's own prompt is never handed to another run", { timeout: 60_000 }, a
 
 test("boot recovery delivers a message stranded with no active run", { timeout: 60_000 }, async () => {
   const { project, stages: projectStages } = await setupProject("Stranded delivery");
-  const feature = await createFeature(project.id, "Stranded card");
+  const session = await createSession(project.id, "Stranded card");
   const profile = await fakeProfile("stranded-fake");
   const stage = projectStages[0]!;
 
   await ctx.db.insert(agentRuns).values({
     type: "pipeline",
-    featureId: feature.id,
+    sessionId: session.id,
     stageId: stage.id,
     agentProfileId: profile.id,
     prompt: "finished long ago",
@@ -2735,7 +2735,7 @@ test("boot recovery delivers a message stranded with no active run", { timeout: 
     executor: "server",
     cliSessionId: "stranded-sess",
   });
-  await ctx.db.insert(featureMessages).values({ featureId: feature.id, text: "are you still there" });
+  await ctx.db.insert(sessionMessages).values({ sessionId: session.id, text: "are you still there" });
 
   await recoverInterruptedRuns(ctx);
 
@@ -2743,7 +2743,7 @@ test("boot recovery delivers a message stranded with no active run", { timeout: 
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline && !resume) {
     const detail = await json<{ runs: { id: string; prompt: string; cliSessionId?: string | null }[] }>(
-      await app.request(`/api/features/${feature.id}`),
+      await app.request(`/api/sessions/${session.id}`),
     );
     resume = detail.runs.find((r) => r.prompt === "are you still there");
     if (!resume) await new Promise((r) => setTimeout(r, 250));
@@ -2756,7 +2756,7 @@ test("boot recovery delivers a message stranded with no active run", { timeout: 
 test("an agent's skill shapes its prompt, and the log speaks its name", async () => {
   const { project } = await setupProject("Skilled");
   await ctx.db.execute(sql`update projects set executor = 'runner' where id = ${project.id}`);
-  const feature = await createFeature(project.id, "Skilled card");
+  const session = await createSession(project.id, "Skilled card");
 
   const profile = await json<{ id: string; skill: string | null }>(
     await app.request("/api/profiles", {
@@ -2772,12 +2772,12 @@ test("an agent's skill shapes its prompt, and the log speaks its name", async ()
   );
   assert.match(profile.skill ?? "", /Problem, Evidence/);
 
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   const created = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
     }),
   );
 
@@ -3008,9 +3008,9 @@ test("a redirected endpoint with only a token is missing the key", async () => {
 test("filing a card under a board lane is a label, and starts nothing", async () => {
   const { project, stages: projectStages } = await setupProject("Manual board");
   const other = await setupProject("Another board");
-  const feature = await createFeature(project.id, "Track me");
+  const session = await createSession(project.id, "Track me");
   const lane = (stageId: string | null) =>
-    app.request(`/api/features/${feature.id}/lane`, {
+    app.request(`/api/sessions/${session.id}/lane`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ stageId }),
@@ -3022,7 +3022,7 @@ test("filing a card under a board lane is a label, and starts nothing", async ()
   assert.equal(filed.boardStageId, projectStages[1]!.id);
   assert.equal(filed.currentStageId, null, "the card never enters the stage");
   assert.equal(filed.status, "backlog");
-  const { runs } = await json<{ runs: unknown[] }>(await app.request(`/api/features/${feature.id}`));
+  const { runs } = await json<{ runs: unknown[] }>(await app.request(`/api/sessions/${session.id}`));
   assert.equal(runs.length, 0, "no agent starts because a card changed lanes");
 
   assert.equal((await lane(other.stages[0]!.id)).status, 400, "a lane of another board is refused");
@@ -3032,41 +3032,41 @@ test("filing a card under a board lane is a label, and starts nothing", async ()
 
 test("a done card refuses new work and can be reopened", { timeout: 90_000 }, async () => {
   const { project, stages: projectStages } = await setupProject("Right edge");
-  const feature = await createFeature(project.id, "Finish me");
+  const session = await createSession(project.id, "Finish me");
   const profile = await fakeProfile("right-edge-fake");
 
   for (let i = 0; i <= projectStages.length; i++) {
-    await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+    await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   }
   const done = await json<{ status: string; currentStageId: string | null }>(
-    await app.request(`/api/features/${feature.id}`),
+    await app.request(`/api/sessions/${session.id}`),
   );
   assert.equal(done.status, "done");
   const lastStage = projectStages[projectStages.length - 1]!;
   assert.equal(done.currentStageId, lastStage.id, "a done card keeps the stage it finished in");
 
-  const again0 = await app.request(`/api/features/${feature.id}/finish`, { method: "POST" });
+  const again0 = await app.request(`/api/sessions/${session.id}/finish`, { method: "POST" });
   assert.equal(again0.status, 409, "finish must refuse a done card");
   const started = await app.request("/api/runs", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+    body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
   });
   assert.equal(started.status, 409, "an agent must not start on a done card");
   assert.match(((await started.json()) as { error: string }).error, /reopen it first/);
 
   const reopened = await json<{ status: string; currentStageId: string | null }>(
-    await app.request(`/api/features/${feature.id}/back`, { method: "POST" }),
+    await app.request(`/api/sessions/${session.id}/back`, { method: "POST" }),
   );
   assert.equal(reopened.status, "active");
   assert.equal(reopened.currentStageId, lastStage.id, "reopening returns to the last stage, not before it");
 
-  const runs = await json<{ runs: unknown[] }>(await app.request(`/api/features/${feature.id}`));
+  const runs = await json<{ runs: unknown[] }>(await app.request(`/api/sessions/${session.id}`));
   assert.equal(runs.runs.length, 0, "no run starts just because a card was reopened");
 
-  const again = await app.request(`/api/features/${feature.id}/finish`, { method: "POST" });
+  const again = await app.request(`/api/sessions/${session.id}/finish`, { method: "POST" });
   assert.equal(again.status, 200, "the reopened card can be finished again");
-  const finished = await json<{ status: string }>(await app.request(`/api/features/${feature.id}`));
+  const finished = await json<{ status: string }>(await app.request(`/api/sessions/${session.id}`));
   assert.equal(finished.status, "done");
 });
 
@@ -3084,11 +3084,11 @@ test("a session holds its agent open between messages, whatever the first stage'
       body: JSON.stringify({ cli: "fake", model: "fake-held-1", prompt: "LIVE hello" }),
     });
     assert.equal(started.status, 201, await started.clone().text());
-    const session = (await started.json()) as { featureId: string; run: { id: string } };
+    const session = (await started.json()) as { sessionId: string; run: { id: string } };
 
     await waitForTurn(session.run.id);
     const sent = await json<{ queued: boolean; live?: boolean }>(
-      await app.request(`/api/features/${session.featureId}/message`, {
+      await app.request(`/api/sessions/${session.sessionId}/message`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ text: "one more thing" }),
@@ -3096,7 +3096,7 @@ test("a session holds its agent open between messages, whatever the first stage'
     );
     assert.equal(sent.live, true, "the message reached the agent that was still there");
     assert.equal(await waitForRun(session.run.id, 90_000), "succeeded");
-    const { runs } = await json<{ runs: unknown[] }>(await app.request(`/api/features/${session.featureId}`));
+    const { runs } = await json<{ runs: unknown[] }>(await app.request(`/api/sessions/${session.sessionId}`));
     assert.equal(runs.length, 1, "the follow-up needed no second run");
   } finally {
     ctx.env.BENTO_LIVE_IDLE_SEC = previousIdle;
@@ -3107,7 +3107,7 @@ test("a session holds its agent open between messages, whatever the first stage'
 test("agents that only wait for a message leave their slots to a queued run", { timeout: 120_000 }, async () => {
   const previousIdle = ctx.env.BENTO_LIVE_IDLE_SEC;
   ctx.env.BENTO_LIVE_IDLE_SEC = 60;
-  const held: { featureId: string; run: { id: string } }[] = [];
+  const held: { sessionId: string; run: { id: string } }[] = [];
   try {
     const { project } = await setupProject("Held slots");
     const start = async (n: number) => {
@@ -3148,11 +3148,11 @@ async function waitForTurn(runId: string, timeoutMs = 30_000): Promise<void> {
   assert.fail("the run never finished a turn and waited");
 }
 
-async function runByProfile(featureId: string, profileId: string, timeoutMs = 45_000) {
+async function runByProfile(sessionId: string, profileId: string, timeoutMs = 45_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const detail = await json<{ runs: { id: string; agentProfileId: string; stageId: string }[] }>(
-      await app.request(`/api/features/${featureId}`),
+      await app.request(`/api/sessions/${sessionId}`),
     );
     const found = detail.runs.find((r) => r.agentProfileId === profileId);
     if (found) return found;
@@ -3163,15 +3163,15 @@ async function runByProfile(featureId: string, profileId: string, timeoutMs = 45
 
 test("a finished run can be resumed in the same CLI session", { timeout: 90_000 }, async () => {
   const { project } = await setupProject("Resume");
-  const feature = await createFeature(project.id, "Resume me");
+  const session = await createSession(project.id, "Resume me");
   const profile = await fakeProfile("resume-fake");
 
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   const first = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
     }),
   );
   await waitForRun(first.id);
@@ -3187,7 +3187,7 @@ test("a finished run can be resumed in the same CLI session", { timeout: 90_000 
   assert.equal(resumed.prompt, "also handle the empty case");
   assert.equal(await waitForRun(resumed.id), "succeeded");
 
-  const { runs } = await json<{ runs: { id: string }[] }>(await app.request(`/api/features/${feature.id}`));
+  const { runs } = await json<{ runs: { id: string }[] }>(await app.request(`/api/sessions/${session.id}`));
   assert.equal(runs.length, 2);
   assert.equal(runs[0]!.id, resumed.id, "the latest run leads the list");
 });
@@ -3293,39 +3293,39 @@ test("usage says how much of the spend it could not measure", { timeout: 120_000
   const { project, stages } = await setupProject("spend");
   const profile = await fakeProfile("spend agent");
 
-  const feature = await createFeature(project.id, "costs something");
+  const session = await createSession(project.id, "costs something");
   const ran = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
     }),
   );
   assert.equal(await waitForRun(ran.id, 60_000), "succeeded");
 
-  const idle = await createFeature(project.id, "never ran");
+  const idle = await createSession(project.id, "never ran");
   const usage = await json<{
     totalUsd: number;
     totalRuns: number;
     runsWithoutCost: number;
-    byFeature: { featureId: string; title: string; runs: number; costUsd: number | null; runsWithoutCost: number }[];
+    bySession: { sessionId: string; title: string; runs: number; costUsd: number | null; runsWithoutCost: number }[];
   }>(await app.request(`/api/projects/${project.id}/usage`));
   assert.ok(usage.totalRuns >= 1, "the run should be counted");
   assert.ok(usage.totalUsd > 0, "a reported cost should reach the total");
   assert.equal(typeof usage.runsWithoutCost, "number", "coverage is always stated, even when complete");
 
-  const billed = usage.byFeature.find((row) => row.featureId === feature.id);
+  const billed = usage.bySession.find((row) => row.sessionId === session.id);
   assert.ok(billed, "the card that ran should appear on the spend rollup");
   assert.ok((billed.costUsd ?? 0) > 0, "a reported cost should reach the card");
   assert.ok(billed.runs >= 1);
-  const untouched = usage.byFeature.find((row) => row.featureId === idle.id);
+  const untouched = usage.bySession.find((row) => row.sessionId === idle.id);
   assert.ok(untouched, "a card that never ran still belongs on the spend page");
   assert.equal(untouched.runs, 0);
   assert.equal(untouched.costUsd, null, "no runs is not the same as zero dollars");
 
   // The board carries the same figure. A dash means unreported, not zero.
   const board = await (await app.request(`/api/projects/${project.id}/board/plain`)).text();
-  const line = board.split("\n").find((l) => l.startsWith(`feature|${feature.id}|`))!;
+  const line = board.split("\n").find((l) => l.startsWith(`session|${session.id}|`))!;
   const cost = line.split("|")[6]!;
   assert.match(cost, /^\d+\.\d\d$/, `expected a cost field on the board line, got ${cost}`);
 });
@@ -3335,14 +3335,14 @@ test("usage ignores judge runs and in-flight runs", async () => {
   const { project, stages: projectStages } = await setupProject("spend-filter");
   const worker = await fakeProfile("spend-worker");
   const judge = await fakeProfile("spend-judge");
-  const feature = await createFeature(project.id, "judged and running");
-  const idle = await createFeature(project.id, "never ran");
+  const session = await createSession(project.id, "judged and running");
+  const idle = await createSession(project.id, "never ran");
   const stage = projectStages[0]!;
 
   await ctx.db.insert(agentRuns).values([
     {
       type: "pipeline",
-      featureId: feature.id,
+      sessionId: session.id,
       stageId: stage.id,
       agentProfileId: worker.id,
       prompt: "build it",
@@ -3353,7 +3353,7 @@ test("usage ignores judge runs and in-flight runs", async () => {
     },
     {
       type: "pipeline",
-      featureId: feature.id,
+      sessionId: session.id,
       stageId: stage.id,
       agentProfileId: judge.id,
       prompt: "Judge the work.",
@@ -3364,7 +3364,7 @@ test("usage ignores judge runs and in-flight runs", async () => {
     },
     {
       type: "pipeline",
-      featureId: feature.id,
+      sessionId: session.id,
       stageId: stage.id,
       agentProfileId: worker.id,
       prompt: "still going",
@@ -3379,19 +3379,19 @@ test("usage ignores judge runs and in-flight runs", async () => {
     totalUsd: number;
     totalRuns: number;
     runsWithoutCost: number;
-    byFeature: { featureId: string; title: string; runs: number; costUsd: number | null; runsWithoutCost: number }[];
+    bySession: { sessionId: string; title: string; runs: number; costUsd: number | null; runsWithoutCost: number }[];
   }>(await app.request(`/api/projects/${project.id}/usage`));
 
   assert.equal(usage.totalRuns, 1, "only the finished task run is a spend run");
   assert.equal(usage.totalUsd, 4.2);
   assert.equal(usage.runsWithoutCost, 0, "an in-flight null is not silent coverage");
 
-  const billed = usage.byFeature.find((row) => row.featureId === feature.id);
+  const billed = usage.bySession.find((row) => row.sessionId === session.id);
   assert.ok(billed);
   assert.equal(billed.runs, 1);
   assert.equal(billed.costUsd, 4.2);
   assert.equal(billed.runsWithoutCost, 0);
-  const untouched = usage.byFeature.find((row) => row.featureId === idle.id);
+  const untouched = usage.bySession.find((row) => row.sessionId === idle.id);
   assert.ok(untouched);
   assert.equal(untouched.runs, 0);
   assert.equal(untouched.costUsd, null);
@@ -3404,21 +3404,21 @@ test("completions count done cards once, at their latest completion", async () =
   const twoHoursAgo = new Date(now - 2 * 60 * 60 * 1000);
   const fortyDaysAgo = new Date(now - 40 * 24 * 60 * 60 * 1000);
 
-  const doneNow = await createFeature(project.id, "done recently");
-  const reopened = await createFeature(project.id, "done then reopened");
-  const doneTwice = await createFeature(project.id, "done twice");
-  const doneLongAgo = await createFeature(project.id, "done long ago");
-  await createFeature(project.id, "never finished");
+  const doneNow = await createSession(project.id, "done recently");
+  const reopened = await createSession(project.id, "done then reopened");
+  const doneTwice = await createSession(project.id, "done twice");
+  const doneLongAgo = await createSession(project.id, "done long ago");
+  await createSession(project.id, "never finished");
 
-  const finish = (featureId: string, at: Date) => ({
-    featureId,
+  const finish = (sessionId: string, at: Date) => ({
+    sessionId,
     kind: "status_changed" as const,
     fromStatus: "active",
     toStatus: "done",
     trigger: "manual" as const,
     at,
   });
-  await ctx.db.insert(featureEvents).values([
+  await ctx.db.insert(sessionEvents).values([
     finish(doneNow.id, twoHoursAgo),
     finish(reopened.id, twoHoursAgo),
     finish(doneTwice.id, fortyDaysAgo),
@@ -3426,9 +3426,9 @@ test("completions count done cards once, at their latest completion", async () =
     finish(doneLongAgo.id, fortyDaysAgo),
   ]);
   for (const id of [doneNow.id, doneTwice.id, doneLongAgo.id]) {
-    await ctx.db.update(features).set({ status: "done" }).where(eq(features.id, id));
+    await ctx.db.update(sessions).set({ status: "done" }).where(eq(sessions.id, id));
   }
-  await ctx.db.update(features).set({ status: "active" }).where(eq(features.id, reopened.id));
+  await ctx.db.update(sessions).set({ status: "active" }).where(eq(sessions.id, reopened.id));
 
   type Completions = {
     range: string;
@@ -3484,17 +3484,17 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
   const hoursAgo = (n: number) => new Date(now - n * hour);
   const daysAgo = (n: number) => new Date(now - n * day);
 
-  const recent = await createFeature(project.id, "done this week");
-  const moved = await createFeature(project.id, "moved last week");
-  const old = await createFeature(project.id, "done last month");
-  await createFeature(project.id, "untouched");
+  const recent = await createSession(project.id, "done this week");
+  const moved = await createSession(project.id, "moved last week");
+  const old = await createSession(project.id, "done last month");
+  await createSession(project.id, "untouched");
 
-  const [recentRow] = await ctx.db.select().from(features).where(eq(features.id, recent.id));
-  const newCard = (title: string, more: Partial<typeof features.$inferInsert>) => ({ projectId: project.id, pipelineId: recentRow!.pipelineId, title, ...more });
-  const [chat] = await ctx.db.insert(features).values(newCard("chat", { kind: "coordinator" })).returning();
+  const [recentRow] = await ctx.db.select().from(sessions).where(eq(sessions.id, recent.id));
+  const newCard = (title: string, more: Partial<typeof sessions.$inferInsert>) => ({ projectId: project.id, pipelineId: recentRow!.pipelineId, title, ...more });
+  const [chat] = await ctx.db.insert(sessions).values(newCard("chat", { kind: "coordinator" })).returning();
   const [coordinator] = await ctx.db.insert(projectCoordinators).values({ projectId: project.id }).returning();
-  const [workstream] = await ctx.db.insert(projectSessions).values({ projectId: project.id, featureId: chat!.id }).returning();
-  await ctx.db.insert(features).values([
+  const [workstream] = await ctx.db.insert(projectSessions).values({ projectId: project.id, sessionId: chat!.id }).returning();
+  await ctx.db.insert(sessions).values([
     newCard("filed and never started", {}),
     newCard("also never started", {}),
     newCard("a thread", { coordinatorId: coordinator!.id, projectSessionId: workstream!.id }),
@@ -3503,20 +3503,20 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
   ]);
 
   const [first, second] = projectStages;
-  await ctx.db.insert(featureEvents).values([
-    { featureId: recent.id, kind: "stage_moved", toStageId: first!.id, trigger: "manual", at: hoursAgo(2) },
-    { featureId: recent.id, kind: "stage_moved", fromStageId: first!.id, toStageId: second!.id, trigger: "gate_auto", at: hoursAgo(1) },
-    { featureId: recent.id, kind: "status_changed", fromStatus: "active", toStatus: "done", trigger: "manual", at: hoursAgo(1) },
-    { featureId: moved.id, kind: "stage_moved", toStageId: first!.id, trigger: "agent_run", at: daysAgo(10) },
-    { featureId: old.id, kind: "status_changed", fromStatus: "active", toStatus: "done", trigger: "manual", at: daysAgo(40) },
+  await ctx.db.insert(sessionEvents).values([
+    { sessionId: recent.id, kind: "stage_moved", toStageId: first!.id, trigger: "manual", at: hoursAgo(2) },
+    { sessionId: recent.id, kind: "stage_moved", fromStageId: first!.id, toStageId: second!.id, trigger: "gate_auto", at: hoursAgo(1) },
+    { sessionId: recent.id, kind: "status_changed", fromStatus: "active", toStatus: "done", trigger: "manual", at: hoursAgo(1) },
+    { sessionId: moved.id, kind: "stage_moved", toStageId: first!.id, trigger: "agent_run", at: daysAgo(10) },
+    { sessionId: old.id, kind: "status_changed", fromStatus: "active", toStatus: "done", trigger: "manual", at: daysAgo(40) },
   ]);
   for (const id of [recent.id, old.id]) {
-    await ctx.db.update(features).set({ status: "done" }).where(eq(features.id, id));
+    await ctx.db.update(sessions).set({ status: "done" }).where(eq(sessions.id, id));
   }
-  await ctx.db.update(features).set({ createdAt: daysAgo(40) }).where(eq(features.id, old.id));
-  const run = (featureId: string, status: "succeeded" | "failed", endedAt: Date, costUsd: string | null, role: "stage" | "judge" = "stage") => ({
+  await ctx.db.update(sessions).set({ createdAt: daysAgo(40) }).where(eq(sessions.id, old.id));
+  const run = (sessionId: string, status: "succeeded" | "failed", endedAt: Date, costUsd: string | null, role: "stage" | "judge" = "stage") => ({
     type: "pipeline" as const,
-    featureId,
+    sessionId,
     stageId: first!.id,
     agentProfileId: profile.id,
     prompt: "",
@@ -3542,7 +3542,7 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
     previous: Record<string, number>;
     buckets: ({ start: string } & Record<Bar, number>)[];
     byStage: { stageId: string | null; name: string; movesIn: number; cardsNow: number }[];
-    byFeature: { featureId: string; runs: number; costUsd: number | null; runsWithoutCost: number; stageMoves: number }[];
+    bySession: { sessionId: string; runs: number; costUsd: number | null; runsWithoutCost: number; stageMoves: number }[];
     bySwarm: unknown[];
   };
   const sumOf = (a: Analytics, key: Bar) =>
@@ -3595,7 +3595,7 @@ test("analytics figures cover one window, and the bars sum to the tiles", async 
   assert.equal(done.cardsNow, 2, "both done cards sit in Done now, whenever they got there");
 
   assert.deepEqual(
-    month.byFeature.map((row) => [row.featureId, row.runs, row.costUsd, row.runsWithoutCost, row.stageMoves]),
+    month.bySession.map((row) => [row.sessionId, row.runs, row.costUsd, row.runsWithoutCost, row.stageMoves]),
     [
       [moved.id, 1, 2, 0, 1],
       [recent.id, 2, 1.5, 1, 2],
@@ -3670,20 +3670,20 @@ test("a project can span several repositories", { timeout: 90_000 }, async () =>
     ["web", "api"],
   );
 
-  const feature = await createFeature(project.id, "Cross cutting change");
+  const session = await createSession(project.id, "Cross cutting change");
   const profile = await fakeProfile("multi-repo-fake");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   const started = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
     }),
   );
   assert.equal(await waitForRun(started.id), "succeeded");
 
   // With several repos the agent starts at the workspace root.
-  const workspace = ctx.worktrees.workspacePath(feature.id);
+  const workspace = ctx.worktrees.workspacePath(session.id);
   for (const name of ["web", "api"]) {
     const dir = path.join(workspace, name);
     const gitDir = await run("git", ["-C", dir, "rev-parse", "--git-dir"]);
@@ -3779,16 +3779,16 @@ test("resolve-conflicts starts the work agent on a conflicted pull request", { t
     await unassignStages(project.id);
     ctx.github = github as unknown as NonNullable<AppContext["github"]>;
 
-    const feature = await createFeature(project.id, "Conflicted card");
+    const session = await createSession(project.id, "Conflicted card");
     const worker = await fakeProfile("resolve-conflicts-agent");
 
-    const early = await app.request(`/api/features/${feature.id}/resolve-conflicts`, { method: "POST" });
+    const early = await app.request(`/api/sessions/${session.id}/resolve-conflicts`, { method: "POST" });
     assert.equal(early.status, 409);
 
-    await ctx.db.update(features).set({ branchName: "feature/conflicted" }).where(eq(features.id, feature.id));
+    await ctx.db.update(sessions).set({ branchName: "feature/conflicted" }).where(eq(sessions.id, session.id));
     const [repoRow] = await ctx.db.select().from(repositories).where(eq(repositories.projectId, project.id));
-    await ctx.db.insert(featurePullRequests).values({
-      featureId: feature.id,
+    await ctx.db.insert(sessionPullRequests).values({
+      sessionId: session.id,
       repositoryId: repoRow!.id,
       repoUrl: "https://github.com/acme/resolve-conflicts",
       branch: "feature/conflicted",
@@ -3797,13 +3797,13 @@ test("resolve-conflicts starts the work agent on a conflicted pull request", { t
     });
 
     const status = await json<{ name: string; number: number; state: string }[]>(
-      await app.request(`/api/features/${feature.id}/merge-status`),
+      await app.request(`/api/sessions/${session.id}/merge-status`),
     );
     assert.equal(status.length, 1);
     assert.equal(status[0]?.number, 41);
     assert.equal(status[0]?.state, "conflicted");
 
-    const noRun = await app.request(`/api/features/${feature.id}/resolve-conflicts`, { method: "POST" });
+    const noRun = await app.request(`/api/sessions/${session.id}/resolve-conflicts`, { method: "POST" });
     assert.equal(noRun.status, 400);
 
     // On a runner the server cannot push the branch, so the button refuses.
@@ -3812,7 +3812,7 @@ test("resolve-conflicts starts the work agent on a conflicted pull request", { t
       .insert(agentRuns)
       .values({
         type: "pipeline",
-        featureId: feature.id,
+        sessionId: session.id,
         stageId: pipeline.stages[0]!.id,
         agentProfileId: worker.id,
         prompt: "build the thing",
@@ -3821,13 +3821,13 @@ test("resolve-conflicts starts the work agent on a conflicted pull request", { t
         cliSessionId: "conflict-sess",
       })
       .returning();
-    const onRunner = await app.request(`/api/features/${feature.id}/resolve-conflicts`, { method: "POST" });
+    const onRunner = await app.request(`/api/sessions/${session.id}/resolve-conflicts`, { method: "POST" });
     assert.equal(onRunner.status, 409);
     assert.match(((await onRunner.json()) as { error: string }).error, /runner/);
 
     await ctx.db.update(agentRuns).set({ executor: "server" }).where(eq(agentRuns.id, planted!.id));
     const started = await json<{ id: string; role: string; agentProfileId: string; cliSessionId: string | null; prompt: string }>(
-      await app.request(`/api/features/${feature.id}/resolve-conflicts`, { method: "POST" }),
+      await app.request(`/api/sessions/${session.id}/resolve-conflicts`, { method: "POST" }),
     );
     assert.equal(started.role, "rebase");
     assert.equal(started.agentProfileId, worker.id, "the card's own agent resolves");
@@ -3837,28 +3837,28 @@ test("resolve-conflicts starts the work agent on a conflicted pull request", { t
     assert.match(started.prompt, /git fetch origin main/, "the fetch step is a runnable command");
     assert.deepEqual(asked.at(-1), { owner: "acme", repo: "resolve-conflicts", prNumber: 41 });
 
-    const busy = await app.request(`/api/features/${feature.id}/resolve-conflicts`, { method: "POST" });
+    const busy = await app.request(`/api/sessions/${session.id}/resolve-conflicts`, { method: "POST" });
     assert.equal(busy.status, 409);
     await app.request(`/api/runs/${started.id}/cancel`, { method: "POST" });
     await waitForRun(started.id);
 
     mergeAnswer = "clean";
-    const clean = await app.request(`/api/features/${feature.id}/resolve-conflicts`, { method: "POST" });
+    const clean = await app.request(`/api/sessions/${session.id}/resolve-conflicts`, { method: "POST" });
     assert.equal(clean.status, 409);
     assert.match(((await clean.json()) as { error: string }).error, /no merge conflicts/);
 
     // "unknown" is not "clean": GitHub may still be computing.
     mergeAnswer = "unknown";
-    const unknown = await app.request(`/api/features/${feature.id}/resolve-conflicts`, { method: "POST" });
+    const unknown = await app.request(`/api/sessions/${session.id}/resolve-conflicts`, { method: "POST" });
     assert.equal(unknown.status, 409);
     assert.match(((await unknown.json()) as { error: string }).error, /not finished computing/);
 
-    // A hand-linked pull request writes only features.pr_number.
+    // A hand-linked pull request writes only sessions.pr_number.
     mergeAnswer = "conflicted";
-    await ctx.db.delete(featurePullRequests).where(eq(featurePullRequests.featureId, feature.id));
-    await ctx.db.update(features).set({ prNumber: 41 }).where(eq(features.id, feature.id));
+    await ctx.db.delete(sessionPullRequests).where(eq(sessionPullRequests.sessionId, session.id));
+    await ctx.db.update(sessions).set({ prNumber: 41 }).where(eq(sessions.id, session.id));
     const linked = await json<{ number: number; state: string }[]>(
-      await app.request(`/api/features/${feature.id}/merge-status`),
+      await app.request(`/api/sessions/${session.id}/merge-status`),
     );
     assert.equal(linked.length, 1, "a hand-linked pull request still answers merge-status");
     assert.equal(linked[0]?.number, 41);
@@ -3875,30 +3875,30 @@ test("resolve-conflicts starts the work agent on a conflicted pull request", { t
  */
 test("publishing on demand needs a branch, and no GitHub connection", { timeout: 60_000 }, async () => {
   const { project } = await setupProject("Manual publish");
-  const feature = await createFeature(project.id, "Publish me by hand");
+  const session = await createSession(project.id, "Publish me by hand");
 
-  const noBranch = await app.request(`/api/features/${feature.id}/publish`, { method: "POST" });
+  const noBranch = await app.request(`/api/sessions/${session.id}/publish`, { method: "POST" });
   assert.equal(noBranch.status, 409);
   assert.match(((await noBranch.json()) as { error: string }).error, /no branch yet/);
 
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   const noGithub = await json<{ published: unknown[]; pushed: unknown[] }>(
-    await app.request(`/api/features/${feature.id}/publish`, { method: "POST" }),
+    await app.request(`/api/sessions/${session.id}/publish`, { method: "POST" }),
   );
   assert.deepEqual([noGithub.published, noGithub.pushed], [[], []], "no connection is not a refusal, and no commit is no push");
 });
 
 test("deleting an agent takes its runs with it", { timeout: 90_000 }, async () => {
   const { project, stages: pipelineStages } = await setupProject("Deletable agent");
-  const feature = await createFeature(project.id, "Ran once");
+  const session = await createSession(project.id, "Ran once");
   const profile = await fakeProfile("disposable");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   await patchStage(pipelineStages[0]!.id, { defaultAgentProfileId: profile.id });
   const run = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
     }),
   );
   assert.equal(await waitForRun(run.id, 90_000), "succeeded");
@@ -3912,54 +3912,54 @@ test("deleting an agent takes its runs with it", { timeout: 90_000 }, async () =
   const events = await ctx.db.select().from(runEvents).where(eq(runEvents.runId, run.id));
   assert.equal(events.length, 0, "and so did its transcript");
 
-  assert.equal((await app.request(`/api/features/${feature.id}`)).status, 200, "the card stays");
+  assert.equal((await app.request(`/api/sessions/${session.id}`)).status, 200, "the card stays");
 });
 
 test("a card created by mistake can be deleted, and a repeat answers 404", async () => {
   const { project } = await setupProject("Deletable card");
-  const feature = await createFeature(project.id, "Typo in the tilte");
+  const session = await createSession(project.id, "Typo in the tilte");
 
-  const deleted = await app.request(`/api/features/${feature.id}`, { method: "DELETE" });
+  const deleted = await app.request(`/api/sessions/${session.id}`, { method: "DELETE" });
   assert.equal(deleted.status, 200);
   assert.deepEqual(await deleted.json(), { ok: true });
 
-  const listed = await json<{ id: string }[]>(await app.request(`/api/features?projectId=${project.id}`));
-  assert.ok(!listed.some((f) => f.id === feature.id), "it is off the board, not filtered out of one view");
-  assert.equal((await app.request(`/api/features/${feature.id}`)).status, 404);
+  const listed = await json<{ id: string }[]>(await app.request(`/api/sessions?projectId=${project.id}`));
+  assert.ok(!listed.some((f) => f.id === session.id), "it is off the board, not filtered out of one view");
+  assert.equal((await app.request(`/api/sessions/${session.id}`)).status, 404);
 
   // 404 on a repeat, so the route does not confirm which ids exist.
-  const again = await app.request(`/api/features/${feature.id}`, { method: "DELETE" });
+  const again = await app.request(`/api/sessions/${session.id}`, { method: "DELETE" });
   assert.equal(again.status, 404);
 });
 
 test("deleting a card whose driver is not configured does not ask for a retry", async () => {
   const { project } = await setupProject("Delete missing driver");
-  const feature = await createFeature(project.id, "Sprite leftover");
+  const session = await createSession(project.id, "Sprite leftover");
   await ctx.db.insert(sandboxes).values({
     projectId: project.id,
-    featureId: feature.id,
+    sessionId: session.id,
     provider: "sprite",
-    externalId: `delete-sprite-${feature.id}`,
+    externalId: `delete-sprite-${session.id}`,
     status: "ready",
     workdir: "/workspace",
   });
 
-  const deleted = await app.request(`/api/features/${feature.id}`, { method: "DELETE" });
+  const deleted = await app.request(`/api/sessions/${session.id}`, { method: "DELETE" });
   assert.equal(deleted.status, 409);
   const body = (await deleted.json()) as { error: string };
   assert.match(body.error, /No sprite driver is configured on this server/);
   assert.doesNotMatch(body.error, /try again/i);
-  assert.equal((await app.request(`/api/features/${feature.id}`)).status, 200, "the card stays");
+  assert.equal((await app.request(`/api/sessions/${session.id}`)).status, 200, "the card stays");
 });
 
 /** Transfer failures are 503 because a retry can work. A missing driver is not. */
 test("attaching a file is refused when this server has no driver for the sandbox", async () => {
   const { project, stages } = await setupProject("Attach missing driver");
-  const feature = await createFeature(project.id, "Attach");
+  const session = await createSession(project.id, "Attach");
   const profile = await fakeProfile("attach-missing-driver");
   await ctx.db.insert(agentRuns).values({
     type: "pipeline",
-    featureId: feature.id,
+    sessionId: session.id,
     stageId: stages[0]!.id,
     agentProfileId: profile.id,
     prompt: "work",
@@ -3967,14 +3967,14 @@ test("attaching a file is refused when this server has no driver for the sandbox
   });
   await ctx.db.insert(sandboxes).values({
     projectId: project.id,
-    featureId: feature.id,
+    sessionId: session.id,
     provider: "sprite",
-    externalId: `attach-sprite-${feature.id}`,
+    externalId: `attach-sprite-${session.id}`,
     status: "ready",
     workdir: "/workspace",
   });
 
-  const res = await app.request(`/api/features/${feature.id}/message`, {
+  const res = await app.request(`/api/sessions/${session.id}/message`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -3994,15 +3994,15 @@ test("attaching a file is refused when this server has no driver for the sandbox
  */
 test("rollback names the driver that was asked, and a missing driver is not unsupported rollback", async () => {
   const { project, stages } = await setupProject("Rollback driver");
-  const feature = await createFeature(project.id, "Roll local");
+  const session = await createSession(project.id, "Roll local");
   const profile = await fakeProfile("rollback-driver");
   const [dockerBox] = await ctx.db
     .insert(sandboxes)
     .values({
       projectId: project.id,
-      featureId: feature.id,
+      sessionId: session.id,
       provider: "docker",
-      externalId: `rollback-docker-${feature.id}`,
+      externalId: `rollback-docker-${session.id}`,
       status: "ready",
       workdir: "/workspace",
     })
@@ -4011,7 +4011,7 @@ test("rollback names the driver that was asked, and a missing driver is not unsu
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: feature.id,
+      sessionId: session.id,
       stageId: stages[0]!.id,
       agentProfileId: profile.id,
       prompt: "work",
@@ -4026,14 +4026,14 @@ test("rollback names the driver that was asked, and a missing driver is not unsu
   const localBody = (await local.json()) as { error: string };
   assert.match(localBody.error, /local-process sandboxes do not support rollback/);
 
-  const spriteFeature = await createFeature(project.id, "Roll sprite");
+  const spriteSession = await createSession(project.id, "Roll sprite");
   const [spriteBox] = await ctx.db
     .insert(sandboxes)
     .values({
       projectId: project.id,
-      featureId: spriteFeature.id,
+      sessionId: spriteSession.id,
       provider: "sprite",
-      externalId: `rollback-sprite-${spriteFeature.id}`,
+      externalId: `rollback-sprite-${spriteSession.id}`,
       status: "ready",
       workdir: "/workspace",
     })
@@ -4042,7 +4042,7 @@ test("rollback names the driver that was asked, and a missing driver is not unsu
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: spriteFeature.id,
+      sessionId: spriteSession.id,
       stageId: stages[0]!.id,
       agentProfileId: profile.id,
       prompt: "work",
@@ -4075,21 +4075,21 @@ test("tools treats a non-uuid projectId as no project and does not error", async
 
 test("deleting a worked card takes its runs, transcript and sandbox, and leaves the branch", { timeout: 90_000 }, async () => {
   const { project, stages: pipelineStages } = await setupProject("Deletable worked card");
-  const feature = await createFeature(project.id, "Ran before it went");
+  const session = await createSession(project.id, "Ran before it went");
   const profile = await fakeProfile("worked-then-deleted");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   await patchStage(pipelineStages[0]!.id, { defaultAgentProfileId: profile.id });
   const started = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
     }),
   );
   assert.equal(await waitForRun(started.id, 90_000), "succeeded");
 
-  const { branchName } = await json<{ branchName: string }>(await app.request(`/api/features/${feature.id}`));
-  const [sandboxRow] = await ctx.db.select().from(sandboxes).where(eq(sandboxes.featureId, feature.id));
+  const { branchName } = await json<{ branchName: string }>(await app.request(`/api/sessions/${session.id}`));
+  const [sandboxRow] = await ctx.db.select().from(sandboxes).where(eq(sandboxes.sessionId, session.id));
   assert.ok(sandboxRow, "the run left a sandbox row, which is the thing the delete has to clean up");
 
   // Watches the driver.destroy call instead of trusting the status code.
@@ -4100,7 +4100,7 @@ test("deleting a worked card takes its runs, transcript and sandbox, and leaves 
     await realDestroy(handle);
   };
   try {
-    const res = await app.request(`/api/features/${feature.id}`, { method: "DELETE" });
+    const res = await app.request(`/api/sessions/${session.id}`, { method: "DELETE" });
     assert.equal(res.status, 200);
   } finally {
     ctx.drivers.default.destroy = realDestroy;
@@ -4111,21 +4111,21 @@ test("deleting a worked card takes its runs, transcript and sandbox, and leaves 
     [sandboxRow!.externalId],
     "the machine is destroyed, not merely forgotten about",
   );
-  assert.equal((await ctx.db.select().from(features).where(eq(features.id, feature.id))).length, 0);
-  assert.equal((await ctx.db.select().from(agentRuns).where(eq(agentRuns.featureId, feature.id))).length, 0);
+  assert.equal((await ctx.db.select().from(sessions).where(eq(sessions.id, session.id))).length, 0);
+  assert.equal((await ctx.db.select().from(agentRuns).where(eq(agentRuns.sessionId, session.id))).length, 0);
   assert.equal(
     (await ctx.db.select().from(runEvents).where(eq(runEvents.runId, started.id))).length,
     0,
     "the transcript went with the run",
   );
-  assert.equal((await ctx.db.select().from(featureEvents).where(eq(featureEvents.featureId, feature.id))).length, 0);
+  assert.equal((await ctx.db.select().from(sessionEvents).where(eq(sessionEvents.sessionId, session.id))).length, 0);
   assert.equal((await ctx.db.select().from(sandboxes).where(eq(sandboxes.id, sandboxRow!.id))).length, 0);
   // A sandbox row without its card could never be found and would keep
   // billing.
   const orphans = await ctx.db
     .select()
     .from(sandboxes)
-    .where(and(eq(sandboxes.projectId, project.id), isNull(sandboxes.featureId)));
+    .where(and(eq(sandboxes.projectId, project.id), isNull(sandboxes.sessionId)));
   assert.equal(orphans.length, 0, "no sandbox row is left pointing at nothing");
 
   const branches = await run("git", ["-C", repoDir, "branch", "--list", branchName]);
@@ -4135,15 +4135,15 @@ test("deleting a worked card takes its runs, transcript and sandbox, and leaves 
 /** Refused: a delete must not silently kill a running agent. */
 test("a card an agent is working cannot be deleted", async () => {
   const { project, stages: pipelineStages } = await setupProject("Busy card");
-  const feature = await createFeature(project.id, "Being worked right now");
+  const session = await createSession(project.id, "Being worked right now");
   const profile = await fakeProfile("still-going");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   // A run row, not a live agent: the refusal reads the row's status.
   const [working] = await ctx.db
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: feature.id,
+      sessionId: session.id,
       stageId: pipelineStages[0]!.id,
       agentProfileId: profile.id,
       prompt: "",
@@ -4151,28 +4151,28 @@ test("a card an agent is working cannot be deleted", async () => {
     })
     .returning();
 
-  const refused = await app.request(`/api/features/${feature.id}`, { method: "DELETE" });
+  const refused = await app.request(`/api/sessions/${session.id}`, { method: "DELETE" });
   assert.equal(refused.status, 409);
   // Its own sentence, not CARD_BUSY.
   assert.equal(((await refused.json()) as { error: string }).error, CARD_BUSY_DELETE);
-  assert.equal((await app.request(`/api/features/${feature.id}`)).status, 200, "the card is where it was");
+  assert.equal((await app.request(`/api/sessions/${session.id}`)).status, 200, "the card is where it was");
   assert.equal((await ctx.db.select().from(agentRuns).where(eq(agentRuns.id, working!.id))).length, 1);
 
   // Queued counts as working, so run.execute never names a deleted run.
   await ctx.db.update(agentRuns).set({ status: "queued" }).where(eq(agentRuns.id, working!.id));
-  assert.equal((await app.request(`/api/features/${feature.id}`, { method: "DELETE" })).status, 409);
+  assert.equal((await app.request(`/api/sessions/${session.id}`, { method: "DELETE" })).status, 409);
 
   await ctx.db.update(agentRuns).set({ status: "cancelled" }).where(eq(agentRuns.id, working!.id));
-  assert.equal((await app.request(`/api/features/${feature.id}`, { method: "DELETE" })).status, 200);
+  assert.equal((await app.request(`/api/sessions/${session.id}`, { method: "DELETE" })).status, 200);
 });
 
 /** A deleted card with a running machine would bill with nothing to find it. */
 test("a sandbox that will not die keeps its card", async () => {
   const { project } = await setupProject("Stubborn sandbox");
-  const feature = await createFeature(project.id, "Has a machine that argues");
+  const session = await createSession(project.id, "Has a machine that argues");
   await ctx.db.insert(sandboxes).values({
     projectId: project.id,
-    featureId: feature.id,
+    sessionId: session.id,
     provider: "docker",
     externalId: "sandbox-that-will-not-die",
     status: "hibernated",
@@ -4185,7 +4185,7 @@ test("a sandbox that will not die keeps its card", async () => {
   };
   let body: { error: string };
   try {
-    const res = await app.request(`/api/features/${feature.id}`, { method: "DELETE" });
+    const res = await app.request(`/api/sessions/${session.id}`, { method: "DELETE" });
     assert.equal(res.status, 502);
     body = (await res.json()) as { error: string };
   } finally {
@@ -4194,20 +4194,20 @@ test("a sandbox that will not die keeps its card", async () => {
   assert.match(body.error, /the machine did not answer/, "the reason reaches the person, not just the log");
   assert.match(body.error, /The session was not deleted/);
 
-  assert.equal((await app.request(`/api/features/${feature.id}`)).status, 200, "nothing observable changed");
-  const rows = await ctx.db.select().from(sandboxes).where(eq(sandboxes.featureId, feature.id));
+  assert.equal((await app.request(`/api/sessions/${session.id}`)).status, 200, "nothing observable changed");
+  const rows = await ctx.db.select().from(sandboxes).where(eq(sandboxes.sessionId, session.id));
   assert.equal(rows.length, 1, "and the row still points at the machine, so a retry can find it");
 });
 
 /** A start blocked on the delete's row lock wakes to a card that is gone. */
 test("starting a run on a card that was deleted answers gone, not a foreign key error", async () => {
   const { project, stages: pipelineStages } = await setupProject("Gone card");
-  const feature = await createFeature(project.id, "Deleted mid start");
+  const session = await createSession(project.id, "Deleted mid start");
   const profile = await fakeProfile("too-late");
-  assert.equal((await app.request(`/api/features/${feature.id}`, { method: "DELETE" })).status, 200);
+  assert.equal((await app.request(`/api/sessions/${session.id}`, { method: "DELETE" })).status, 200);
 
   const outcome = await startRunIfIdle(ctx.db, {
-    featureId: feature.id,
+    sessionId: session.id,
     stageId: pipelineStages[0]!.id,
     agentProfileId: profile.id,
     prompt: "",
@@ -4218,10 +4218,10 @@ test("starting a run on a card that was deleted answers gone, not a foreign key 
   const created = await app.request("/api/runs", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+    body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
   });
   assert.equal(created.status, 404);
-  const message = await app.request(`/api/features/${feature.id}/message`, {
+  const message = await app.request(`/api/sessions/${session.id}/message`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ text: "anybody there" }),
@@ -4408,15 +4408,15 @@ test("a repository's setup command runs before the agent, once per sandbox", { t
   });
   assert.equal(patched.status, 200);
 
-  const feature = await createFeature(project.id, "Needs a toolchain");
+  const session = await createSession(project.id, "Needs a toolchain");
   const profile = await fakeProfile("setup-fake");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
 
   const first = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
     }),
   );
   assert.equal(await waitForRun(first.id, 90_000), "succeeded");
@@ -4425,14 +4425,14 @@ test("a repository's setup command runs before the agent, once per sandbox", { t
   assert.match(transcript, /Setting up .*: printf/, "the transcript says what ran");
   assert.match(transcript, /Setup for .* finished/);
 
-  const logPath = path.join(ctx.worktrees.worktreePath(feature.id, repoNameOf(checkout)), "setup-log.txt");
+  const logPath = path.join(ctx.worktrees.worktreePath(session.id, repoNameOf(checkout)), "setup-log.txt");
   assert.equal(await readFile(logPath, "utf8"), "ran\n", "the command really ran, in the checkout");
 
   const second = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
     }),
   );
   assert.equal(await waitForRun(second.id, 90_000), "succeeded");
@@ -4463,14 +4463,14 @@ test("a setup command that fails reaches the agent instead of preventing startup
     body: JSON.stringify({ setupCommand: "echo 'no such package' >&2; exit 7" }),
   });
 
-  const feature = await createFeature(project.id, "Cannot build");
+  const session = await createSession(project.id, "Cannot build");
   const profile = await fakeProfile("setup-fail-fake");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   const started = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
     }),
   );
 
@@ -4501,12 +4501,12 @@ test("a build-only setup command is deferred to agent checks", { timeout: 120_00
   const prompts: string[] = [];
   const spy = mock.method(adapter, "buildCommand", (input) => { prompts.push(input.prompt); return build(input); });
   try {
-    const feature = await createFeature(project.id, "Build after editing");
+    const session = await createSession(project.id, "Build after editing");
     const profile = await fakeProfile("deferred-build-fake");
-    await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+    await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
     const started = await json<{ id: string }>(await app.request("/api/runs", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
     }));
     assert.equal(await waitForRun(started.id, 90_000), "succeeded");
     const transcript = await (await app.request(`/api/runs/${started.id}/transcript`)).text();
@@ -4515,7 +4515,7 @@ test("a build-only setup command is deferred to agent checks", { timeout: 120_00
     assert.ok(prompts.some((prompt) => prompt.includes("turbo run build && pnpm test") && prompt.includes("Build and test after making your changes")));
     const followUp = await json<{ id: string }>(await app.request("/api/runs", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id, prompt: "Check again" }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id, prompt: "Check again" }),
     }));
     assert.equal(await waitForRun(followUp.id, 90_000), "succeeded");
     const followUpTranscript = await (await app.request(`/api/runs/${followUp.id}/transcript`)).text();
@@ -4551,15 +4551,15 @@ test("stage write-ups stay on the branch but out of the pull request", { timeout
     },
   };
   const { project } = await setupProject("Stage notes");
-  const feature = await createFeature(project.id, "Notes stay home");
+  const session = await createSession(project.id, "Notes stay home");
   const repositories = [
     { id: null, name: "notes", repoUrl: "https://github.com/acme/notes", defaultBranch: "main", worktreePath: work },
   ];
 
-  const { failures } = await publishFeatureBranches(
+  const { failures } = await publishSessionBranches(
     ctx.db,
     publisher,
-    { featureId: feature.id, featureTitle: "Notes stay home", branch, repositories },
+    { sessionId: session.id, sessionName: "Notes stay home", branch, repositories },
     { remoteUrl: () => bare },
   );
   assert.deepEqual(failures, []);
@@ -4675,7 +4675,7 @@ test("a new agent branches off origin's latest default branch in every repositor
   const rows = await json<{ defaultBranch: string }[]>(await app.request(`/api/projects/${project.id}/repositories`));
   assert.deepEqual(rows.map((r) => r.defaultBranch), ["master", "trunk"]);
 
-  const { featureId, run: started } = await json<{ featureId: string; run: { id: string } }>(
+  const { sessionId, run: started } = await json<{ sessionId: string; run: { id: string } }>(
     await app.request(`/api/projects/${project.id}/sessions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -4683,7 +4683,7 @@ test("a new agent branches off origin's latest default branch in every repositor
     }),
   );
   assert.equal(await waitForRun(started.id), "succeeded");
-  const [card] = await ctx.db.select().from(features).where(eq(features.id, featureId));
+  const [card] = await ctx.db.select().from(sessions).where(eq(sessions.id, sessionId));
   for (const repo of [web, api]) {
     await run("git", ["-C", repo.checkout, "merge-base", "--is-ancestor", repo.tip, card!.branchName!]);
   }
@@ -4789,14 +4789,14 @@ test("the server pushes each repository the agent committed in", { timeout: 90_0
   };
 
   const { project } = await setupProject("Publishing");
-  const feature = await createFeature(project.id, "Publish me");
+  const session = await createSession(project.id, "Publish me");
   const repositories = [
     { id: null, name: "worked-in", repoUrl: "https://github.com/acme/worked-in", defaultBranch: "main", worktreePath: work },
     { id: null, name: "untouched", repoUrl: "https://github.com/acme/untouched", defaultBranch: "main", worktreePath: untouched },
   ];
-  const { published, failures } = await publishFeatureBranches(ctx.db, publisher, {
-    featureId: feature.id,
-    featureTitle: "Publish me",
+  const { published, failures } = await publishSessionBranches(ctx.db, publisher, {
+    sessionId: session.id,
+    sessionName: "Publish me",
     branch,
     repositories,
   }, { remoteUrl: () => bare });
@@ -4810,22 +4810,22 @@ test("the server pushes each repository the agent committed in", { timeout: 90_0
   const remoteFile = await run("git", ["-C", bare, "show", `${branch}:done.md`]);
   assert.match(remoteFile.stdout, /the agent's work/);
 
-  const rows = await ctx.db.select().from(featurePullRequests).where(eq(featurePullRequests.featureId, feature.id));
+  const rows = await ctx.db.select().from(sessionPullRequests).where(eq(sessionPullRequests.sessionId, session.id));
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.number, 42);
-  await publishFeatureBranches(ctx.db, publisher, {
-    featureId: feature.id,
-    featureTitle: "Publish me",
+  await publishSessionBranches(ctx.db, publisher, {
+    sessionId: session.id,
+    sessionName: "Publish me",
     branch,
     repositories,
   }, { remoteUrl: () => bare });
   const afterSecond = await ctx.db
     .select()
-    .from(featurePullRequests)
-    .where(eq(featurePullRequests.featureId, feature.id));
+    .from(sessionPullRequests)
+    .where(eq(sessionPullRequests.sessionId, session.id));
   assert.equal(afterSecond.length, 1, "a second stage reuses the pull request rather than opening another");
 
-  const [mirrored] = await ctx.db.select().from(features).where(eq(features.id, feature.id));
+  const [mirrored] = await ctx.db.select().from(sessions).where(eq(sessions.id, session.id));
   assert.equal(mirrored?.prNumber, 42);
 });
 
@@ -4844,10 +4844,10 @@ test("a card's first push is its lease even when GitHub refused the pull request
   await commit("first.md");
 
   const { project } = await setupProject("Refused");
-  const feature = await createFeature(project.id, "Refused");
+  const session = await createSession(project.id, "Refused");
   const plan = {
-    featureId: feature.id,
-    featureTitle: "Refused",
+    sessionId: session.id,
+    sessionName: "Refused",
     branch,
     repositories: [{ id: null, name: "app", repoUrl: "https://github.com/acme/app", defaultBranch: "main", worktreePath: work }],
   };
@@ -4859,10 +4859,10 @@ test("a card's first push is its lease even when GitHub refused the pull request
       throw new Error("Validation Failed: body is too long");
     },
   };
-  const first = await publishFeatureBranches(ctx.db, refusing, plan, { remoteUrl: () => bare });
+  const first = await publishSessionBranches(ctx.db, refusing, plan, { remoteUrl: () => bare });
   assert.match(first.failures[0]?.reason ?? "", /body is too long/);
   const pushed = (await run("git", ["-C", bare, "rev-parse", branch])).stdout.trim();
-  const [saved] = await ctx.db.select().from(features).where(eq(features.id, feature.id));
+  const [saved] = await ctx.db.select().from(sessions).where(eq(sessions.id, session.id));
   assert.deepEqual(saved?.pushedHeads, { [branch]: { "https://github.com/acme/app": pushed } });
 
   const theirs = await mkdtemp(path.join(tmpdir(), "bento-theirs-"));
@@ -4874,7 +4874,7 @@ test("a card's first push is its lease even when GitHub refused the pull request
   const theirHead = (await run("git", ["-C", theirs, "rev-parse", "HEAD"])).stdout.trim();
   await commit("second.md");
 
-  const retry = await publishFeatureBranches(ctx.db, refusing, plan, { remoteUrl: () => bare });
+  const retry = await publishSessionBranches(ctx.db, refusing, plan, { remoteUrl: () => bare });
   assert.match(retry.failures[0]?.reason ?? "", /moved on GitHub since Bento last pushed it/);
   assert.equal((await run("git", ["-C", bare, "rev-parse", branch])).stdout.trim(), theirHead, "their commit is kept");
 });
@@ -4894,10 +4894,10 @@ test("a branch the agent pushed itself is published over, because Bento's commit
   await commit("first.md");
 
   const { project } = await setupProject("Agent push");
-  const feature = await createFeature(project.id, "Agent push");
+  const session = await createSession(project.id, "Agent push");
   const plan = {
-    featureId: feature.id,
-    featureTitle: "Agent push",
+    sessionId: session.id,
+    sessionName: "Agent push",
     branch,
     repositories: [{ id: null, name: "app", repoUrl: "https://github.com/acme/app", defaultBranch: "main", worktreePath: work }],
   };
@@ -4909,7 +4909,7 @@ test("a branch the agent pushed itself is published over, because Bento's commit
       return { prNumber: 15, url: "https://github.com/acme/app/pull/15" };
     },
   };
-  const first = await publishFeatureBranches(ctx.db, github, plan, { remoteUrl: () => bare });
+  const first = await publishSessionBranches(ctx.db, github, plan, { remoteUrl: () => bare });
   assert.deepEqual(first.failures, []);
 
   await commit("second.md");
@@ -4917,7 +4917,7 @@ test("a branch the agent pushed itself is published over, because Bento's commit
   await commit("third.md");
   const head = (await run("git", ["-C", work, "rev-parse", "HEAD"])).stdout.trim();
 
-  const second = await publishFeatureBranches(ctx.db, github, plan, { remoteUrl: () => bare });
+  const second = await publishSessionBranches(ctx.db, github, plan, { remoteUrl: () => bare });
   assert.deepEqual(second.failures, [], "the agent's own push is not somebody else's commit");
   assert.equal((await run("git", ["-C", bare, "rev-parse", branch])).stdout.trim(), head);
 });
@@ -4937,7 +4937,7 @@ test("a publish updates the card's open pull request, and refuses a branch whose
   await commit("first.md");
 
   const { project } = await setupProject("Merged publish");
-  const feature = await createFeature(project.id, "Merged publish");
+  const session = await createSession(project.id, "Merged publish");
   let merged = false;
   let opened = 0;
   const github = {
@@ -4953,9 +4953,9 @@ test("a publish updates the card's open pull request, and refuses a branch whose
     },
   };
   const publish = () =>
-    publishFeatureBranches(ctx.db, github as never, {
-      featureId: feature.id,
-      featureTitle: "Merged publish",
+    publishSessionBranches(ctx.db, github as never, {
+      sessionId: session.id,
+      sessionName: "Merged publish",
       branch,
       repositories: [{ id: null, name: "app", repoUrl: "https://github.com/acme/app", defaultBranch: "main", worktreePath: work }],
     }, { remoteUrl: () => bare });
@@ -4987,7 +4987,7 @@ test("publish succeeds when the feature branch forked before main moved forward"
 
   const branch = "feature/behind-main";
   await run("git", ["-C", work, "checkout", "-q", "-b", branch]);
-  await writeFile(path.join(work, "feature.txt"), "feature work\n");
+  await writeFile(path.join(work, "session.txt"), "feature work\n");
   await run("git", ["-C", work, "add", "-A"]);
   await run("git", [
     "-C", work, "-c", "user.email=test@bento.dev", "-c", "user.name=test", "commit", "-qm", "feature work",
@@ -5014,10 +5014,10 @@ test("publish succeeds when the feature branch forked before main moved forward"
     },
   };
   const { project } = await setupProject("Behind main");
-  const feature = await createFeature(project.id, "Behind main");
-  const { published, failures } = await publishFeatureBranches(ctx.db, publisher, {
-    featureId: feature.id,
-    featureTitle: "Behind main",
+  const session = await createSession(project.id, "Behind main");
+  const { published, failures } = await publishSessionBranches(ctx.db, publisher, {
+    sessionId: session.id,
+    sessionName: "Behind main",
     branch,
     repositories: [
       { id: null, name: "app", repoUrl: "https://github.com/acme/app", defaultBranch: "main", worktreePath: work },
@@ -5031,11 +5031,11 @@ test("publish succeeds when the feature branch forked before main moved forward"
 test("publishing refuses to push to a protected branch", { timeout: 60_000 }, async () => {
   const work = await fixtureRepo("protected");
   const { project } = await setupProject("Protected");
-  const feature = await createFeature(project.id, "Do not merge me");
+  const session = await createSession(project.id, "Do not merge me");
 
   let pushed = false;
   for (const branch of ["main", "master", "MAIN"]) {
-    const { published, failures } = await publishFeatureBranches(
+    const { published, failures } = await publishSessionBranches(
       ctx.db,
       {
         async pushToken() {
@@ -5048,8 +5048,8 @@ test("publishing refuses to push to a protected branch", { timeout: 60_000 }, as
         },
       },
       {
-        featureId: feature.id,
-        featureTitle: "Do not merge me",
+        sessionId: session.id,
+        sessionName: "Do not merge me",
         branch,
         repositories: [
           { id: null, name: "repo", repoUrl: "https://github.com/acme/repo", defaultBranch: "main", worktreePath: work },
@@ -5078,8 +5078,8 @@ test("a base branch the remote does not have is reported in words", { timeout: 6
   ]);
 
   const { project } = await setupProject("No base branch");
-  const feature = await createFeature(project.id, "Nowhere to open it");
-  const { published, failures } = await publishFeatureBranches(
+  const session = await createSession(project.id, "Nowhere to open it");
+  const { published, failures } = await publishSessionBranches(
     ctx.db,
     {
       async pushToken() {
@@ -5090,8 +5090,8 @@ test("a base branch the remote does not have is reported in words", { timeout: 6
       },
     },
     {
-      featureId: feature.id,
-      featureTitle: "Nowhere to open it",
+      sessionId: session.id,
+      sessionName: "Nowhere to open it",
       branch,
       repositories: [
         { id: null, name: "site", repoUrl: "https://github.com/acme/site", defaultBranch: "main", worktreePath: work },
@@ -5283,7 +5283,7 @@ test("removing a repository renumbers the rest and re-points the project", { tim
   assert.equal(twice.status, 409, "the last one is still refused");
 });
 
-test("a repository removed from a project leaves the feature workspace", { timeout: 120_000 }, async () => {
+test("a repository removed from a project leaves the session workspace", { timeout: 120_000 }, async () => {
   const second = await fixtureRepo("leaving");
   const project = await json<{ id: string }>(
     await app.request("/api/projects", {
@@ -5299,21 +5299,21 @@ test("a repository removed from a project leaves the feature workspace", { timeo
     }),
   );
   await unassignStages(project.id);
-  const feature = await createFeature(project.id, "Spans two, then one");
+  const session = await createSession(project.id, "Spans two, then one");
   const profile = await fakeProfile("shrinking-fake");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
 
   const runOnce = async () => {
     const started = await json<{ id: string }>(
       await app.request("/api/runs", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+        body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
       }),
     );
     assert.equal(await waitForRun(started.id), "succeeded");
   };
-  const workspace = ctx.worktrees.workspacePath(feature.id);
+  const workspace = ctx.worktrees.workspacePath(session.id);
   const checkedOut = async () =>
     (await readdir(workspace, { withFileTypes: true }))
       // Bento's own folders beside the checkouts start with a dot.
@@ -5334,7 +5334,7 @@ test("a repository removed from a project leaves the feature workspace", { timeo
   assert.deepEqual(await checkedOut(), ["kept"], "the removed repository is no longer mounted for the agent");
   // The worktree is pruned, or git would refuse the branch elsewhere.
   const listed = await run("git", ["-C", second, "worktree", "list"]);
-  assert.doesNotMatch(listed.stdout, new RegExp(feature.id), "git no longer lists a worktree for the feature");
+  assert.doesNotMatch(listed.stdout, new RegExp(session.id), "git no longer lists a worktree for the session");
 });
 
 /** Runs marked for a runner are never queued to the server's own worker. */
@@ -5346,15 +5346,15 @@ test("a runner executes work the server holds for it", { timeout: 90_000 }, asyn
     sql`update projects set executor = 'runner' where id = ${project.id}`,
   );
 
-  const feature = await createFeature(project.id, "Runner feature");
+  const session = await createSession(project.id, "Runner session");
   const profile = await fakeProfile("runner-fake");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
 
   const created = await json<{ id: string; status: string; executor: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
     }),
   );
   assert.equal(created.executor, "runner");
@@ -5378,7 +5378,7 @@ test("a runner executes work the server holds for it", { timeout: 90_000 }, asyn
   assert.equal(claim.run.id, created.id);
   assert.equal(claim.agent?.cli, "fake");
   assert.equal(claim.repositories?.length, 1);
-  assert.match(claim.run.prompt, /Runner feature/);
+  assert.match(claim.run.prompt, /Runner session/);
 
   const second = (await (
     await app.request("/api/runner/claim", {
@@ -5438,11 +5438,11 @@ test("a claimed OpenCode run receives its custom provider configuration and key"
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ name: "Runner custom OpenCode", cli: "opencode", model: "runner-models/model-a" }),
   }));
-  const feature = await createFeature(project.id, "Custom provider work");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  const session = await createSession(project.id, "Custom provider work");
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   const created = await json<{ id: string }>(await app.request("/api/runs", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+    body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
   }));
   const claim = await json<{ run: { id: string }; customProvider: { env: Record<string, string>; missingKey: boolean; selection: { slug: string; modelId: string } } }>(
     await app.request("/api/runner/claim", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ runnerId: "custom-runner" }) }),
@@ -5464,15 +5464,15 @@ test("a card with a run in flight refuses a second start", { timeout: 90_000 }, 
   const { project } = await setupProject("Busy card");
   await ctx.db.execute(sql`update projects set executor = 'runner' where id = ${project.id}`);
 
-  const feature = await createFeature(project.id, "Busy feature");
+  const session = await createSession(project.id, "Busy session");
   const profile = await fakeProfile("busy-fake");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
 
   const start = () =>
     app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
     });
   const first = await json<{ id: string }>(await start());
 
@@ -5481,7 +5481,7 @@ test("a card with a run in flight refuses a second start", { timeout: 90_000 }, 
   const refusal = (await duplicate.json()) as { error: string };
   assert.match(refusal.error, /already working/);
 
-  const detail = await json<{ runs: unknown[] }>(await app.request(`/api/features/${feature.id}`));
+  const detail = await json<{ runs: unknown[] }>(await app.request(`/api/sessions/${session.id}`));
   assert.equal(detail.runs.length, 1, "only one run may exist for the card");
 
   await app.request(`/api/runs/${first.id}/cancel`, { method: "POST" });
@@ -5496,14 +5496,14 @@ test("only the machine that claimed a run may report on it", { timeout: 90_000 }
   const { project } = await setupProject("Report guard");
   await ctx.db.execute(sql`update projects set executor = 'runner' where id = ${project.id}`);
 
-  const feature = await createFeature(project.id, "Guarded feature");
+  const session = await createSession(project.id, "Guarded session");
   const profile = await fakeProfile("guard-fake");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   const created = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
     }),
   );
 
@@ -5536,14 +5536,14 @@ test("only the machine that claimed a run may report on it", { timeout: 90_000 }
 
 test("server-executed runs cannot be reported by a runner", { timeout: 90_000 }, async () => {
   const { project } = await setupProject("Server executed");
-  const feature = await createFeature(project.id, "Server feature");
+  const session = await createSession(project.id, "Server session");
   const profile = await fakeProfile("server-exec-fake");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
   const created = await json<{ id: string; executor: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id }),
     }),
   );
   assert.equal(created.executor, "server");
@@ -5560,15 +5560,15 @@ test("server-executed runs cannot be reported by a runner", { timeout: 90_000 },
 /** Cancelling is not a failure: it must not trip the gate or advance the card. */
 test("a running agent can be cancelled", { timeout: 90_000 }, async () => {
   const { project, stages } = await setupProject("Cancellable");
-  const feature = await createFeature(project.id, "Stop me");
+  const session = await createSession(project.id, "Stop me");
   const profile = await fakeProfile("slow-fake");
-  await app.request(`/api/features/${feature.id}/advance`, { method: "POST" });
+  await app.request(`/api/sessions/${session.id}/advance`, { method: "POST" });
 
   const run = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id, prompt: "SLOW please wait" }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id, prompt: "SLOW please wait" }),
     }),
   );
 
@@ -5588,7 +5588,7 @@ test("a running agent can be cancelled", { timeout: 90_000 }, async () => {
   assert.equal(again.status, 409);
 
   const after = await json<{ currentStageId: string; status: string }>(
-    await app.request(`/api/features/${feature.id}`),
+    await app.request(`/api/sessions/${session.id}`),
   );
   assert.equal(after.currentStageId, stages[0]!.id, "cancelling must not advance the card");
 });
@@ -5598,11 +5598,11 @@ test("a running agent can be cancelled", { timeout: 90_000 }, async () => {
 
 test("a finished card's sandbox is destroyed, and only once it is really gone", async () => {
   const { project } = await setupProject("Reaper");
-  const feature = await createFeature(project.id, "Card that ends");
+  const session = await createSession(project.id, "Card that ends");
 
   await ctx.db.insert(sandboxes).values({
     projectId: project.id,
-    featureId: feature.id,
+    sessionId: session.id,
     provider: "docker",
     externalId: "reaper-box",
     status: "ready",
@@ -5624,23 +5624,23 @@ test("a finished card's sandbox is destroyed, and only once it is really gone", 
 
   try {
     // A machine the driver says still exists must not be marked destroyed.
-    await assert.rejects(() => reapSandbox(ctx, feature.id), /still there/);
+    await assert.rejects(() => reapSandbox(ctx, session.id), /still there/);
     assert.deepEqual(destroyed, ["reaper-box"], "it did try");
     const [afterFailure] = await ctx.db
       .select()
       .from(sandboxes)
-      .where(eq(sandboxes.featureId, feature.id));
+      .where(eq(sandboxes.sessionId, session.id));
     assert.equal(afterFailure?.status, "ready", "a machine that survived is not recorded as gone");
 
     stillThere = false;
-    await reapSandbox(ctx, feature.id);
+    await reapSandbox(ctx, session.id);
     const [afterSuccess] = await ctx.db
       .select()
       .from(sandboxes)
-      .where(eq(sandboxes.featureId, feature.id));
+      .where(eq(sandboxes.sessionId, session.id));
     assert.equal(afterSuccess?.status, "destroyed");
 
-    await reapSandbox(ctx, feature.id);
+    await reapSandbox(ctx, session.id);
   } finally {
     ctx.drivers = previousDrivers;
   }
@@ -5648,18 +5648,18 @@ test("a finished card's sandbox is destroyed, and only once it is really gone", 
 
 test("a sandbox with a run still working it is not reaped, and is not forgotten either", async () => {
   const { project, stages } = await setupProject("Reaper busy");
-  const feature = await createFeature(project.id, "Card still working");
+  const session = await createSession(project.id, "Card still working");
   const profile = await fakeProfile("reaper-busy-agent");
   const run = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id, stageId: stages[0]!.id }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id, stageId: stages[0]!.id }),
     }),
   );
   await ctx.db.insert(sandboxes).values({
     projectId: project.id,
-    featureId: feature.id,
+    sessionId: session.id,
     provider: "docker",
     externalId: "busy-box",
     status: "busy",
@@ -5676,7 +5676,7 @@ test("a sandbox with a run still working it is not reaped, and is not forgotten 
   } as SandboxDriver);
   try {
     await ctx.db.update(agentRuns).set({ status: "running" }).where(eq(agentRuns.id, run.id));
-    await assert.rejects(() => reapSandbox(ctx, feature.id), /still working/);
+    await assert.rejects(() => reapSandbox(ctx, session.id), /still working/);
     assert.equal(destroyCalls, 0, "the machine is not touched while an agent is on it");
   } finally {
     ctx.drivers = previousDrivers;
@@ -5687,34 +5687,34 @@ test("a sandbox with a run still working it is not reaped, and is not forgotten 
 
 test("a run records who asked for it", async () => {
   const { project, stages } = await setupProject("Attribution");
-  const feature = await createFeature(project.id, "Whose hours");
+  const session = await createSession(project.id, "Whose hours");
   const profile = await fakeProfile("attribution-agent");
   const run = await json<{ id: string }>(
     await app.request("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ featureId: feature.id, agentProfileId: profile.id, stageId: stages[0]!.id }),
+      body: JSON.stringify({ sessionId: session.id, agentProfileId: profile.id, stageId: stages[0]!.id }),
     }),
   );
   const [row] = await ctx.db.select().from(agentRuns).where(eq(agentRuns.id, run.id));
   assert.equal(row?.startedBy, ctx.userId, "the person who clicked owns the hours");
 });
 
-/** Skips advanceFeature, whose queued gate job would race these tests. */
-async function placeOnStage(featureId: string, stageId: string) {
+/** Skips advanceSession, whose queued gate job would race these tests. */
+async function placeOnStage(sessionId: string, stageId: string) {
   await ctx.db
-    .update(features)
+    .update(sessions)
     .set({ status: "active", currentStageId: stageId, updatedAt: new Date() })
-    .where(eq(features.id, featureId));
+    .where(eq(sessions.id, sessionId));
 }
 
-async function runCount(featureId: string): Promise<number> {
-  const rows = await ctx.db.select({ id: agentRuns.id }).from(agentRuns).where(eq(agentRuns.featureId, featureId));
+async function runCount(sessionId: string): Promise<number> {
+  const rows = await ctx.db.select({ id: agentRuns.id }).from(agentRuns).where(eq(agentRuns.sessionId, sessionId));
   return rows.length;
 }
 
 async function createPart(projectId: string, title: string, parentId: string) {
-  return app.request("/api/features", {
+  return app.request("/api/sessions", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ projectId, title, description: "a part", parentId }),
@@ -5729,14 +5729,14 @@ type RelatedPayload = {
 
 test("a card can be split, and the group reads the same from either end", async () => {
   const { project } = await setupProject("split-group");
-  const parent = await createFeature(project.id, "The large one");
+  const parent = await createSession(project.id, "The large one");
   const first = await json<{ id: string; parentId: string | null }>(
     await createPart(project.id, "Part one", parent.id),
   );
   const second = await json<{ id: string }>(await createPart(project.id, "Part two", parent.id));
   assert.equal(first.parentId, parent.id, "the part remembers where it came from");
 
-  const fromParent = await json<RelatedPayload>(await app.request(`/api/features/${parent.id}/related`));
+  const fromParent = await json<RelatedPayload>(await app.request(`/api/sessions/${parent.id}/related`));
   assert.ok(fromParent);
   assert.equal(fromParent.parent.id, parent.id);
   assert.deepEqual(
@@ -5745,26 +5745,26 @@ test("a card can be split, and the group reads the same from either end", async 
     "in the order they were created",
   );
 
-  const fromChild = await json<RelatedPayload>(await app.request(`/api/features/${first.id}/related`));
+  const fromChild = await json<RelatedPayload>(await app.request(`/api/sessions/${first.id}/related`));
   assert.deepEqual(fromChild, fromParent);
 
-  const alone = await createFeature(project.id, "An ordinary card");
-  assert.equal(await json<RelatedPayload>(await app.request(`/api/features/${alone.id}/related`)), null);
+  const alone = await createSession(project.id, "An ordinary card");
+  assert.equal(await json<RelatedPayload>(await app.request(`/api/sessions/${alone.id}/related`)), null);
 });
 
 test("a part that itself split is the parent of its own group", async () => {
   // Depth is allowed, but the view is one level.
   const { project } = await setupProject("split-mid-level");
-  const root = await createFeature(project.id, "The large one");
+  const root = await createSession(project.id, "The large one");
   const mid = await json<{ id: string }>(await createPart(project.id, "A part that grew", root.id));
   const leaf = await json<{ id: string }>(await createPart(project.id, "A part of the part", mid.id));
 
-  const fromMid = await json<RelatedPayload>(await app.request(`/api/features/${mid.id}/related`));
+  const fromMid = await json<RelatedPayload>(await app.request(`/api/sessions/${mid.id}/related`));
   assert.equal(fromMid?.parent.id, mid.id);
   assert.deepEqual(fromMid?.children.map((c) => c.id), [leaf.id]);
   assert.equal(fromMid?.partOf?.id, root.id, "and the card it came from is still named");
 
-  const fromLeaf = await json<RelatedPayload>(await app.request(`/api/features/${leaf.id}/related`));
+  const fromLeaf = await json<RelatedPayload>(await app.request(`/api/sessions/${leaf.id}/related`));
   assert.equal(fromLeaf?.parent.id, mid.id);
   assert.deepEqual(fromLeaf?.children.map((c) => c.id), [leaf.id]);
 });
@@ -5772,11 +5772,11 @@ test("a part that itself split is the parent of its own group", async () => {
 test("a finished part is still in the group", async () => {
   // A finished child must still appear in the related view.
   const { project } = await setupProject("split-finished");
-  const parent = await createFeature(project.id, "The large one");
+  const parent = await createSession(project.id, "The large one");
   const part = await json<{ id: string }>(await createPart(project.id, "Part one", parent.id));
-  await app.request(`/api/features/${part.id}/finish`, { method: "POST" });
+  await app.request(`/api/sessions/${part.id}/finish`, { method: "POST" });
 
-  const group = await json<RelatedPayload>(await app.request(`/api/features/${parent.id}/related`));
+  const group = await json<RelatedPayload>(await app.request(`/api/sessions/${parent.id}/related`));
   assert.equal(group?.children.length, 1);
   assert.equal(group?.children[0]?.status, "done");
 });
@@ -5784,7 +5784,7 @@ test("a finished part is still in the group", async () => {
 test("a part cannot belong to a card in another project", async () => {
   const a = await setupProject("split-here");
   const b = await setupProject("split-elsewhere");
-  const parent = await createFeature(a.project.id, "The large one");
+  const parent = await createSession(a.project.id, "The large one");
   const res = await createPart(b.project.id, "A part somewhere else", parent.id);
   assert.equal(res.status, 400);
   assert.match(((await res.json()) as { error: string }).error, /not in this project/);
@@ -5798,7 +5798,7 @@ test("a parent nobody can see is a 404, not a hint that it exists", async () => 
 
 test("splitting stops at a depth, and the chain cannot run away", async () => {
   const { project } = await setupProject("split-depth");
-  const root = await createFeature(project.id, "Root");
+  const root = await createSession(project.id, "Root");
   const child = await json<{ id: string }>(await createPart(project.id, "Child", root.id));
   const grandchild = await json<{ id: string }>(await createPart(project.id, "Grandchild", child.id));
   const tooDeep = await createPart(project.id, "Great grandchild", grandchild.id);
@@ -5808,7 +5808,7 @@ test("splitting stops at a depth, and the chain cannot run away", async () => {
 
 test("one card cannot spawn an unbounded number of parts", async () => {
   const { project } = await setupProject("split-cap");
-  const parent = await createFeature(project.id, "The large one");
+  const parent = await createSession(project.id, "The large one");
   for (let i = 0; i < MAX_CHILDREN_PER_CARD; i += 1) {
     const res = await createPart(project.id, `Part ${i}`, parent.id);
     assert.equal(res.status, 201, `part ${i} should have been filed`);
@@ -5820,31 +5820,31 @@ test("one card cannot spawn an unbounded number of parts", async () => {
 
 test("deleting the card a split came from is refused, and the parts survive", async () => {
   const { project } = await setupProject("split-delete");
-  const parent = await createFeature(project.id, "The large one");
+  const parent = await createSession(project.id, "The large one");
   const part = await json<{ id: string }>(await createPart(project.id, "Part one", parent.id));
 
-  const refused = await app.request(`/api/features/${parent.id}`, { method: "DELETE" });
+  const refused = await app.request(`/api/sessions/${parent.id}`, { method: "DELETE" });
   assert.equal(refused.status, 409);
   assert.match(((await refused.json()) as { error: string }).error, /split into 1 other session/);
   assert.equal(
-    (await app.request(`/api/features/${part.id}`)).status,
+    (await app.request(`/api/sessions/${part.id}`)).status,
     200,
     "the part is untouched by the refusal",
   );
 
-  assert.equal((await app.request(`/api/features/${part.id}`, { method: "DELETE" })).status, 200);
-  assert.equal((await app.request(`/api/features/${parent.id}`, { method: "DELETE" })).status, 200);
+  assert.equal((await app.request(`/api/sessions/${part.id}`, { method: "DELETE" })).status, 200);
+  assert.equal((await app.request(`/api/sessions/${parent.id}`, { method: "DELETE" })).status, 200);
 });
 
 test("finishing the card a split came from leaves its parts alone", async () => {
   // Parent and parts do not affect each other's pipelines.
   const { project } = await setupProject("split-finish-parent");
-  const parent = await createFeature(project.id, "The large one");
+  const parent = await createSession(project.id, "The large one");
   const part = await json<{ id: string }>(await createPart(project.id, "Part one", parent.id));
-  await app.request(`/api/features/${parent.id}/finish`, { method: "POST" });
+  await app.request(`/api/sessions/${parent.id}/finish`, { method: "POST" });
 
   const stillThere = await json<{ status: string; parentId: string | null }>(
-    await app.request(`/api/features/${part.id}`),
+    await app.request(`/api/sessions/${part.id}`),
   );
   assert.notEqual(stillThere.status, "done", "the part did not finish because the parent did");
   assert.equal(stillThere.parentId, parent.id, "and it still knows where it came from");
@@ -5853,14 +5853,14 @@ test("finishing the card a split came from leaves its parts alone", async () => 
 /** Rows are keyed by branch, so a second publish does not overwrite the first. */
 test("a card keeps every pull request it has opened, and answers only for the live one", async () => {
   const { project } = await setupProject("pr-history");
-  const feature = await createFeature(project.id, "Ships more than once");
+  const session = await createSession(project.id, "Ships more than once");
   const [repoRow] = await ctx.db.select().from(repositories).where(eq(repositories.projectId, project.id));
 
   const shipped = "feature/ships-more-than-once";
   const now = "feature/ships-more-than-once-2";
-  await ctx.db.update(features).set({ branchName: shipped }).where(eq(features.id, feature.id));
-  await ctx.db.insert(featurePullRequests).values({
-    featureId: feature.id,
+  await ctx.db.update(sessions).set({ branchName: shipped }).where(eq(sessions.id, session.id));
+  await ctx.db.insert(sessionPullRequests).values({
+    sessionId: session.id,
     repositoryId: repoRow!.id,
     repoUrl: "https://github.com/acme/history",
     branch: shipped,
@@ -5868,9 +5868,9 @@ test("a card keeps every pull request it has opened, and answers only for the li
     url: "https://github.com/acme/history/pull/11",
   });
 
-  await ctx.db.update(features).set({ branchName: now, prNumber: null }).where(eq(features.id, feature.id));
-  await ctx.db.insert(featurePullRequests).values({
-    featureId: feature.id,
+  await ctx.db.update(sessions).set({ branchName: now, prNumber: null }).where(eq(sessions.id, session.id));
+  await ctx.db.insert(sessionPullRequests).values({
+    sessionId: session.id,
     repositoryId: repoRow!.id,
     repoUrl: "https://github.com/acme/history",
     branch: now,
@@ -5881,7 +5881,7 @@ test("a card keeps every pull request it has opened, and answers only for the li
   const detail = await json<{
     pullRequests: { number: number }[];
     pullRequestHistory: { number: number; branch: string; current: boolean }[];
-  }>(await app.request(`/api/features/${feature.id}`));
+  }>(await app.request(`/api/sessions/${session.id}`));
 
   assert.deepEqual(
     detail.pullRequests.map((pr) => pr.number),
@@ -5899,7 +5899,7 @@ test("a card keeps every pull request it has opened, and answers only for the li
 
   // Without a GitHub connection the answer is "unknown".
   const states = await json<{ number: number; state: string }[]>(
-    await app.request(`/api/features/${feature.id}/pull-request-status`),
+    await app.request(`/api/sessions/${session.id}/pull-request-status`),
   );
   assert.deepEqual(states, [
     { number: 12, url: "https://github.com/acme/history/pull/12", state: "unknown" },
@@ -5908,34 +5908,34 @@ test("a card keeps every pull request it has opened, and answers only for the li
   // Old branches can still have open PRs.
   for (const route of ["merge-status", "check-status"]) {
     const statuses = await json<{ number: number; state: string }[]>(
-      await app.request(`/api/features/${feature.id}/${route}?history=all`),
+      await app.request(`/api/sessions/${session.id}/${route}?history=all`),
     );
     assert.deepEqual(statuses.map((pr) => pr.number), [12, 11]);
     assert.ok(statuses.every((pr) => pr.state === "unknown"));
-    const current = await json<{ number: number }[]>(await app.request(`/api/features/${feature.id}/${route}`));
+    const current = await json<{ number: number }[]>(await app.request(`/api/sessions/${session.id}/${route}`));
     assert.deepEqual(current.map((pr) => pr.number), [12], "default status reads remain scoped to the current branch");
   }
 });
 
 test("PR status keeps a recorded merge scoped to its repository when PR numbers match", async () => {
   const { project } = await setupProject("pr-status-repos");
-  const feature = await createFeature(project.id, "Publish to two repositories");
+  const session = await createSession(project.id, "Publish to two repositories");
   const branch = "feature/publish-to-two-repositories";
-  await ctx.db.update(features).set({ branchName: branch }).where(eq(features.id, feature.id));
+  await ctx.db.update(sessions).set({ branchName: branch }).where(eq(sessions.id, session.id));
   const number = 7;
   const api = "https://github.com/acme/api";
   const docs = "https://github.com/acme/docs";
   const apiPr = `${api}/pull/${number}`;
   const docsPr = `${docs}/pull/${number}`;
-  await ctx.db.insert(featurePullRequests).values([
-    { featureId: feature.id, branch, number, repoUrl: api, url: apiPr },
-    { featureId: feature.id, branch, number, repoUrl: docs, url: docsPr },
+  await ctx.db.insert(sessionPullRequests).values([
+    { sessionId: session.id, branch, number, repoUrl: api, url: apiPr },
+    { sessionId: session.id, branch, number, repoUrl: docs, url: docsPr },
   ]);
   const { recordEnded } = await import("./orchestrator/project-pulls.js");
-  await recordEnded(ctx.db, feature.id, [apiPr], "merged");
-  const states = await json<{ url: string; state: string }[]>(await app.request(`/api/features/${feature.id}/pull-request-status`));
+  await recordEnded(ctx.db, session.id, [apiPr], "merged");
+  const states = await json<{ url: string; state: string }[]>(await app.request(`/api/sessions/${session.id}/pull-request-status`));
   assert.deepEqual(Object.fromEntries(states.map((pr) => [pr.url, pr.state])), { [apiPr]: "merged", [docsPr]: "unknown" });
-  const rows = await ctx.db.select().from(featurePullRequests).where(eq(featurePullRequests.featureId, feature.id));
+  const rows = await ctx.db.select().from(sessionPullRequests).where(eq(sessionPullRequests.sessionId, session.id));
   assert.equal(rows.find((pr) => pr.url === docsPr)?.state, "open");
 });
 
@@ -6003,15 +6003,15 @@ test("an opencode run keeps its own ollama provider until Ollama credentials are
 
 test("a cancellation during recovery identity persistence still stops the attached agent", { timeout: 30_000 }, async () => {
   const { project, stages: projectStages } = await setupProject("Cancelled identity recovery");
-  const feature = await createFeature(project.id, "Cancelled during attach");
+  const session = await createSession(project.id, "Cancelled during attach");
   const profile = await fakeProfile("cancel-identity-fake");
   const [sandbox] = await ctx.db.insert(sandboxes).values({
-    projectId: project.id, featureId: feature.id, provider: "sprite", externalId: `bento-${feature.id}`,
+    projectId: project.id, sessionId: session.id, provider: "sprite", externalId: `bento-${session.id}`,
     status: "busy", workdir: "/workspace",
   }).returning();
   const identity = { provider: "sprite" as const, id: "exact-cancelled-session", sandboxId: sandbox!.id, generation: sandbox!.generation };
   const [running] = await ctx.db.insert(agentRuns).values({
-    type: "pipeline", featureId: feature.id, stageId: projectStages[0]!.id, agentProfileId: profile.id,
+    type: "pipeline", sessionId: session.id, stageId: projectStages[0]!.id, agentProfileId: profile.id,
     prompt: "half finished work", status: "running", executor: "server", sandboxId: sandbox!.id,
     sandboxExecution: identity, startedAt: new Date(),
   }).returning();

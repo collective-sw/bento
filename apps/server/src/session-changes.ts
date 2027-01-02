@@ -36,7 +36,7 @@ export interface RepositoryChanges {
  * source repository, so it works with the worktree gone. A repository the
  * branch never touched reports nothing, not an error.
  */
-export async function collectFeatureChanges(
+export async function collectSessionChanges(
   ctx: AppContext,
   projectId: string,
   branch: string | null,

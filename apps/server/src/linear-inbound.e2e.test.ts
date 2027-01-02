@@ -10,8 +10,8 @@ import pg from "pg";
 import {
   createDb,
   createPool,
-  featureEvents,
-  features,
+  sessionEvents,
+  sessions,
   linearConnections,
   linearIssueLinks,
   linearTeamMappings,
@@ -213,13 +213,13 @@ async function cardFor(linearIssueId: string, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const [link] = await ctx.db
-      .select({ featureId: linearIssueLinks.featureId })
+      .select({ sessionId: linearIssueLinks.sessionId })
       .from(linearIssueLinks)
       .where(eq(linearIssueLinks.linearIssueId, linearIssueId))
       .limit(1);
     if (link) {
-      const [feature] = await ctx.db.select().from(features).where(eq(features.id, link.featureId));
-      if (feature) return feature;
+      const [session] = await ctx.db.select().from(sessions).where(eq(sessions.id, link.sessionId));
+      if (session) return session;
     }
     await new Promise((r) => setTimeout(r, 250));
   }
@@ -238,7 +238,7 @@ test("with the setting off the same issue waits in the backlog", async () => {
   const card = await cardFor("quiet");
   assert.equal(card.status, "backlog");
   assert.equal(card.currentStageId, null);
-  const events = await ctx.db.select().from(featureEvents).where(eq(featureEvents.featureId, card.id));
+  const events = await ctx.db.select().from(sessionEvents).where(eq(sessionEvents.sessionId, card.id));
   assert.equal(events.length, 0, "nothing moved, so nothing is logged");
 });
 

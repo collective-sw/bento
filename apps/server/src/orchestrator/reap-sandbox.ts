@@ -6,7 +6,7 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { and, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
-import { agentRuns, features, repositories, sandboxes, swarmLandings, swarmPullRequests, swarmTasks, swarms } from "@bento/db";
+import { agentRuns, sessions, repositories, sandboxes, swarmLandings, swarmPullRequests, swarmTasks, swarms } from "@bento/db";
 import type { SandboxDriver } from "@bento/sandbox";
 import type { AppContext } from "../context.js";
 import { LANDING_ACTIVITY_MAX_MS } from "./sandbox-gone.js";
@@ -34,7 +34,7 @@ export const MAX_SANDBOX_REAP_DEFERRALS = 240;
 
 export interface SandboxReapTarget {
   machines?: SandboxGeneration[];
-  featureId?: string;
+  sessionId?: string;
   swarmId?: string;
   swarmTaskId?: string;
   deferrals?: number;
@@ -71,8 +71,8 @@ export async function rescheduleSandboxReap(
 }
 
 /**
- * A card's workspace directory, named by its feature id. Must not match a
- * swarm's `swarm-<id>`: the sweep deletes a directory with no feature row,
+ * A card's workspace directory, named by its session id. Must not match a
+ * swarm's `swarm-<id>`: the sweep deletes a directory with no session row,
  * which would delete a live swarm's workspace.
  */
 const FEATURE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -81,9 +81,9 @@ const FEATURE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  * Asks for a card's sandbox to be destroyed. Queued, so a slow provider
  * cannot fail the card's finish.
  */
-export async function queueSandboxReap(ctx: AppContext, featureId: string): Promise<void> {
-  const machines = await ctx.db.select({ id: sandboxes.id, generation: sandboxes.generation }).from(sandboxes).where(eq(sandboxes.featureId, featureId));
-  await ctx.boss.send(REAP_SANDBOX_QUEUE, { featureId, machines });
+export async function queueSandboxReap(ctx: AppContext, sessionId: string): Promise<void> {
+  const machines = await ctx.db.select({ id: sandboxes.id, generation: sandboxes.generation }).from(sandboxes).where(eq(sandboxes.sessionId, sessionId));
+  await ctx.boss.send(REAP_SANDBOX_QUEUE, { sessionId, machines });
 }
 
 export async function queueSwarmSandboxReap(
@@ -127,12 +127,12 @@ export async function queueSwarmTaskSandboxReap(ctx: AppContext, swarmTaskId: st
  * workspace. `destroy` is best effort on every driver, so the row is marked
  * destroyed only once the driver confirms the machine is gone.
  */
-export async function reapSandbox(ctx: AppContext, featureId: string, machines?: SandboxGeneration[]): Promise<void> {
+export async function reapSandbox(ctx: AppContext, sessionId: string, machines?: SandboxGeneration[]): Promise<void> {
   if (machines !== undefined) {
-    const [feature] = await ctx.db.select({ status: features.status }).from(features).where(eq(features.id, featureId));
+    const [session] = await ctx.db.select({ status: sessions.status }).from(sessions).where(eq(sessions.id, sessionId));
     // A queued completion cleanup must not remove a reopened card's work.
     // Direct deletion and start-over callers omit generation targets.
-    if (feature && feature.status !== "done" && feature.status !== "cancelled") return;
+    if (session && session.status !== "done" && session.status !== "cancelled") return;
   }
   /**
    * Never under a live agent. Throws SandboxReapDeferred so the job comes
@@ -142,18 +142,18 @@ export async function reapSandbox(ctx: AppContext, featureId: string, machines?:
   const [working] = await ctx.db
     .select({ id: agentRuns.id })
     .from(agentRuns)
-    .where(and(eq(agentRuns.featureId, featureId), inArray(agentRuns.status, ACTIVE_RUN_STATUSES)))
+    .where(and(eq(agentRuns.sessionId, sessionId), inArray(agentRuns.status, ACTIVE_RUN_STATUSES)))
     .limit(1);
   if (working) {
-    throw new SandboxReapDeferred(`a run is still working feature ${featureId}; not reaping its sandbox yet`, {
-      featureId,
+    throw new SandboxReapDeferred(`a run is still working session ${sessionId}; not reaping its sandbox yet`, {
+      sessionId,
     });
   }
 
   const rows = await ctx.db
     .select()
     .from(sandboxes)
-    .where(and(eq(sandboxes.featureId, featureId), ne(sandboxes.status, "destroyed")));
+    .where(and(eq(sandboxes.sessionId, sessionId), ne(sandboxes.status, "destroyed")));
 
   /**
    * Every row, not the first: the Docker driver rebuilds a container under a
@@ -169,7 +169,7 @@ export async function reapSandbox(ctx: AppContext, featureId: string, machines?:
       // Permanent: this process cannot delete the machine, so the row stays,
       // since marking it destroyed would hide a machine still billing. Later
       // rows and the host workspace still go.
-      console.warn(`not reaping sandbox ${row.externalId} for feature ${featureId}: ${err.message}`);
+      console.warn(`not reaping sandbox ${row.externalId} for session ${sessionId}: ${err.message}`);
       continue;
     }
     const handle = {
@@ -190,10 +190,10 @@ export async function reapSandbox(ctx: AppContext, featureId: string, machines?:
     }
 
     await ctx.db.update(sandboxes).set({ status: "destroyed" }).where(and(eq(sandboxes.id, row.id), eq(sandboxes.generation, row.generation)));
-    console.log(`reaped sandbox ${row.externalId} for finished feature ${featureId}`);
+    console.log(`reaped sandbox ${row.externalId} for finished session ${sessionId}`);
   }
 
-  await removeFeatureWorkspace(ctx, featureId);
+  await removeSessionWorkspace(ctx, sessionId);
 }
 
 /**
@@ -564,7 +564,7 @@ async function swarmPublishedAndSettled(db: ReapDb, swarmId: string): Promise<bo
 }
 
 /**
- * The sweep for swarms, whose machines have no feature_id. Any machine of the
+ * The sweep for swarms, whose machines have no session_id. Any machine of the
  * swarm nominates it, a leaf's included. The query only nominates:
  * reapSwarmSandbox decides again under the lock.
  */
@@ -602,21 +602,21 @@ export async function reapFinishedSwarmSandboxes(ctx: AppContext, now: Date = ne
 }
 
 /** Drops the card's host workspace. A no-op on sprite deployments. */
-async function removeFeatureWorkspace(ctx: AppContext, featureId: string): Promise<void> {
-  const [feature] = await ctx.db
-    .select({ projectId: features.projectId })
-    .from(features)
-    .where(eq(features.id, featureId))
+async function removeSessionWorkspace(ctx: AppContext, sessionId: string): Promise<void> {
+  const [session] = await ctx.db
+    .select({ projectId: sessions.projectId })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
     .limit(1);
-  if (!feature) {
-    await ctx.worktrees.removeWorkspace([], featureId);
+  if (!session) {
+    await ctx.worktrees.removeWorkspace([], sessionId);
     return;
   }
   const repos = await ctx.db
     .select({ name: repositories.name, localPath: repositories.localPath })
     .from(repositories)
-    .where(eq(repositories.projectId, feature.projectId));
-  await ctx.worktrees.removeWorkspace(repos, featureId);
+    .where(eq(repositories.projectId, session.projectId));
+  await ctx.worktrees.removeWorkspace(repos, sessionId);
 }
 
 /**
@@ -866,7 +866,7 @@ async function reapTarget(ctx: AppContext, data: SandboxReapTarget, now?: Date):
       ...(data.immediate ? { immediate: true } : {}),
     });
   }
-  else if (data.featureId) await reapSandbox(ctx, data.featureId, data.machines);
+  else if (data.sessionId) await reapSandbox(ctx, data.sessionId, data.machines);
 }
 
 /**
@@ -886,21 +886,21 @@ async function sweepReap(ctx: AppContext, data: SandboxReapTarget, now?: Date): 
 /** Sweeps up sandboxes of finished cards the queue lost, and leftover host workspaces. */
 export async function reapFinishedSandboxes(ctx: AppContext): Promise<void> {
   const stale = await ctx.db
-    .select({ featureId: sandboxes.featureId })
+    .select({ sessionId: sandboxes.sessionId })
     .from(sandboxes)
-    .innerJoin(features, eq(features.id, sandboxes.featureId))
-    .where(and(ne(sandboxes.status, "destroyed"), inArray(features.status, ["done", "cancelled"])));
+    .innerJoin(sessions, eq(sessions.id, sandboxes.sessionId))
+    .where(and(ne(sandboxes.status, "destroyed"), inArray(sessions.status, ["done", "cancelled"])));
 
   // Distinct: reapSandbox takes every row a card holds.
-  for (const featureId of new Set(stale.map((row) => row.featureId))) {
-    if (!featureId) continue;
+  for (const sessionId of new Set(stale.map((row) => row.sessionId))) {
+    if (!sessionId) continue;
     try {
-      await sweepReap(ctx, { featureId });
+      await sweepReap(ctx, { sessionId });
     } catch (err) {
       // One machine that will not go must not stop the rest. A run still
       // working is left for the next pass, unrecorded.
-      console.warn(`could not reap the sandbox for feature ${featureId}:`, err);
-      ctx.analytics?.captureException(err, null, null, { feature_id: featureId, source: "sandbox_reap" });
+      console.warn(`could not reap the sandbox for session ${sessionId}:`, err);
+      ctx.analytics?.captureException(err, null, null, { feature_id: sessionId, source: "sandbox_reap" });
     }
   }
 
@@ -916,22 +916,22 @@ export async function reapFinishedSandboxes(ctx: AppContext): Promise<void> {
 
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.isSymbolicLink() || !FEATURE_ID.test(entry.name)) continue;
-    const featureId = entry.name;
+    const sessionId = entry.name;
     try {
-      const [feature] = await ctx.db
-        .select({ status: features.status })
-        .from(features)
-        .where(eq(features.id, featureId))
+      const [session] = await ctx.db
+        .select({ status: sessions.status })
+        .from(sessions)
+        .where(eq(sessions.id, sessionId))
         .limit(1);
-      if (!feature) {
-        await ctx.worktrees.removeWorkspace([], featureId);
+      if (!session) {
+        await ctx.worktrees.removeWorkspace([], sessionId);
         continue;
       }
-      if (feature.status !== "done" && feature.status !== "cancelled") continue;
-      await sweepReap(ctx, { featureId });
+      if (session.status !== "done" && session.status !== "cancelled") continue;
+      await sweepReap(ctx, { sessionId });
     } catch (err) {
-      console.warn(`could not reap the workspace for feature ${featureId}:`, err);
-      ctx.analytics?.captureException(err, null, null, { feature_id: featureId, source: "sandbox_reap" });
+      console.warn(`could not reap the workspace for session ${sessionId}:`, err);
+      ctx.analytics?.captureException(err, null, null, { feature_id: sessionId, source: "sandbox_reap" });
     }
   }
 

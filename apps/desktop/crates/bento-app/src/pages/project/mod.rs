@@ -238,9 +238,9 @@ pub fn enter(s: &mut State) {
     crate::agent_command::load(s);
     if let Some(o) = s.chat.page.open.as_mut() {
         o.streaming = None;
-        let feature = o.feature.clone();
+        let session = o.session.clone();
         s.conn.release(Screen::Project, Some("run"));
-        sessions::load_detail(s, &feature);
+        sessions::load_detail(s, &session);
     }
 }
 
@@ -316,7 +316,7 @@ pub fn project_on(s: &State, machine: Option<&str>) -> Option<String> {
 /// Opens the move sheet for one of the project's workstreams, on the machine it is on.
 pub fn move_workstream(s: &mut State, machine: Option<&str>, x: &ChatSession) {
     let Some(project) = project_on(s, machine) else { return };
-    crate::handoff::open_workstream(s, machine, &project, &x.id, &x.feature_id, &x.title);
+    crate::handoff::open_workstream(s, machine, &project, &x.id, &x.session_id, &x.title);
 }
 
 /// While the list shows, GitHub is asked again this often.
@@ -362,9 +362,9 @@ pub fn merge_pull(s: &mut State, id: &str) {
         return;
     }
     s.chat.pull_confirm = None;
-    let Some(feature) = s.chat.pulls.as_ref().and_then(|l| l.iter().find(|p| p.id == id)).map(|p| p.feature_id.clone()) else { return };
-    s.chat.pull_merging = Some(feature.clone());
-    if !spawn_here(s, move |c, _| Msg::PullMerged { result: c.merge_feature(&feature).map_err(err) }) {
+    let Some(session) = s.chat.pulls.as_ref().and_then(|l| l.iter().find(|p| p.id == id)).map(|p| p.session_id.clone()) else { return };
+    s.chat.pull_merging = Some(session.clone());
+    if !spawn_here(s, move |c, _| Msg::PullMerged { result: c.merge_session(&session).map_err(err) }) {
         s.chat.pull_merging = None;
     }
 }
@@ -372,12 +372,12 @@ pub fn merge_pull(s: &mut State, id: &str) {
 /// The chat shown: the one picked, else the newest. None while a new chat is written.
 pub fn shown(p: &PageState) -> Option<&ChatSession> {
     let chat = p.chat.as_ref().filter(|_| !p.new_chat)?;
-    p.current.as_deref().and_then(|id| chat.sessions.iter().find(|x| x.feature_id == id)).or(chat.sessions.first())
+    p.current.as_deref().and_then(|id| chat.sessions.iter().find(|x| x.session_id == id)).or(chat.sessions.first())
 }
 
 /// A thread the shown chat started, or one a person started outside any chat.
 pub fn in_shown_chat(p: &PageState, x: &bento_client::ChatThread) -> bool {
-    x.session_id.is_none() || shown(p).is_some_and(|c| x.session_id.as_deref() == Some(c.id.as_str()))
+    x.chat_id.is_none() || shown(p).is_some_and(|c| x.chat_id.as_deref() == Some(c.id.as_str()))
 }
 
 fn close_brief(s: &mut State) {
@@ -387,13 +387,13 @@ fn close_brief(s: &mut State) {
 }
 
 /// A first message made a chat's conversation, on `machine`.
-pub fn started(s: &mut State, machine: Option<&str>, feature: &str) {
+pub fn started(s: &mut State, machine: Option<&str>, session: &str) {
     move_to(s, machine);
     close_brief(s);
     s.chat.listing = false;
-    s.chat.current = Some(feature.to_owned());
+    s.chat.current = Some(session.to_owned());
     s.chat.new_chat = false;
-    sessions::open_on(s, machine, feature);
+    sessions::open_on(s, machine, session);
     refresh(s);
 }
 
@@ -417,16 +417,16 @@ fn move_to(s: &mut State, machine: Option<&str>) {
 }
 
 /// Opens a chat on the machine it lives on: its conversation, threads, settings and pull requests all go there.
-pub fn open_chat_on(s: &mut State, machine: Option<&str>, feature: &str) {
+pub fn open_chat_on(s: &mut State, machine: Option<&str>, session: &str) {
     let moved = s.chat.machine.as_deref() != machine;
     move_to(s, machine);
     s.chat.listing = false;
     s.chat.chats_open = false;
     s.chat.new_chat = false;
-    s.chat.current = Some(feature.to_owned());
+    s.chat.current = Some(session.to_owned());
     close_thread(s);
     close_brief(s);
-    sessions::open_on(s, machine, feature);
+    sessions::open_on(s, machine, session);
     if moved {
         refresh(s);
         load_pulls(s);
@@ -896,16 +896,16 @@ fn loaded(s: &mut State, chat: ProjectChat) {
     }
     let asking = chat.threads.iter().find(|x| x.asking).and_then(|x| Some((x.id.clone(), x.run_id.clone()?)));
     s.chat.chat = Some(chat);
-    if s.chat.current.as_ref().is_some_and(|id| !s.chat.chat.as_ref().is_some_and(|c| c.sessions.iter().any(|x| &x.feature_id == id))) {
+    if s.chat.current.as_ref().is_some_and(|id| !s.chat.chat.as_ref().is_some_and(|c| c.sessions.iter().any(|x| &x.session_id == id))) {
         s.chat.current = None;
     }
-    let (feature, run) = shown(&s.chat).map_or((None, None), |x| (Some(x.feature_id.clone()), x.run.clone()));
+    let (session, run) = shown(&s.chat).map_or((None, None), |x| (Some(x.session_id.clone()), x.run.clone()));
     crate::screens::card::follow_thread(s, asking.as_ref().map(|(f, r)| (f.as_str(), r.as_str())));
     // The conversation is this page's only while it shows; entering loads it again.
     if s.screen != Screen::Project {
         return;
     }
-    let Some(feature) = feature else {
+    let Some(session) = session else {
         if s.chat.page.compose.is_none() && s.chat.new_chat {
             open_brief(&mut s.chat);
         }
@@ -918,16 +918,16 @@ fn loaded(s: &mut State, chat: ProjectChat) {
         return;
     };
     let machine = s.chat.machine.clone();
-    let Some(o) = s.chat.page.open.as_ref().filter(|o| o.feature == feature && o.machine == machine) else {
+    let Some(o) = s.chat.page.open.as_ref().filter(|o| o.session == session && o.machine == machine) else {
         close_brief(s);
-        return sessions::open_on(s, machine.as_deref(), &feature);
+        return sessions::open_on(s, machine.as_deref(), &session);
     };
     // The coordinator is woken by its threads, so a run can start with nobody here asking.
     let Some(run) = run else { return };
     let following = o.streaming.as_deref() == Some(run.id.as_str());
     let known = o.latest_run().is_some_and(|r| r.id == run.id && r.status == run.status);
     if !following && !known {
-        sessions::load_detail(s, &feature);
+        sessions::load_detail(s, &session);
     }
 }
 
@@ -996,7 +996,7 @@ mod tests {
         new_chat(&mut s);
         loaded(&mut s, chat(json!({
             "maxThreads": 3,
-            "sessions": [{"id": "old", "featureId": "existing", "title": "Previous workstream"}],
+            "sessions": [{"id": "old", "sessionId": "existing", "title": "Previous workstream"}],
         })));
         assert!(!s.chat.listing && s.chat.page.open.is_none());
         assert!(form_mut(&mut s).brief);
@@ -1011,7 +1011,7 @@ mod tests {
         s.screen = Screen::Project;
         let project = || chat(json!({"maxThreads": 3, "goal": "Ship the project",
             "links": [{"title": "Spec", "url": "https://example.com/spec"}],
-            "sessions": [{"id": "old", "featureId": "existing", "title": "Previous workstream"}],
+            "sessions": [{"id": "old", "sessionId": "existing", "title": "Previous workstream"}],
         }));
         s.chat.chat = Some(project());
         let t = crate::theme::tokens("bento", true, &[]);

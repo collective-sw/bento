@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hoursByFeature, runHoursInPeriod } from "./hours-by-feature.js";
+import { hoursBySession, runHoursInPeriod } from "./hours-by-session.js";
 
 const start = new Date("2026-09-01T00:00:00.000Z");
 const end = new Date("2026-10-01T00:00:00.000Z");
@@ -47,36 +47,36 @@ test("a run with no start is not hours", () => {
   assert.equal(runHoursInPeriod(null, new Date("2026-09-15T00:00:00.000Z"), start, end), 0);
 });
 
-test("hours by feature sums runs on the same card and drops empty ones", () => {
-  const rows = hoursByFeature(
+test("hours by session sums runs on the same card and drops empty ones", () => {
+  const rows = hoursBySession(
     [
       {
-        featureId: "a",
+        sessionId: "a",
         title: "Rate limit",
         startedAt: new Date("2026-09-10T12:00:00.000Z"),
         endedAt: new Date("2026-09-10T14:00:00.000Z"),
       },
       {
-        featureId: "a",
+        sessionId: "a",
         title: "Rate limit",
         startedAt: new Date("2026-09-11T00:00:00.000Z"),
         endedAt: new Date("2026-09-11T01:00:00.000Z"),
       },
       {
-        featureId: "b",
+        sessionId: "b",
         title: "Login polish",
         startedAt: new Date("2026-09-12T00:00:00.000Z"),
         endedAt: new Date("2026-09-12T00:30:00.000Z"),
       },
       {
-        featureId: "b",
+        sessionId: "b",
         title: "Login polish",
         startedAt: new Date("2026-09-12T01:00:00.000Z"),
         endedAt: new Date("2026-09-12T06:00:00.000Z"),
         billable: false,
       },
       {
-        featureId: "c",
+        sessionId: "c",
         title: "Idle",
         startedAt: new Date("2026-08-01T00:00:00.000Z"),
         endedAt: new Date("2026-08-01T04:00:00.000Z"),
@@ -85,7 +85,7 @@ test("hours by feature sums runs on the same card and drops empty ones", () => {
     start,
     end,
   );
-  const byId = Object.fromEntries(rows.map((row) => [row.featureId, row]));
+  const byId = Object.fromEntries(rows.map((row) => [row.sessionId, row]));
   assert.equal(byId.a?.agentHours, 3);
   assert.equal(byId.b?.agentHours, 0.5);
   assert.equal(byId.c, undefined);

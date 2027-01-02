@@ -22,7 +22,7 @@ mod theme_editor;
 mod scene_editor;
 pub(crate) mod themes;
 
-use bento_client::{AccountLogin, AgentAccount, AgentProfile, AgentTool, CatalogProvider, Feature, Health, MachineSettings, Pipeline, Project, SavedSecret, SkillList};
+use bento_client::{AccountLogin, AgentAccount, AgentProfile, AgentTool, CatalogProvider, Session, Health, MachineSettings, Pipeline, Project, SavedSecret, SkillList};
 use rune::{Cx, El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, spacer};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, SegmentedControl, Switch};
 
@@ -176,7 +176,7 @@ pub enum Msg {
     Profiles(Result<Vec<AgentProfile>, String>),
     Projects(Result<Vec<Project>, String>),
     Skills(Result<SkillList, String>),
-    Pipeline { project: String, result: Result<(Pipeline, Vec<Feature>), String> },
+    Pipeline { project: String, result: Result<(Pipeline, Vec<Session>), String> },
     Cards { project: String, result: Result<usize, String> },
     Health(Result<Health, String>),
     ServerHealth(Result<Health, String>),

@@ -188,7 +188,7 @@ test("a document swarm produces one assembled file, on the swarm and on the bran
   assert.equal(artifacts[0]!.kind, "markdown", "so it renders through the markdown path with raw HTML off");
   assert.equal(artifacts[0]!.mime, "text/markdown");
   assert.equal(artifacts[0]!.content, `${committed}\n`, "the artifact and the commit are the same document");
-  assert.equal(artifacts[0]!.featureId, null, "it belongs to the swarm, not to a card");
+  assert.equal(artifacts[0]!.sessionId, null, "it belongs to the swarm, not to a card");
 });
 
 test("a sandbox-hosted swarm assembles through the driver before it can publish", async () => {

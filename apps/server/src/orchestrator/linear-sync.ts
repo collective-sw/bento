@@ -1,5 +1,5 @@
 import { and, asc, eq, isNull } from "drizzle-orm";
-import { features, linearConnections, linearIssueLinks, linearTeamMappings, projects, stages } from "@bento/db";
+import { sessions, linearConnections, linearIssueLinks, linearTeamMappings, projects, stages } from "@bento/db";
 import type { LinearClient, LinearWebhookIssue } from "@bento/linear";
 import { captureJobErrors } from "../analytics.js";
 import type { AppContext } from "../context.js";
@@ -73,8 +73,8 @@ async function syncImportSource(
       after,
     });
     for (const issue of result.issues) {
-      const featureId = await importLinearIssue(ctx, { organizationId, projectId: source.id, issue });
-      if (featureId) imported += 1;
+      const sessionId = await importLinearIssue(ctx, { organizationId, projectId: source.id, issue });
+      if (sessionId) imported += 1;
     }
     if (!result.hasNextPage || !result.endCursor) break;
     after = result.endCursor;
@@ -120,9 +120,9 @@ export async function handleLinearInbound(
     const echo = issue.state?.type && issue.state.type === link.lastOutboundStateType;
     if (!echo && issue.title) {
       await ctx.db
-        .update(features)
+        .update(sessions)
         .set({ title: issue.title, updatedAt: new Date() })
-        .where(eq(features.id, link.featureId));
+        .where(eq(sessions.id, link.sessionId));
     }
     await ctx.db
       .update(linearIssueLinks)
@@ -191,12 +191,12 @@ async function defaultProjectFor(ctx: AppContext, organizationId: string | null)
  */
 export async function handleLinearOutbound(
   ctx: AppContext,
-  job: { featureId: string; toStatus?: string | null; toStageId?: string | null },
+  job: { sessionId: string; toStatus?: string | null; toStageId?: string | null },
 ): Promise<void> {
   const [link] = await ctx.db
     .select()
     .from(linearIssueLinks)
-    .where(eq(linearIssueLinks.featureId, job.featureId))
+    .where(eq(linearIssueLinks.sessionId, job.sessionId))
     .limit(1);
   // A pending link names an issue that may not exist yet. The filing job
   // pushes the card's current state once it lands.
@@ -205,10 +205,10 @@ export async function handleLinearOutbound(
   const connection = await linearConnectionFor(ctx, link.organizationId);
   if (!connection) return;
 
-  const [feature] = await ctx.db.select().from(features).where(eq(features.id, job.featureId)).limit(1);
-  if (!feature) return;
+  const [session] = await ctx.db.select().from(sessions).where(eq(sessions.id, job.sessionId)).limit(1);
+  if (!session) return;
 
-  const status = job.toStatus ?? feature.status;
+  const status = job.toStatus ?? session.status;
   const targetType = stateTypeForStatus(status);
 
   if (targetType && targetType !== link.lastOutboundStateType && link.linearTeamId) {
@@ -255,21 +255,21 @@ export async function handleLinearOutbound(
  */
 export async function handleLinearIssueCreate(
   ctx: AppContext,
-  job: { featureId: string },
+  job: { sessionId: string },
 ): Promise<void> {
   // The enqueue is deferred until the creating request commits, so a missing
-  // feature was deleted since.
-  const [feature] = await ctx.db.select().from(features).where(eq(features.id, job.featureId)).limit(1);
-  if (!feature) return;
+  // session was deleted since.
+  const [session] = await ctx.db.select().from(sessions).where(eq(sessions.id, job.sessionId)).limit(1);
+  if (!session) return;
 
   const [existing] = await ctx.db
     .select()
     .from(linearIssueLinks)
-    .where(eq(linearIssueLinks.featureId, feature.id))
+    .where(eq(linearIssueLinks.sessionId, session.id))
     .limit(1);
   if (existing && !existing.pending) return;
 
-  const connection = await linearConnectionFor(ctx, feature.organizationId);
+  const connection = await linearConnectionFor(ctx, session.organizationId);
   if (!connection) return;
 
   const [project] = await ctx.db
@@ -279,7 +279,7 @@ export async function handleLinearIssueCreate(
       linearProjectId: projects.linearProjectId,
     })
     .from(projects)
-    .where(eq(projects.id, feature.projectId))
+    .where(eq(projects.id, session.projectId))
     .limit(1);
   if (!project) return;
 
@@ -288,8 +288,8 @@ export async function handleLinearIssueCreate(
     .from(linearTeamMappings)
     .where(
       and(
-        mappingOrgFilter(feature.organizationId),
-        eq(linearTeamMappings.projectId, feature.projectId),
+        mappingOrgFilter(session.organizationId),
+        eq(linearTeamMappings.projectId, session.projectId),
       ),
     )
     // Two Linear teams can map to one project. The first mapping made wins,
@@ -307,7 +307,7 @@ export async function handleLinearIssueCreate(
 
   // The card's own id (a UUID, as Linear ids are), so the reservation and the
   // retry agree without storing anything extra.
-  const issueId = existing?.linearIssueId ?? feature.id;
+  const issueId = existing?.linearIssueId ?? session.id;
 
   if (!existing) {
     // lastOutboundStateType stays null: Linear chooses the state, so there is
@@ -315,7 +315,7 @@ export async function handleLinearIssueCreate(
     const reserved = await ctx.db
       .insert(linearIssueLinks)
       .values({
-        featureId: feature.id,
+        sessionId: session.id,
         linearIssueId: issueId,
         linearIssueIdentifier: "",
         linearIssueUrl: "",
@@ -330,8 +330,8 @@ export async function handleLinearIssueCreate(
 
   const issue = await fileIssue(connection.client, issueId, {
     teamId: target.teamId,
-    title: feature.title,
-    description: feature.description || undefined,
+    title: session.title,
+    description: session.description || undefined,
     projectId: target.projectId ?? undefined,
   });
 
@@ -343,18 +343,18 @@ export async function handleLinearIssueCreate(
       pending: false,
       updatedAt: new Date(),
     })
-    .where(eq(linearIssueLinks.featureId, feature.id));
+    .where(eq(linearIssueLinks.sessionId, session.id));
 
   // The card may have started while this job waited, and those transitions
   // found no link to push through.
   const [current] = await ctx.db
-    .select({ status: features.status, currentStageId: features.currentStageId })
-    .from(features)
-    .where(eq(features.id, feature.id))
+    .select({ status: sessions.status, currentStageId: sessions.currentStageId })
+    .from(sessions)
+    .where(eq(sessions.id, session.id))
     .limit(1);
   if (current && current.status !== "backlog") {
     await queueLinearOutbound(ctx, {
-      featureId: feature.id,
+      sessionId: session.id,
       toStatus: current.status,
       toStageId: current.currentStageId,
     });
@@ -382,45 +382,45 @@ async function fileIssue(
 /** Called from the create card route. Skips when Linear or issue creation is off. */
 export async function queueLinearIssueCreate(
   ctx: AppContext,
-  feature: { id: string; organizationId: string | null; projectId: string },
+  session: { id: string; organizationId: string | null; projectId: string },
 ): Promise<void> {
   try {
-    const connection = await linearConnectionRow(ctx, feature.organizationId);
+    const connection = await linearConnectionRow(ctx, session.organizationId);
     if (!connection) return;
     const [project] = await ctx.db
       .select({ linearCreateIssues: projects.linearCreateIssues })
       .from(projects)
-      .where(eq(projects.id, feature.projectId))
+      .where(eq(projects.id, session.projectId))
       .limit(1);
     if (!project?.linearCreateIssues) return;
-    await ctx.boss.send("linear.create-issue", { featureId: feature.id });
+    await ctx.boss.send("linear.create-issue", { sessionId: session.id });
   } catch (err) {
     // A failed enqueue must never cost someone the card they just made.
-    console.error(`linear.create-issue enqueue for ${feature.id} failed:`, err);
+    console.error(`linear.create-issue enqueue for ${session.id} failed:`, err);
   }
 }
 
-/** Called from queueFeatureEventFollowUps. Skips cards with no link. */
+/** Called from queueSessionEventFollowUps. Skips cards with no link. */
 export async function queueLinearOutbound(
   ctx: AppContext,
-  event: { featureId: string; toStatus?: string | null | undefined; toStageId?: string | null | undefined },
+  event: { sessionId: string; toStatus?: string | null | undefined; toStageId?: string | null | undefined },
 ): Promise<void> {
   try {
     const [link] = await ctx.db
       .select({ id: linearIssueLinks.id, pending: linearIssueLinks.pending })
       .from(linearIssueLinks)
-      .where(eq(linearIssueLinks.featureId, event.featureId))
+      .where(eq(linearIssueLinks.sessionId, event.sessionId))
       .limit(1);
     if (!link || link.pending) return;
     await ctx.boss.send("linear.outbound", {
-      featureId: event.featureId,
+      sessionId: event.sessionId,
       toStatus: event.toStatus ?? null,
       toStageId: event.toStageId ?? null,
     });
   } catch (err) {
     // Linear mirroring must never block the board transition itself.
-    console.error(`linear.outbound enqueue for ${event.featureId} failed:`, err);
-    ctx.analytics?.captureException(err, null, null, { feature_id: event.featureId, queue: "linear.outbound" });
+    console.error(`linear.outbound enqueue for ${event.sessionId} failed:`, err);
+    ctx.analytics?.captureException(err, null, null, { feature_id: event.sessionId, queue: "linear.outbound" });
   }
 }
 
@@ -470,8 +470,8 @@ export async function registerLinearJobs(ctx: AppContext): Promise<void> {
       try {
         await handleLinearIssueCreate(ctx, job.data);
       } catch (err) {
-        console.error(`linear.create-issue ${job.data.featureId} failed:`, err);
-        ctx.analytics?.captureException(err, null, null, { queue: "linear.create-issue", feature_id: job.data.featureId });
+        console.error(`linear.create-issue ${job.data.sessionId} failed:`, err);
+        ctx.analytics?.captureException(err, null, null, { queue: "linear.create-issue", feature_id: job.data.sessionId });
         throw err;
       }
     }
@@ -482,8 +482,8 @@ export async function registerLinearJobs(ctx: AppContext): Promise<void> {
       try {
         await handleLinearOutbound(ctx, job.data);
       } catch (err) {
-        console.error(`linear.outbound ${job.data.featureId} failed:`, err);
-        ctx.analytics?.captureException(err, null, null, { queue: "linear.outbound", feature_id: job.data.featureId });
+        console.error(`linear.outbound ${job.data.sessionId} failed:`, err);
+        ctx.analytics?.captureException(err, null, null, { queue: "linear.outbound", feature_id: job.data.sessionId });
         throw err;
       }
     }

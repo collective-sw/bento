@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn zod_refusal_is_summarised() {
-        // Captured from POST /api/features/:id/move with a bad stage id.
+        // Captured from POST /api/sessions/:id/move with a bad stage id.
         let body = r#"{"success":false,"error":{"issues":[{"validation":"uuid","code":"invalid_string","message":"Invalid uuid","path":["stageId"]}],"name":"ZodError"}}"#;
         let Error::Api { message, .. } = Error::from_response(400, body.into()) else { panic!() };
         assert_eq!(message, "stageId: Invalid uuid");

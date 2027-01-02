@@ -47,7 +47,7 @@ pub struct Block {
 
 #[derive(Clone, Debug, Default)]
 pub struct Transcript {
-    pub feature: String,
+    pub session: String,
     pub loading: bool,
     pub blocks: Vec<Block>,
     pub live: Option<Block>,

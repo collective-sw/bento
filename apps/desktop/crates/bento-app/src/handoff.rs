@@ -51,12 +51,12 @@ pub enum Phase {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workstream {
     pub project: String,
-    pub session: String,
+    pub chat: String,
 }
 
 pub struct Sheet {
     /// The card, or a workstream's chat card.
-    pub feature: String,
+    pub session: String,
     /// Set when the whole workstream moves.
     pub workstream: Option<Workstream>,
     pub title: String,
@@ -148,7 +148,7 @@ pub fn destinations(s: &State, from: Option<&str>) -> Vec<(Option<String>, Strin
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Pending {
     pub handoff_id: String,
-    pub feature: String,
+    pub session: String,
     /// A workstream's project and chat on the source.
     pub workstream: Option<(String, String)>,
     pub title: String,
@@ -162,8 +162,8 @@ pub struct Pending {
 impl Pending {
     fn subject(&self) -> HandoffSubject {
         match &self.workstream {
-            Some((project, session)) => HandoffSubject::Workstream { project: project.clone(), session: session.clone() },
-            None => HandoffSubject::Card(self.feature.clone()),
+            Some((project, chat)) => HandoffSubject::Workstream { project: project.clone(), chat: chat.clone() },
+            None => HandoffSubject::Card(self.session.clone()),
         }
     }
 }
@@ -299,30 +299,30 @@ fn sheet(s: &mut State) -> Option<&mut Sheet> {
 impl Sheet {
     pub fn subject(&self) -> HandoffSubject {
         match &self.workstream {
-            Some(w) => HandoffSubject::Workstream { project: w.project.clone(), session: w.session.clone() },
-            None => HandoffSubject::Card(self.feature.clone()),
+            Some(w) => HandoffSubject::Workstream { project: w.project.clone(), chat: w.chat.clone() },
+            None => HandoffSubject::Card(self.session.clone()),
         }
     }
 }
 
 /// Opens the sheet for a card on `from`. Machines must be in play.
-pub fn open(s: &mut State, from: Option<&str>, feature: &str, title: &str) {
-    open_sheet(s, from, feature, None, title);
+pub fn open(s: &mut State, from: Option<&str>, session: &str, title: &str) {
+    open_sheet(s, from, session, None, title);
 }
 
-/// Opens the sheet for a workstream on `from`: `project` and `session` are that machine's ids, `feature` its chat's card.
-pub fn open_workstream(s: &mut State, from: Option<&str>, project: &str, session: &str, feature: &str, title: &str) {
-    let workstream = Workstream { project: project.to_owned(), session: session.to_owned() };
-    open_sheet(s, from, feature, Some(workstream), title);
+/// Opens the sheet for a workstream on `from`: `project` and `chat` are that machine's ids, `session` its chat's card.
+pub fn open_workstream(s: &mut State, from: Option<&str>, project: &str, chat: &str, session: &str, title: &str) {
+    let workstream = Workstream { project: project.to_owned(), chat: chat.to_owned() };
+    open_sheet(s, from, session, Some(workstream), title);
 }
 
-fn open_sheet(s: &mut State, from: Option<&str>, feature: &str, workstream: Option<Workstream>, title: &str) {
+fn open_sheet(s: &mut State, from: Option<&str>, session: &str, workstream: Option<Workstream>, title: &str) {
     if !placement::active(s) {
         return;
     }
     let to = destinations(s, from).into_iter().find(|d| d.2.is_none()).map(|d| d.0);
     s.moving = Some(Sheet {
-        feature: feature.to_owned(),
+        session: session.to_owned(),
         workstream,
         title: title.to_owned(),
         from: from.map(str::to_owned),
@@ -429,8 +429,8 @@ pub fn confirm(s: &mut State) {
     let route = Route { from: m.from.clone(), to: to.clone(), workstream: m.workstream.is_some() };
     let pending = Pending {
         handoff_id: m.handoff_id.clone(),
-        feature: m.feature.clone(),
-        workstream: m.workstream.as_ref().map(|w| (w.project.clone(), w.session.clone())),
+        session: m.session.clone(),
+        workstream: m.workstream.as_ref().map(|w| (w.project.clone(), w.chat.clone())),
         title: m.title.clone(),
         from: m.from.clone(),
         to: to.clone(),
@@ -607,8 +607,8 @@ enum HandOver {
 /// Takes the destination's copy out of use: a card is deleted, a workstream turns into pointers back to `source`, which the server refuses once the copy was used.
 fn set_aside(to: &Client, subject: &HandoffSubject, imported: &HandoffImported, request: &HandoffRequest, source: &str) -> bool {
     match subject {
-        HandoffSubject::Card(_) => to.delete_feature(&imported.feature_id).is_ok(),
-        HandoffSubject::Workstream { session, .. } => to.discard_workstream(session, &request.handoff_id, source).is_ok(),
+        HandoffSubject::Card(_) => to.delete_session(&imported.session_id).is_ok(),
+        HandoffSubject::Workstream { chat, .. } => to.discard_workstream(chat, &request.handoff_id, source).is_ok(),
     }
 }
 
@@ -698,13 +698,13 @@ pub fn stop_and_move(s: &mut State) {
     m.phase = Phase::Waiting { stopping: true };
     // A workstream waits on the first card whose agent is mid turn: a thread's, else the chat's.
     let working = match &m.plan {
-        Some(Ok(plan)) if plan.is_workstream() => plan.threads.iter().find(|t| t.working).map(|t| t.feature_id.clone()),
+        Some(Ok(plan)) if plan.is_workstream() => plan.threads.iter().find(|t| t.working).map(|t| t.session_id.clone()),
         _ => None,
     };
-    let (generation, feature) = (m.generation, working.unwrap_or_else(|| m.feature.clone()));
+    let (generation, session) = (m.generation, working.unwrap_or_else(|| m.session.clone()));
     let client = placement::client_for(s, s.moving.as_ref().and_then(|m| m.from.as_deref()));
     s.conn.spawn_on(client, move |c| {
-        let result = c.get_feature(&feature).map_err(err).and_then(|d| match d.runs.iter().find(|r| r.status.is_active()) {
+        let result = c.get_session(&session).map_err(err).and_then(|d| match d.runs.iter().find(|r| r.status.is_active()) {
             Some(run) => c.cancel_run(&run.id).map(|_| ()).map_err(err),
             None => Ok(()),
         });
@@ -765,7 +765,7 @@ fn ended_unseen(s: &mut State, msg: Msg) {
         Msg::NoAccess { access, .. } => s.toast(format!("The move stopped: the server cannot read {}.", access.repo)),
         Msg::Unfinished { route, imported, .. } => {
             let (to, from) = (place_name(s, route.to.as_deref()), place_name(s, route.from.as_deref()));
-            follow_route(s, &route, &imported.feature_id);
+            follow_route(s, &route, &imported.session_id);
             let what = if route.workstream { "workstream" } else { "session" };
             s.toast(format!("The {what} is on {to}, but {from} could not be told yet. Continue it on {to}. Bento finishes the move once both are connected."));
         }
@@ -774,7 +774,7 @@ fn ended_unseen(s: &mut State, msg: Msg) {
 }
 
 fn landed(s: &mut State, route: &Route, imported: &HandoffImported) {
-    follow_route(s, route, &imported.feature_id);
+    follow_route(s, route, &imported.session_id);
     let name = place_name(s, route.to.as_deref());
     s.toast(format!("Moved to {name}."));
 }
@@ -857,7 +857,7 @@ fn resumed(s: &mut State, p: Pending, result: Result<(), String>) {
     match result {
         Ok(()) => {
             let route = Route { from: p.from.clone(), to: p.to.clone(), workstream: p.workstream.is_some() };
-            follow_route(s, &route, &p.feature);
+            follow_route(s, &route, &p.session);
             let name = place_name(s, p.to.as_deref());
             s.toast(format!("Finished moving \u{201c}{}\u{201d} to {name}.", p.title));
         }
@@ -868,22 +868,22 @@ fn resumed(s: &mut State, p: Pending, result: Result<(), String>) {
     }
 }
 
-fn follow_route(s: &mut State, route: &Route, feature: &str) {
+fn follow_route(s: &mut State, route: &Route, session: &str) {
     if route.workstream {
-        follow_workstream(s, route.from.as_deref(), route.to.as_deref(), feature);
+        follow_workstream(s, route.from.as_deref(), route.to.as_deref(), session);
     } else {
-        follow(s, route.from.as_deref(), route.to.as_deref(), feature);
+        follow(s, route.from.as_deref(), route.to.as_deref(), session);
     }
 }
 
 /// In every window, an open conversation or drawer follows the card to its new machine, and the lists are read again.
-fn follow(s: &mut State, from: Option<&str>, to: Option<&str>, feature: &str) {
+fn follow(s: &mut State, from: Option<&str>, to: Option<&str>, session: &str) {
     s.each_window(|s| {
-        if s.sessions.open.as_ref().is_some_and(|o| o.feature == feature && o.machine.as_deref() == from) {
-            crate::pages::sessions::open_on(s, to, feature);
+        if s.sessions.open.as_ref().is_some_and(|o| o.session == session && o.machine.as_deref() == from) {
+            crate::pages::sessions::open_on(s, to, session);
         }
-        if s.selected.as_deref() == Some(feature) && s.selected_machine.as_deref() == from {
-            data::select_card_on(s, to, feature);
+        if s.selected.as_deref() == Some(session) && s.selected_machine.as_deref() == from {
+            data::select_card_on(s, to, session);
         }
         if s.screen == Screen::Sessions {
             crate::pages::sessions::enter(s);
@@ -895,15 +895,15 @@ fn follow(s: &mut State, from: Option<&str>, to: Option<&str>, feature: &str) {
 }
 
 /// In every window, the open workstream follows its chat to the new machine, and the list is read again on both.
-fn follow_workstream(s: &mut State, from: Option<&str>, to: Option<&str>, feature: &str) {
+fn follow_workstream(s: &mut State, from: Option<&str>, to: Option<&str>, session: &str) {
     use crate::pages::project;
     s.each_window(|s| {
         let open_here = s.screen == Screen::Project
             && !s.chat.listing
             && s.chat.machine.as_deref() == from
-            && project::shown(&s.chat).is_some_and(|c| c.feature_id == feature);
+            && project::shown(&s.chat).is_some_and(|c| c.session_id == session);
         if open_here {
-            project::open_chat_on(s, to, feature);
+            project::open_chat_on(s, to, session);
         }
         project::refresh(s);
     });
@@ -926,8 +926,8 @@ pub fn size_words(bytes: u64) -> String {
 /// For fixture scenes: the sheet for the open session's card, from `from` to `to` (None is this Mac).
 pub fn fixture(s: &mut State, from: Option<&str>, to: Option<&str>, phase: Phase, plan: HandoffPlan, check: Option<HandoffCheck>) {
     s.moving = Some(Sheet {
-        feature: plan.feature_id.clone(),
-        workstream: plan.session_id.clone().filter(|_| plan.is_workstream()).map(|session| Workstream { project: "fixture-project".into(), session }),
+        session: plan.session_id.clone(),
+        workstream: plan.chat_id.clone().filter(|_| plan.is_workstream()).map(|chat| Workstream { project: "fixture-project".into(), chat }),
         title: plan.title.clone(),
         from: from.map(str::to_owned),
         to: Some(to.map(str::to_owned)),
@@ -974,18 +974,18 @@ mod tests {
 
     /// Against two real servers: BENTO_HANDOFF_TEST_LOCAL (this Mac's) and
     /// BENTO_HANDOFF_TEST_REMOTE with BENTO_HANDOFF_TEST_TOKEN (`bento serve
-    /// --remote`), and BENTO_HANDOFF_TEST_FEATURE, a session on the local one
+    /// --remote`), and BENTO_HANDOFF_TEST_SESSION, a session on the local one
     /// whose project is on both. Moves it there, sends a message there, and
     /// brings it back.
     #[test]
     fn a_session_moves_to_a_real_machine_and_comes_back() {
-        let (Some(local), Some(remote), Ok(feature)) =
-            (server("BENTO_HANDOFF_TEST_LOCAL", None), server("BENTO_HANDOFF_TEST_REMOTE", Some("BENTO_HANDOFF_TEST_TOKEN")), std::env::var("BENTO_HANDOFF_TEST_FEATURE"))
+        let (Some(local), Some(remote), Ok(session)) =
+            (server("BENTO_HANDOFF_TEST_LOCAL", None), server("BENTO_HANDOFF_TEST_REMOTE", Some("BENTO_HANDOFF_TEST_TOKEN")), std::env::var("BENTO_HANDOFF_TEST_SESSION"))
         else {
             return;
         };
         let go = |from: &Client, to: &Client, label: &str| {
-            let subject = HandoffSubject::Card(feature.clone());
+            let subject = HandoffSubject::Card(session.clone());
             let plan = from.handoff_plan(&subject).unwrap();
             assert_eq!(plan.refusal, None);
             let check = to.check_handoff(&plan, "this Mac", label).unwrap();
@@ -1001,34 +1001,34 @@ mod tests {
             imported
         };
         let there = go(&local, &remote, "devbox");
-        let pointer = local.get_feature(&feature).unwrap();
-        assert_eq!(pointer.feature.moved_to.as_deref(), Some("devbox"));
-        let refused = local.message_feature(&feature, "still here?", &[], None).unwrap_err();
+        let pointer = local.get_session(&session).unwrap();
+        assert_eq!(pointer.session.moved_to.as_deref(), Some("devbox"));
+        let refused = local.message_session(&session, "still here?", &[], None).unwrap_err();
         assert_eq!(refused.code(), Some("CARD_MOVED"), "{refused}");
-        assert!(remote.list_sessions(&there.project_id).unwrap().sessions.iter().any(|r| r.feature_id == feature && r.moved_to.is_none()));
-        remote.message_feature(&feature, "say hello again", &[], None).unwrap();
+        assert!(remote.list_sessions(&there.project_id).unwrap().sessions.iter().any(|r| r.session_id == session && r.moved_to.is_none()));
+        remote.message_session(&session, "say hello again", &[], None).unwrap();
         for _ in 0..120 {
-            let d = remote.get_feature(&feature).unwrap();
+            let d = remote.get_session(&session).unwrap();
             if d.runs.first().is_some_and(|r| !r.status.is_active()) && d.runs.len() >= 2 {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
         let back = go(&remote, &local, "this Mac");
-        assert_eq!(back.feature_id, feature);
-        assert_eq!(local.get_feature(&feature).unwrap().feature.moved_to, None);
-        assert_eq!(remote.get_feature(&feature).unwrap().feature.moved_to.as_deref(), Some("this Mac"));
+        assert_eq!(back.session_id, session);
+        assert_eq!(local.get_session(&session).unwrap().session.moved_to, None);
+        assert_eq!(remote.get_session(&session).unwrap().session.moved_to.as_deref(), Some("this Mac"));
     }
 
     /// BENTO_HANDOFF_TEST_FRESH names a remote that does not have the project yet.
     #[test]
     fn a_session_moves_to_a_machine_that_clones_the_project_first() {
-        let (Some(local), Some(remote), Ok(feature)) =
-            (server("BENTO_HANDOFF_TEST_LOCAL", None), server("BENTO_HANDOFF_TEST_FRESH", Some("BENTO_HANDOFF_TEST_TOKEN")), std::env::var("BENTO_HANDOFF_TEST_FEATURE"))
+        let (Some(local), Some(remote), Ok(session)) =
+            (server("BENTO_HANDOFF_TEST_LOCAL", None), server("BENTO_HANDOFF_TEST_FRESH", Some("BENTO_HANDOFF_TEST_TOKEN")), std::env::var("BENTO_HANDOFF_TEST_SESSION"))
         else {
             return;
         };
-        let subject = HandoffSubject::Card(feature.clone());
+        let subject = HandoffSubject::Card(session.clone());
         let plan = local.handoff_plan(&subject).unwrap();
         let check = remote.check_handoff(&plan, "this Mac", "devbox").unwrap();
         assert!(check.ok && check.project_missing, "{check:?}");
@@ -1038,8 +1038,8 @@ mod tests {
         let request = HandoffRequest { handoff_id: new_handoff_id(), destination: "devbox".into(), full_bundle };
         let imported = move_card(&local, &remote, &subject, &request, "this Mac", &AtomicBool::new(false), |_| {}).unwrap();
         assert!(!imported.already_here);
-        assert_eq!(local.get_feature(&feature).unwrap().feature.moved_to.as_deref(), Some("devbox"));
-        assert_eq!(remote.get_feature(&feature).unwrap().feature.moved_to, None);
+        assert_eq!(local.get_session(&session).unwrap().session.moved_to.as_deref(), Some("devbox"));
+        assert_eq!(remote.get_session(&session).unwrap().session.moved_to, None);
     }
 
     #[test]
@@ -1051,15 +1051,15 @@ mod tests {
     /// The same servers and session: a move this app never saw finish is settled from the journal's entry.
     #[test]
     fn a_move_cut_off_is_settled_on_the_next_launch() {
-        let (Some(local), Some(remote), Ok(feature)) =
-            (server("BENTO_HANDOFF_TEST_LOCAL", None), server("BENTO_HANDOFF_TEST_REMOTE", Some("BENTO_HANDOFF_TEST_TOKEN")), std::env::var("BENTO_HANDOFF_TEST_FEATURE"))
+        let (Some(local), Some(remote), Ok(session)) =
+            (server("BENTO_HANDOFF_TEST_LOCAL", None), server("BENTO_HANDOFF_TEST_REMOTE", Some("BENTO_HANDOFF_TEST_TOKEN")), std::env::var("BENTO_HANDOFF_TEST_SESSION"))
         else {
             return;
         };
-        let subject = HandoffSubject::Card(feature.clone());
+        let subject = HandoffSubject::Card(session.clone());
         let pending = |handoff_id: &str| Pending {
             handoff_id: handoff_id.into(),
-            feature: feature.clone(),
+            session: session.clone(),
             workstream: None,
             title: "t".into(),
             from: None,
@@ -1085,28 +1085,28 @@ mod tests {
         let request = start(&local, &remote, "devbox");
         relay_handoff(&local, &remote, &subject, &request, |_| {}, &AtomicBool::new(false)).unwrap();
         assert_eq!(settle(&local, &remote, &pending(&request.handoff_id)), Settled::Finished);
-        assert_eq!(local.message_feature(&feature, "still here?", &[], None).unwrap_err().code(), Some("CARD_MOVED"));
+        assert_eq!(local.message_session(&session, "still here?", &[], None).unwrap_err().code(), Some("CARD_MOVED"));
         assert_eq!(settle(&local, &remote, &pending(&request.handoff_id)), Settled::Finished, "settling twice changes nothing");
 
         let back = start(&remote, &local, "this Mac");
         move_card(&remote, &local, &subject, &back, "devbox", &AtomicBool::new(false), |_| {}).unwrap();
     }
 
-    /// As above, with BENTO_HANDOFF_TEST_PROJECT and BENTO_HANDOFF_TEST_SESSION
+    /// As above, with BENTO_HANDOFF_TEST_PROJECT and BENTO_HANDOFF_TEST_CHAT
     /// naming a workstream on the local server, with the same project (by its
     /// repositories) on the remote one. Moves it there and back.
     #[test]
     fn a_workstream_moves_to_a_real_machine_and_comes_back() {
-        let (Some(local), Some(remote), Ok(project), Ok(session)) = (
+        let (Some(local), Some(remote), Ok(project), Ok(chat_id)) = (
             server("BENTO_HANDOFF_TEST_LOCAL", None),
             server("BENTO_HANDOFF_TEST_REMOTE", Some("BENTO_HANDOFF_TEST_TOKEN")),
             std::env::var("BENTO_HANDOFF_TEST_PROJECT"),
-            std::env::var("BENTO_HANDOFF_TEST_SESSION"),
+            std::env::var("BENTO_HANDOFF_TEST_CHAT"),
         ) else {
             return;
         };
         let go = |from: &Client, to: &Client, project: &str, label: &str| {
-            let subject = HandoffSubject::Workstream { project: project.into(), session: session.clone() };
+            let subject = HandoffSubject::Workstream { project: project.into(), chat: chat_id.clone() };
             let plan = from.handoff_plan(&subject).unwrap();
             assert!(plan.is_workstream());
             assert_eq!(plan.refusal, None);
@@ -1117,26 +1117,26 @@ mod tests {
             let steps = std::sync::Mutex::new(Vec::new());
             let imported = move_card(from, to, &subject, &request, "this Mac", &AtomicBool::new(false), |s| steps.lock().unwrap().push(s)).unwrap();
             eprintln!("steps: {:?}", steps.into_inner().unwrap());
-            assert_eq!(imported.session_id.as_deref(), Some(session.as_str()));
+            assert_eq!(imported.chat_id.as_deref(), Some(chat_id.as_str()));
             assert!(!imported.already_here);
             (plan, imported)
         };
         let (plan, there) = go(&local, &remote, &project, "devbox");
         assert!(!plan.threads.is_empty());
         let here = local.project_chat(&project).unwrap();
-        let pointer = here.sessions.iter().find(|s| s.id == session).unwrap();
+        let pointer = here.sessions.iter().find(|s| s.id == chat_id).unwrap();
         assert_eq!(pointer.moved_to.as_deref(), Some("devbox"));
-        let own = |chat: &bento_client::ProjectChat| chat.threads.iter().filter(|t| t.session_id.as_deref() == Some(session.as_str())).count();
+        let own = |chat: &bento_client::ProjectChat| chat.threads.iter().filter(|t| t.chat_id.as_deref() == Some(chat_id.as_str())).count();
         assert_eq!(own(&here), 0, "a moved workstream's threads leave the source's list");
-        let refused = local.message_feature(&pointer.feature_id, "still here?", &[], None).unwrap_err();
+        let refused = local.message_session(&pointer.session_id, "still here?", &[], None).unwrap_err();
         assert_eq!(refused.code(), Some("CARD_MOVED"), "{refused}");
         let chat = remote.project_chat(&there.project_id).unwrap();
-        assert!(chat.sessions.iter().any(|s| s.id == session && s.moved_to.is_none()));
+        assert!(chat.sessions.iter().any(|s| s.id == chat_id && s.moved_to.is_none()));
         assert_eq!(own(&chat), plan.threads.len());
         let (_, back) = go(&remote, &local, &there.project_id, "this Mac");
         assert_eq!(back.project_id, project);
         let home = local.project_chat(&project).unwrap();
-        assert_eq!(home.sessions.iter().find(|s| s.id == session).unwrap().moved_to, None);
+        assert_eq!(home.sessions.iter().find(|s| s.id == chat_id).unwrap().moved_to, None);
         assert_eq!(own(&home), plan.threads.len());
     }
 }

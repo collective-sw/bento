@@ -167,8 +167,8 @@ export const organizationPolicies = pgTable("organization_policies", {
   ...timestamps,
 });
 
-export const features = pgTable(
-  "features",
+export const sessions = pgTable(
+  "sessions",
   {
   id: uuid("id").primaryKey().defaultRandom(),
   projectId: uuid("project_id")
@@ -197,7 +197,7 @@ export const features = pgTable(
    * the merged branch.
    */
   followUpBranch: text("follow_up_branch"),
-  /** The first repository's pull request, mirrored from feature_pull_requests. */
+  /** The first repository's pull request, mirrored from session_pull_requests. */
   prNumber: integer("pr_number"),
   /** The commit Bento last pushed, by branch then repository URL: the lease the next push holds. */
   pushedHeads: jsonb("pushed_heads").$type<Record<string, Record<string, string>>>().notNull().default({}),
@@ -206,7 +206,7 @@ export const features = pgTable(
    * No cascade: deleting a parent with children is refused. The write path
    * keeps both in one project.
    */
-  parentId: uuid("parent_id").references((): AnyPgColumn => features.id),
+  parentId: uuid("parent_id").references((): AnyPgColumn => sessions.id),
   /**
    * "card" is a session, whoever started it. "coordinator" is a project's
    * chat, which stays off the board, Sessions and analytics. Ask
@@ -237,7 +237,7 @@ export const features = pgTable(
   },
   // Postgres does not index FK columns. Boards read by project, groups by
   // parent.
-  (t) => [index("features_project_idx").on(t.projectId), index("features_parent_idx").on(t.parentId)],
+  (t) => [index("sessions_project_idx").on(t.projectId), index("sessions_parent_idx").on(t.parentId)],
 );
 
 /**
@@ -282,9 +282,9 @@ export const projectSessions = pgTable(
       .references(() => projects.id, { onDelete: "cascade" }),
     /** For row-level security. Null in local mode. Set on insert, never changed. */
     organizationId: text("organization_id").references(() => organization.id, { onDelete: "cascade" }),
-    featureId: uuid("feature_id")
+    sessionId: uuid("session_id")
       .notNull()
-      .references((): AnyPgColumn => features.id, { onDelete: "cascade" }),
+      .references((): AnyPgColumn => sessions.id, { onDelete: "cascade" }),
     /** The agent that runs this chat. */
     coordinatorProfileId: uuid("coordinator_profile_id").references(() => agentProfiles.id, { onDelete: "set null" }),
     /** Coordinator turns since a person last wrote. Past the ceiling, reports wait for the person. */
@@ -303,7 +303,7 @@ export const projectSessions = pgTable(
     arrivedAt: timestamp("arrived_at", { withTimezone: true }),
     ...timestamps,
   },
-  (t) => [uniqueIndex("project_sessions_feature_idx").on(t.featureId), index("project_sessions_project_idx").on(t.projectId)],
+  (t) => [uniqueIndex("project_sessions_session_idx").on(t.sessionId), index("project_sessions_project_idx").on(t.projectId)],
 );
 
 /** A reference file a person gave the project. Bytes are in the artifact store; this row is the authority. */
@@ -325,14 +325,14 @@ export const projectFiles = pgTable(
   (t) => [uniqueIndex("project_files_name_idx").on(t.projectId, t.name)],
 );
 
-/** One pull request per repository a feature changed. */
-export const featurePullRequests = pgTable(
-  "feature_pull_requests",
+/** One pull request per repository a session changed. */
+export const sessionPullRequests = pgTable(
+  "session_pull_requests",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    featureId: uuid("feature_id")
+    sessionId: uuid("session_id")
       .notNull()
-      .references(() => features.id, { onDelete: "cascade" }),
+      .references(() => sessions.id, { onDelete: "cascade" }),
     /** Kept when the repository leaves, so an open pull request keeps its record. */
     repositoryId: uuid("repository_id").references(() => repositories.id, { onDelete: "set null" }),
     organizationId: text("organization_id").references(() => organization.id, { onDelete: "cascade" }),
@@ -360,17 +360,17 @@ export const featurePullRequests = pgTable(
     stateCheckedAt: timestamp("state_checked_at", { withTimezone: true }),
     ...timestamps,
   },
-  (t) => [uniqueIndex("feature_pull_requests_feature_repo_branch_idx").on(t.featureId, t.repoUrl, t.branch)],
+  (t) => [uniqueIndex("session_pull_requests_session_repo_branch_idx").on(t.sessionId, t.repoUrl, t.branch)],
 );
 
-/** A feature's stage moves and status changes in one ordered log, told apart by kind. */
-export const featureEvents = pgTable(
-  "feature_events",
+/** A session's stage moves and status changes in one ordered log, told apart by kind. */
+export const sessionEvents = pgTable(
+  "session_events",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    featureId: uuid("feature_id")
+    sessionId: uuid("session_id")
       .notNull()
-      .references(() => features.id, { onDelete: "cascade" }),
+      .references(() => sessions.id, { onDelete: "cascade" }),
     organizationId: text("organization_id").references(() => organization.id, { onDelete: "cascade" }),
     kind: text("kind", { enum: ["stage_moved", "status_changed"] }).notNull(),
 
@@ -391,13 +391,13 @@ export const featureEvents = pgTable(
     at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    index("feature_events_feature_at_idx").on(t.featureId, t.at),
+    index("session_events_session_at_idx").on(t.sessionId, t.at),
     // Partial: the spend page reads each done card's latest completion event.
-    index("feature_events_completions_idx")
-      .on(t.featureId, t.at)
+    index("session_events_completions_idx")
+      .on(t.sessionId, t.at)
       .where(sql`${t.kind} = 'status_changed' and ${t.toStatus} = 'done'`),
     check(
-      "feature_events_kind_shape",
+      "session_events_kind_shape",
       sql`(${t.kind} = 'stage_moved' and ${t.fromStatus} is null and ${t.toStatus} is null)
         or (${t.kind} = 'status_changed' and ${t.toStatus} is not null)`,
     ),
@@ -413,7 +413,7 @@ export const sandboxes = pgTable("sandboxes", {
     .references(() => projects.id, { onDelete: "cascade" }),
   /** For row-level security. Null in local mode. Set on insert, never changed. */
   organizationId: text("organization_id").references(() => organization.id, { onDelete: "cascade" }),
-  featureId: uuid("feature_id").references(() => features.id, { onDelete: "set null" }),
+  sessionId: uuid("session_id").references(() => sessions.id, { onDelete: "set null" }),
   /**
    * The swarm and task this machine was made for. Nulled, not cascaded: the
    * row still names a machine to clean up.
@@ -452,8 +452,8 @@ export const agentRuns = pgTable(
   "agent_runs",
   {
   id: uuid("id").primaryKey().defaultRandom(),
-  /** Null on a swarm run. A check holds exactly one of featureId and swarmId. */
-  featureId: uuid("feature_id").references(() => features.id, { onDelete: "cascade" }),
+  /** Null on a swarm run. A check holds exactly one of sessionId and swarmId. */
+  sessionId: uuid("session_id").references(() => sessions.id, { onDelete: "cascade" }),
   /** For row-level security. Null in local mode. Set on insert, never changed. */
   organizationId: text("organization_id").references(() => organization.id, { onDelete: "cascade" }),
   /** Null on a swarm run. The run tenant trigger requires one on every card run. */
@@ -461,7 +461,7 @@ export const agentRuns = pgTable(
   swarmId: uuid("swarm_id").references((): AnyPgColumn => swarms.id, { onDelete: "cascade" }),
   /** Null for a run on the whole swarm: the planner and the resolver. */
   swarmTaskId: uuid("swarm_task_id").references((): AnyPgColumn => swarmTasks.id, { onDelete: "cascade" }),
-  /** Deleting an agent deletes its runs. feature_events only loses the link. */
+  /** Deleting an agent deletes its runs. session_events only loses the link. */
   agentProfileId: uuid("agent_profile_id")
     .notNull()
     .references(() => agentProfiles.id, { onDelete: "cascade" }),
@@ -574,7 +574,7 @@ export const agentRuns = pgTable(
       .where(sql`${t.swarmTaskId} is not null and ${t.status} in ('queued', 'starting', 'running')`),
     // Every conversation, resume, and session query reads a card's runs
     // newest first.
-    index("agent_runs_feature_queued_idx").on(t.featureId, t.queuedAt),
+    index("agent_runs_session_queued_idx").on(t.sessionId, t.queuedAt),
     // The same for a swarm's runs.
     index("agent_runs_swarm_queued_idx").on(t.swarmId, t.queuedAt),
     index("agent_runs_swarm_task_queued_idx").on(t.swarmTaskId, t.queuedAt),
@@ -586,12 +586,12 @@ export const agentRuns = pgTable(
     /** Pipeline run: a card at a stage. Swarm run: a swarm, maybe a task, no card. */
     check(
       "agent_runs_pipeline_shape",
-      sql`${t.type} <> 'pipeline' or (${t.featureId} is not null and ${t.stageId} is not null
+      sql`${t.type} <> 'pipeline' or (${t.sessionId} is not null and ${t.stageId} is not null
         and ${t.swarmId} is null and ${t.swarmTaskId} is null)`,
     ),
     check(
       "agent_runs_swarm_shape",
-      sql`${t.type} <> 'swarm' or (${t.swarmId} is not null and ${t.featureId} is null and ${t.stageId} is null)`,
+      sql`${t.type} <> 'swarm' or (${t.swarmId} is not null and ${t.sessionId} is null and ${t.stageId} is null)`,
     ),
     /** Roles belong to one board, except judge. A swarm run can never be a "stage". */
     check(
@@ -623,13 +623,13 @@ export const runEvents = pgTable(
  * A message to a card's agent: queued, sent (handed to a run), delivered (a
  * result event confirmed it). A run ending with sent messages requeues them.
  */
-export const featureMessages = pgTable(
-  "feature_messages",
+export const sessionMessages = pgTable(
+  "session_messages",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    featureId: uuid("feature_id")
+    sessionId: uuid("session_id")
       .notNull()
-      .references(() => features.id, { onDelete: "cascade" }),
+      .references(() => sessions.id, { onDelete: "cascade" }),
     /** For row-level security. Null in local mode. Set on insert, never changed. */
     organizationId: text("organization_id").references(() => organization.id, { onDelete: "cascade" }),
     text: text("text").notNull(),
@@ -637,7 +637,7 @@ export const featureMessages = pgTable(
     userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
     /** "thread": Bento's report of a thread to its coordinator, not a person's words. */
     source: text("source", { enum: ["person", "thread"] }).notNull().default("person"),
-    sourceFeatureId: uuid("source_feature_id").references(() => features.id, { onDelete: "set null" }),
+    sourceSessionId: uuid("source_session_id").references(() => sessions.id, { onDelete: "set null" }),
     status: text("status", { enum: ["queued", "sent", "delivered"] })
       .notNull()
       .default("queued"),
@@ -649,7 +649,7 @@ export const featureMessages = pgTable(
     sentAt: timestamp("sent_at", { withTimezone: true }),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
   },
-  (t) => [index("feature_messages_claim_idx").on(t.featureId, t.status, t.createdAt)],
+  (t) => [index("session_messages_claim_idx").on(t.sessionId, t.status, t.createdAt)],
 );
 
 /**
@@ -692,9 +692,9 @@ export const skillProposals = pgTable(
   "skill_proposals",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    featureId: uuid("feature_id")
+    sessionId: uuid("session_id")
       .notNull()
-      .references(() => features.id, { onDelete: "cascade" }),
+      .references(() => sessions.id, { onDelete: "cascade" }),
     organizationId: text("organization_id").references(() => organization.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
     description: text("description").notNull(),
@@ -704,7 +704,7 @@ export const skillProposals = pgTable(
     status: text("status", { enum: ["pending", "saved", "dismissed"] }).notNull().default("pending"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("skill_proposals_pending_idx").on(t.featureId, t.name).where(sql`${t.status} = 'pending'`)],
+  (t) => [uniqueIndex("skill_proposals_pending_idx").on(t.sessionId, t.name).where(sql`${t.status} = 'pending'`)],
 );
 
 /**
@@ -725,7 +725,7 @@ export const runArtifacts = pgTable(
      */
     type: text("type", { enum: ["pipeline", "swarm"] }).notNull(),
     /** Null on a swarm's artifact. */
-    featureId: uuid("feature_id").references(() => features.id, { onDelete: "cascade" }),
+    sessionId: uuid("session_id").references(() => sessions.id, { onDelete: "cascade" }),
     /** For row-level security. Null in local mode. Set on insert, never changed. */
     organizationId: text("organization_id").references(() => organization.id, { onDelete: "cascade" }),
     swarmId: uuid("swarm_id").references((): AnyPgColumn => swarms.id, { onDelete: "cascade" }),
@@ -745,18 +745,18 @@ export const runArtifacts = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    index("run_artifacts_feature_idx").on(t.featureId, t.createdAt),
+    index("run_artifacts_session_idx").on(t.sessionId, t.createdAt),
     index("run_artifacts_run_idx").on(t.runId),
     index("run_artifacts_swarm_idx").on(t.swarmId, t.createdAt),
     check("run_artifacts_content_or_key", sql`(${t.content} is null) <> (${t.storageKey} is null)`),
     /** Two checks, not an XOR: the owner must be the one the type claims. */
     check(
       "run_artifacts_pipeline_shape",
-      sql`${t.type} <> 'pipeline' or (${t.featureId} is not null and ${t.swarmId} is null and ${t.swarmTaskId} is null)`,
+      sql`${t.type} <> 'pipeline' or (${t.sessionId} is not null and ${t.swarmId} is null and ${t.swarmTaskId} is null)`,
     ),
     check(
       "run_artifacts_swarm_shape",
-      sql`${t.type} <> 'swarm' or (${t.swarmId} is not null and ${t.featureId} is null)`,
+      sql`${t.type} <> 'swarm' or (${t.swarmId} is not null and ${t.sessionId} is null)`,
     ),
   ],
 );
@@ -774,14 +774,14 @@ export const pullRequestUpdates = pgTable(
     runId: uuid("run_id")
       .notNull()
       .references(() => agentRuns.id, { onDelete: "cascade" }),
-    featureId: uuid("feature_id")
+    sessionId: uuid("session_id")
       .notNull()
-      .references(() => features.id, { onDelete: "cascade" }),
+      .references(() => sessions.id, { onDelete: "cascade" }),
     /** For row-level security. Null in local mode. Set on insert, never changed. */
     organizationId: text("organization_id").references(() => organization.id, { onDelete: "cascade" }),
     /** By name, so the row survives the repository leaving the project. */
     repository: text("repository").notNull(),
-    /** The card's branch when the row was written; see feature_pull_requests.branch. */
+    /** The card's branch when the row was written; see session_pull_requests.branch. */
     branch: text("branch").notNull(),
     kind: text("kind", { enum: ["description", "comment"] }).notNull(),
     /** A new pull request title. Description rows only; null keeps the current one. */
@@ -792,16 +792,16 @@ export const pullRequestUpdates = pgTable(
     ...timestamps,
   },
   (t) => [
-    index("pull_request_updates_feature_idx").on(t.featureId, t.branch, t.appliedAt),
+    index("pull_request_updates_session_idx").on(t.sessionId, t.branch, t.appliedAt),
     index("pull_request_updates_run_idx").on(t.runId),
   ],
 );
 
 export const gateChecks = pgTable("gate_checks", {
   id: uuid("id").primaryKey().defaultRandom(),
-  featureId: uuid("feature_id")
+  sessionId: uuid("session_id")
     .notNull()
-    .references(() => features.id, { onDelete: "cascade" }),
+    .references(() => sessions.id, { onDelete: "cascade" }),
   /** For row-level security. Null in local mode. Set on insert, never changed. */
   organizationId: text("organization_id").references(() => organization.id, { onDelete: "cascade" }),
   stageId: uuid("stage_id")
@@ -917,7 +917,7 @@ export const linearTeamMappings = pgTable(
 );
 
 /**
- * Links a Linear issue to its feature. The unique index stops webhook, sweep
+ * Links a Linear issue to its session. The unique index stops webhook, sweep
  * and manual import from duplicating it.
  */
 export const linearIssueLinks = pgTable(
@@ -925,10 +925,10 @@ export const linearIssueLinks = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: text("organization_id").references(() => organization.id, { onDelete: "cascade" }),
-    featureId: uuid("feature_id")
+    sessionId: uuid("session_id")
       .notNull()
       .unique()
-      .references(() => features.id, { onDelete: "cascade" }),
+      .references(() => sessions.id, { onDelete: "cascade" }),
     linearIssueId: text("linear_issue_id").notNull(),
     linearIssueIdentifier: text("linear_issue_identifier").notNull(),
     linearIssueUrl: text("linear_issue_url").notNull(),
@@ -936,7 +936,7 @@ export const linearIssueLinks = pgTable(
     /** The last Linear state Bento pushed, to drop the webhook echoing it back. */
     lastOutboundStateType: text("last_outbound_state_type"),
     lastInboundUpdatedAt: timestamp("last_inbound_updated_at", { withTimezone: true }),
-    /** Set when Linear deletes the issue; the feature stays. */
+    /** Set when Linear deletes the issue; the session stays. */
     stale: boolean("stale").notNull().default(false),
     /**
      * Set while filing. The link is reserved with the issue id before calling
@@ -1015,7 +1015,7 @@ export const slackThreadLinks = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: text("organization_id").references(() => organization.id, { onDelete: "cascade" }),
     /** Exactly one board owns the thread. */
-    featureId: uuid("feature_id").references(() => features.id, { onDelete: "cascade" }),
+    sessionId: uuid("session_id").references(() => sessions.id, { onDelete: "cascade" }),
     swarmId: uuid("swarm_id").references((): AnyPgColumn => swarms.id, { onDelete: "cascade" }),
     slackTeamId: text("slack_team_id").notNull(),
     slackChannelId: text("slack_channel_id").notNull(),
@@ -1026,12 +1026,12 @@ export const slackThreadLinks = pgTable(
     ...timestamps,
   },
   (t) => [
-    uniqueIndex("slack_thread_links_org_feature_idx")
-      .on(t.organizationId, t.featureId)
-      .where(sql`${t.featureId} is not null`),
-    uniqueIndex("slack_thread_links_local_feature_idx")
-      .on(t.featureId)
-      .where(sql`${t.organizationId} is null AND ${t.featureId} is not null`),
+    uniqueIndex("slack_thread_links_org_session_idx")
+      .on(t.organizationId, t.sessionId)
+      .where(sql`${t.sessionId} is not null`),
+    uniqueIndex("slack_thread_links_local_session_idx")
+      .on(t.sessionId)
+      .where(sql`${t.organizationId} is null AND ${t.sessionId} is not null`),
     uniqueIndex("slack_thread_links_org_swarm_idx")
       .on(t.organizationId, t.swarmId)
       .where(sql`${t.swarmId} is not null`),
@@ -1039,7 +1039,7 @@ export const slackThreadLinks = pgTable(
       .on(t.swarmId)
       .where(sql`${t.organizationId} is null AND ${t.swarmId} is not null`),
     uniqueIndex("slack_thread_links_thread_idx").on(t.slackTeamId, t.slackChannelId, t.slackThreadTs),
-    check("slack_thread_links_owner_shape", sql`(${t.featureId} is null) <> (${t.swarmId} is null)`),
+    check("slack_thread_links_owner_shape", sql`(${t.sessionId} is null) <> (${t.swarmId} is null)`),
   ],
 );
 
@@ -1594,7 +1594,7 @@ export const swarmPullRequests = pgTable(
     repoUrl: text("repo_url").notNull(),
     number: integer("number").notNull(),
     url: text("url").notNull(),
-    /** The lease for the next force push. See feature_pull_requests.head_sha. */
+    /** The lease for the next force push. See session_pull_requests.head_sha. */
     headSha: text("head_sha"),
     ...timestamps,
   },

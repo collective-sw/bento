@@ -122,7 +122,7 @@ pub struct StageFlow {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardActivity {
-    pub feature_id: String,
+    pub session_id: String,
     pub title: String,
     pub runs: u64,
     pub cost_usd: Option<f64>,
@@ -150,7 +150,7 @@ pub struct ProjectAnalytics {
     pub previous: AnalyticsTotals,
     pub buckets: Vec<AnalyticsBucket>,
     pub by_stage: Vec<StageFlow>,
-    pub by_feature: Vec<CardActivity>,
+    pub by_session: Vec<CardActivity>,
     pub by_swarm: Vec<SwarmActivity>,
 }
 

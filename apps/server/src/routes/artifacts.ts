@@ -57,12 +57,12 @@ export function artifactRoutes(ctx: AppContext) {
       if (!artifact) return c.json({ error: "not found" }, 404);
       // Listed column by column, so a new column is added on purpose. No
       // store key.
-      const { id, runId, featureId, swarmId, swarmTaskId, type, stageSlug, stageName, path, kind, mime, size, content, createdAt } =
+      const { id, runId, sessionId, swarmId, swarmTaskId, type, stageSlug, stageName, path, kind, mime, size, content, createdAt } =
         artifact;
       return c.json({
         id,
         runId,
-        featureId,
+        sessionId,
         swarmId,
         swarmTaskId,
         type,

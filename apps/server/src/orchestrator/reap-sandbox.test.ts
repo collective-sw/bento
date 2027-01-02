@@ -12,7 +12,7 @@ import {
   createPool,
   agentProfiles,
   agentRuns,
-  features,
+  sessions,
   pipelines,
   projects,
   repositories,
@@ -51,7 +51,7 @@ import {
   swarmMachineReleasable,
   swarmTaskMachineReleasable,
 } from "./reap-sandbox.js";
-import { reapIfFinished } from "./feature-lifecycle.js";
+import { reapIfFinished } from "./session-lifecycle.js";
 import { swarmReleasesMachine } from "./swarm/coordinator.js";
 import { swarmTaskWorkspaceKey, swarmWorkspaceKey } from "./swarm/sandbox.js";
 
@@ -134,14 +134,14 @@ async function seedCard(opts: {
   status?: "backlog" | "active" | "done" | "cancelled";
   sandbox?: boolean;
 }): Promise<{
-  featureId: string;
+  sessionId: string;
   projectId: string;
   stageId: string;
   branch: string;
   repos: { name: string; localPath: string }[];
 }> {
-  const featureId = randomUUID();
-  const branch = `feature/${featureId}`;
+  const sessionId = randomUUID();
+  const branch = `feature/${sessionId}`;
   const [project] = await ctx.db
     .insert(projects)
     .values({ ownerId: ctx.userId, name: opts.title, localPath: repoDir })
@@ -164,8 +164,8 @@ async function seedCard(opts: {
     name: "app",
     localPath: repoDir,
   });
-  await ctx.db.insert(features).values({
-    id: featureId,
+  await ctx.db.insert(sessions).values({
+    id: sessionId,
     projectId: project!.id,
     pipelineId: pipeline!.id,
     title: opts.title,
@@ -175,24 +175,24 @@ async function seedCard(opts: {
   if (opts.sandbox !== false) {
     await ctx.db.insert(sandboxes).values({
       projectId: project!.id,
-      featureId,
+      sessionId,
       provider: "docker",
-      externalId: `box-${featureId}`,
+      externalId: `box-${sessionId}`,
       status: "ready",
       workdir: "/workspace",
     });
   }
   const repos = [{ name: "app", localPath: repoDir }];
-  await ctx.worktrees.ensureAll(repos, featureId, branch);
-  return { featureId, projectId: project!.id, stageId: stage!.id, branch, repos };
+  await ctx.worktrees.ensureAll(repos, sessionId, branch);
+  return { sessionId, projectId: project!.id, stageId: stage!.id, branch, repos };
 }
 
-async function seedSucceededRun(featureId: string, stageId: string) {
+async function seedSucceededRun(sessionId: string, stageId: string) {
   const [profile] = await ctx.db
     .insert(agentProfiles)
     .values({
       ownerId: ctx.userId,
-      name: `agent-${featureId}`,
+      name: `agent-${sessionId}`,
       cli: "fake",
       model: "fake-1",
     })
@@ -201,7 +201,7 @@ async function seedSucceededRun(featureId: string, stageId: string) {
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId,
+      sessionId,
       stageId,
       agentProfileId: profile!.id,
       prompt: "do the work",
@@ -211,7 +211,7 @@ async function seedSucceededRun(featureId: string, stageId: string) {
   return row!;
 }
 
-/** A swarm and its own machine: `featureId` and `swarmTaskId` are both null on it. */
+/** A swarm and its own machine: `sessionId` and `swarmTaskId` are both null on it. */
 async function seedSwarm(opts: {
   title: string;
   status: (typeof swarms.$inferSelect)["status"];
@@ -262,18 +262,18 @@ async function seedSwarm(opts: {
 
 /** Reaping also takes the host workspace, but not the captured artifacts. */
 test("reaping a finished card destroys its machine and workspace, and leaves artifacts", async () => {
-  const { featureId, stageId } = await seedCard({ title: "Done card" });
-  const worktreePath = ctx.worktrees.worktreePath(featureId, "app");
-  await mkdir(path.join(ctx.worktrees.workspacePath(featureId), "node_modules"), { recursive: true });
+  const { sessionId, stageId } = await seedCard({ title: "Done card" });
+  const worktreePath = ctx.worktrees.worktreePath(sessionId, "app");
+  await mkdir(path.join(ctx.worktrees.workspacePath(sessionId), "node_modules"), { recursive: true });
   await writeFile(path.join(worktreePath, "WIP.md"), "uncommitted\n");
 
-  const runRow = await seedSucceededRun(featureId, stageId);
+  const runRow = await seedSucceededRun(sessionId, stageId);
   const [textArt] = await ctx.db
     .insert(runArtifacts)
     .values({
       type: "pipeline",
       runId: runRow.id,
-      featureId,
+      sessionId,
       stageSlug: "implementation",
       stageName: "Implementation",
       path: "docs/bento/implementation.md",
@@ -283,12 +283,12 @@ test("reaping a finished card destroys its machine and workspace, and leaves art
       content: "# write-up\n",
     })
     .returning();
-  const storageKey = artifactStorageKey(null, { featureId }, runRow.id, "shot");
+  const storageKey = artifactStorageKey(null, { sessionId }, runRow.id, "shot");
   await ctx.artifacts!.put(storageKey, Buffer.from("png-bytes"), "image/png");
   await ctx.db.insert(runArtifacts).values({
     type: "pipeline",
     runId: runRow.id,
-    featureId,
+    sessionId,
     stageSlug: "implementation",
     stageName: "Implementation",
     path: "artifacts/shot.png",
@@ -298,60 +298,60 @@ test("reaping a finished card destroys its machine and workspace, and leaves art
     storageKey,
   });
 
-  await reapSandbox(ctx, featureId);
+  await reapSandbox(ctx, sessionId);
 
-  const [sandbox] = await ctx.db.select().from(sandboxes).where(eq(sandboxes.featureId, featureId));
+  const [sandbox] = await ctx.db.select().from(sandboxes).where(eq(sandboxes.sessionId, sessionId));
   assert.equal(sandbox?.status, "destroyed");
-  assert.ok(destroyed.includes(`box-${featureId}`), "the driver was asked to destroy the machine");
-  await assert.rejects(() => stat(ctx.worktrees.workspacePath(featureId)), { code: "ENOENT" });
+  assert.ok(destroyed.includes(`box-${sessionId}`), "the driver was asked to destroy the machine");
+  await assert.rejects(() => stat(ctx.worktrees.workspacePath(sessionId)), { code: "ENOENT" });
   const { stdout } = await run("git", ["-C", repoDir, "worktree", "list", "--porcelain"]);
   assert.equal(stdout.includes(worktreePath), false, "the origin no longer lists the worktree");
 
-  const artifacts = await ctx.db.select().from(runArtifacts).where(eq(runArtifacts.featureId, featureId));
+  const artifacts = await ctx.db.select().from(runArtifacts).where(eq(runArtifacts.sessionId, sessionId));
   assert.equal(artifacts.length, 2);
   assert.equal(artifacts.find((row) => row.id === textArt!.id)?.content, "# write-up\n");
   assert.deepEqual(await ctx.artifacts!.get(storageKey), Buffer.from("png-bytes"));
 
-  await reapSandbox(ctx, featureId);
-  assert.equal((await ctx.db.select().from(runArtifacts).where(eq(runArtifacts.featureId, featureId))).length, 2);
+  await reapSandbox(ctx, sessionId);
+  assert.equal((await ctx.db.select().from(runArtifacts).where(eq(runArtifacts.sessionId, sessionId))).length, 2);
   assert.deepEqual(await ctx.artifacts!.get(storageKey), Buffer.from("png-bytes"));
 });
 
-test("a feature with worktrees but no sandbox row still loses its workspace", async () => {
-  const { featureId } = await seedCard({ title: "Never provisioned", sandbox: false });
-  await reapSandbox(ctx, featureId);
-  await assert.rejects(() => stat(ctx.worktrees.workspacePath(featureId)), { code: "ENOENT" });
+test("a session with worktrees but no sandbox row still loses its workspace", async () => {
+  const { sessionId } = await seedCard({ title: "Never provisioned", sandbox: false });
+  await reapSandbox(ctx, sessionId);
+  await assert.rejects(() => stat(ctx.worktrees.workspacePath(sessionId)), { code: "ENOENT" });
 });
 
 test("an active run refuses the reap and leaves the workspace", async () => {
-  const { featureId, stageId } = await seedCard({ title: "Still working", status: "active" });
+  const { sessionId, stageId } = await seedCard({ title: "Still working", status: "active" });
   const [profile] = await ctx.db
     .insert(agentProfiles)
     .values({
       ownerId: ctx.userId,
-      name: `busy-${featureId}`,
+      name: `busy-${sessionId}`,
       cli: "fake",
       model: "fake-1",
     })
     .returning();
   await ctx.db.insert(agentRuns).values({
     type: "pipeline",
-    featureId,
+    sessionId,
     stageId,
     agentProfileId: profile!.id,
     prompt: "still going",
     status: "running",
   });
 
-  await assert.rejects(() => reapSandbox(ctx, featureId), /still working/);
-  await stat(ctx.worktrees.workspacePath(featureId));
-  const [sandbox] = await ctx.db.select().from(sandboxes).where(eq(sandboxes.featureId, featureId));
+  await assert.rejects(() => reapSandbox(ctx, sessionId), /still working/);
+  await stat(ctx.worktrees.workspacePath(sessionId));
+  const [sandbox] = await ctx.db.select().from(sandboxes).where(eq(sandboxes.sessionId, sessionId));
   assert.equal(sandbox?.status, "ready");
 });
 
 test("reaping then ensuring the worktree again keeps the committed history", async () => {
-  const { featureId, branch, repos } = await seedCard({ title: "Reopen me" });
-  const worktreePath = ctx.worktrees.worktreePath(featureId, "app");
+  const { sessionId, branch, repos } = await seedCard({ title: "Reopen me" });
+  const worktreePath = ctx.worktrees.worktreePath(sessionId, "app");
   await writeFile(path.join(worktreePath, "kept.md"), "committed work\n");
   await run("git", ["-C", worktreePath, "add", "-A"]);
   await run("git", [
@@ -367,9 +367,9 @@ test("reaping then ensuring the worktree again keeps the committed history", asy
   ]);
   const { stdout: sha } = await run("git", ["-C", worktreePath, "rev-parse", "HEAD"]);
 
-  await reapSandbox(ctx, featureId);
+  await reapSandbox(ctx, sessionId);
   await assert.rejects(() => stat(worktreePath), { code: "ENOENT" });
-  const [again] = await ctx.worktrees.ensureAll(repos, featureId, branch);
+  const [again] = await ctx.worktrees.ensureAll(repos, sessionId, branch);
   const { stdout: head } = await run("git", ["-C", again!.worktreePath, "rev-parse", "HEAD"]);
   assert.equal(head.trim(), sha.trim());
 });
@@ -379,14 +379,14 @@ test("the boot sweep reclaims leftover workspaces of finished and deleted cards"
   const cancelled = await seedCard({ title: "Sweep cancelled", status: "cancelled", sandbox: false });
   const active = await seedCard({ title: "Sweep active", status: "active", sandbox: false });
   const deleted = await seedCard({ title: "Sweep deleted", sandbox: false });
-  await ctx.db.delete(features).where(eq(features.id, deleted.featureId));
+  await ctx.db.delete(sessions).where(eq(sessions.id, deleted.sessionId));
 
   const junk = path.join(ctx.env.BENTO_DATA_DIR, "worktrees", "not-a-uuid");
   await mkdir(junk, { recursive: true });
   await writeFile(path.join(junk, "keep.txt"), "leave me\n");
 
   /**
-   * A swarm's workspace has no row in features. The `swarm-` prefix keeps it
+   * A swarm's workspace has no row in sessions. The `swarm-` prefix keeps it
    * out of the sweep.
    */
   const swarmWorkspace = path.join(
@@ -399,15 +399,15 @@ test("the boot sweep reclaims leftover workspaces of finished and deleted cards"
 
   await reapFinishedSandboxes(ctx);
 
-  await assert.rejects(() => stat(ctx.worktrees.workspacePath(done.featureId)), { code: "ENOENT" });
-  await assert.rejects(() => stat(ctx.worktrees.workspacePath(cancelled.featureId)), { code: "ENOENT" });
-  await assert.rejects(() => stat(ctx.worktrees.workspacePath(deleted.featureId)), { code: "ENOENT" });
-  await stat(ctx.worktrees.workspacePath(active.featureId));
+  await assert.rejects(() => stat(ctx.worktrees.workspacePath(done.sessionId)), { code: "ENOENT" });
+  await assert.rejects(() => stat(ctx.worktrees.workspacePath(cancelled.sessionId)), { code: "ENOENT" });
+  await assert.rejects(() => stat(ctx.worktrees.workspacePath(deleted.sessionId)), { code: "ENOENT" });
+  await stat(ctx.worktrees.workspacePath(active.sessionId));
   await stat(path.join(junk, "keep.txt"));
   await stat(path.join(swarmWorkspace, "leaf.txt"));
 });
 
-/** A swarm machine has no feature, so an inner join on features never finds it. */
+/** A swarm machine has no session, so an inner join on sessions never finds it. */
 test("the boot sweep reclaims the machine of a swarm that is over, and leaves a live one", async () => {
   const stopped = await seedSwarm({ title: "Swarm stopped", status: "cancelled" });
   const finished = await seedSwarm({ title: "Swarm done", status: "done" });
@@ -537,36 +537,36 @@ test("a reap job still fails when the machine survives being destroyed", async (
 
 /** A row this process cannot drive must not abort the rest or be marked destroyed. */
 test("an unconfigured sandbox row does not skip the other machine or the workspace", async () => {
-  const { featureId, projectId } = await seedCard({ title: "Mixed machines", sandbox: false });
+  const { sessionId, projectId } = await seedCard({ title: "Mixed machines", sandbox: false });
   await ctx.db.insert(sandboxes).values([
     {
       projectId,
-      featureId,
+      sessionId,
       provider: "sprite",
-      externalId: `sprite-${featureId}`,
+      externalId: `sprite-${sessionId}`,
       status: "ready",
       workdir: "/workspace",
     },
     {
       projectId,
-      featureId,
+      sessionId,
       provider: "docker",
-      externalId: `docker-${featureId}`,
+      externalId: `docker-${sessionId}`,
       status: "ready",
       workdir: "/workspace",
     },
   ]);
 
-  await reapSandbox(ctx, featureId);
+  await reapSandbox(ctx, sessionId);
 
-  const rows = await ctx.db.select().from(sandboxes).where(eq(sandboxes.featureId, featureId));
+  const rows = await ctx.db.select().from(sandboxes).where(eq(sandboxes.sessionId, sessionId));
   const sprite = rows.find((row) => row.provider === "sprite");
   const docker = rows.find((row) => row.provider === "docker");
   assert.equal(sprite?.status, "ready", "a machine this process cannot delete stays");
   assert.equal(docker?.status, "destroyed");
-  assert.equal(destroyed.includes(`docker-${featureId}`), true, "the docker machine was destroyed");
-  assert.equal(destroyed.includes(`sprite-${featureId}`), false, "the sprite was not asked");
-  await assert.rejects(() => stat(ctx.worktrees.workspacePath(featureId)), { code: "ENOENT" });
+  assert.equal(destroyed.includes(`docker-${sessionId}`), true, "the docker machine was destroyed");
+  assert.equal(destroyed.includes(`sprite-${sessionId}`), false, "the sprite was not asked");
+  await assert.rejects(() => stat(ctx.worktrees.workspacePath(sessionId)), { code: "ENOENT" });
 });
 
 /* A swarm's reap reads the swarm again before anything goes.          */
@@ -781,11 +781,11 @@ test("a swarm machine this process cannot drive stays, and the rest still go", a
 
 test("a delayed reap cannot destroy a replacement with the same provider name", async () => {
   const card = await seedCard({ title: "replacement" });
-  const [old] = await ctx.db.select().from(sandboxes).where(eq(sandboxes.featureId, card.featureId));
+  const [old] = await ctx.db.select().from(sandboxes).where(eq(sandboxes.sessionId, card.sessionId));
   await ctx.db.update(sandboxes).set({ status: "destroyed" }).where(eq(sandboxes.id, old!.id));
   await ctx.db.update(sandboxes).set({ status: "ready" }).where(eq(sandboxes.id, old!.id));
   const count = destroyed.length;
-  await runSandboxReapJob(ctx, { featureId: card.featureId, machines: [{ id: old!.id, generation: old!.generation }] });
+  await runSandboxReapJob(ctx, { sessionId: card.sessionId, machines: [{ id: old!.id, generation: old!.generation }] });
   assert.equal(destroyed.length, count);
   const [row] = await ctx.db.select().from(sandboxes).where(eq(sandboxes.id, old!.id));
   assert.equal(row!.status, "ready");
@@ -795,24 +795,24 @@ test("a delayed reap cannot destroy a replacement with the same provider name", 
 
 test("settlement reaps a machine provisioned after its card was finished", async () => {
   const card = await seedCard({ title: "finished during provision", sandbox: false });
-  const run = await seedSucceededRun(card.featureId, card.stageId);
+  const run = await seedSucceededRun(card.sessionId, card.stageId);
   await ctx.db.update(agentRuns).set({ status: "starting" }).where(eq(agentRuns.id, run.id));
   const jobs: SandboxReapTarget[] = [];
   const previous = ctx.boss;
   ctx.boss = { send: async (_name: string, data: SandboxReapTarget) => { jobs.push(data); return "job"; } } as AppContext["boss"];
   try {
-    await queueSandboxReap(ctx, card.featureId);
+    await queueSandboxReap(ctx, card.sessionId);
     assert.deepEqual(jobs[0]!.machines, []);
     await runSandboxReapJob(ctx, jobs[0]!);
     assert.equal(jobs[1]!.deferrals, 1);
     const [machine] = await ctx.db.insert(sandboxes).values({
-      projectId: card.projectId, featureId: card.featureId, provider: "docker",
-      externalId: `box-${card.featureId}`, status: "ready", workdir: "/workspace",
+      projectId: card.projectId, sessionId: card.sessionId, provider: "docker",
+      externalId: `box-${card.sessionId}`, status: "ready", workdir: "/workspace",
     }).returning();
     await ctx.db.update(agentRuns).set({ status: "succeeded" }).where(eq(agentRuns.id, run.id));
     await runSandboxReapJob(ctx, jobs[1]!);
     assert.equal(destroyed.includes(machine!.externalId), false);
-    await reapIfFinished(ctx, card.featureId);
+    await reapIfFinished(ctx, card.sessionId);
     assert.deepEqual(jobs[2]!.machines, [{ id: machine!.id, generation: machine!.generation }]);
     await runSandboxReapJob(ctx, jobs[2]!);
     assert.equal(destroyed.includes(machine!.externalId), true);
@@ -827,17 +827,17 @@ test("completion cleanup leaves a card reopened before settlement or reap alone"
   const previous = ctx.boss;
   ctx.boss = { send: async (_name: string, data: SandboxReapTarget) => { jobs.push(data); return "job"; } } as AppContext["boss"];
   try {
-    await reapIfFinished(ctx, card.featureId);
+    await reapIfFinished(ctx, card.sessionId);
     assert.equal(jobs.length, 1);
-    await ctx.db.update(features).set({ status: "active" }).where(eq(features.id, card.featureId));
-    await reapIfFinished(ctx, card.featureId);
+    await ctx.db.update(sessions).set({ status: "active" }).where(eq(sessions.id, card.sessionId));
+    await reapIfFinished(ctx, card.sessionId);
     assert.equal(jobs.length, 1);
     const count = destroyed.length;
     await runSandboxReapJob(ctx, jobs[0]!);
     assert.equal(destroyed.length, count);
-    const [machine] = await ctx.db.select().from(sandboxes).where(eq(sandboxes.featureId, card.featureId));
+    const [machine] = await ctx.db.select().from(sandboxes).where(eq(sandboxes.sessionId, card.sessionId));
     assert.equal(machine!.status, "ready");
-    assert.ok(await stat(ctx.worktrees.workspacePath(card.featureId)));
+    assert.ok(await stat(ctx.worktrees.workspacePath(card.sessionId)));
   } finally {
     ctx.boss = previous;
   }

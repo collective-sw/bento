@@ -5,7 +5,7 @@ import {
   agentRuns,
   createDb,
   createPool,
-  features,
+  sessions,
   gateChecks,
   repositories,
   runEvents,
@@ -20,7 +20,7 @@ import { eq } from "drizzle-orm";
 import { createApp } from "../app.js";
 import type { AppContext } from "../context.js";
 import { loadEnv } from "../env.js";
-import { startFeatureFollowUpRun } from "./rebase-run.js";
+import { startSessionFollowUpRun } from "./rebase-run.js";
 import { executeRun } from "./run-executor.js";
 import { NO_REPOSITORIES } from "./start-run.js";
 import { tickSwarm } from "./swarm/coordinator.js";
@@ -75,7 +75,7 @@ before(async () => {
     [STAGE, PIPELINE],
   );
   await pool.query(
-    `insert into features (id,project_id,organization_id,pipeline_id,title,status,current_stage_id) values ($1,$2,'org-a',$3,'Card','active',$4)`,
+    `insert into sessions (id,project_id,organization_id,pipeline_id,title,status,current_stage_id) values ($1,$2,'org-a',$3,'Card','active',$4)`,
     [FEATURE, PROJECT, PIPELINE, STAGE],
   );
 
@@ -111,7 +111,7 @@ test("a project with no repositories refuses a new run and cancels one already q
   const refused = await app.request("/api/runs", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ featureId: FEATURE, agentProfileId: PROFILE }),
+    body: JSON.stringify({ sessionId: FEATURE, agentProfileId: PROFILE }),
   });
   assert.equal(refused.status, 409);
   assert.deepEqual(await refused.json(), { error: NO_REPOSITORIES });
@@ -121,7 +121,7 @@ test("a project with no repositories refuses a new run and cancels one already q
     .insert(agentRuns)
     .values({
       type: "pipeline",
-      featureId: FEATURE,
+      sessionId: FEATURE,
       stageId: STAGE,
       agentProfileId: PROFILE,
       prompt: "",
@@ -154,7 +154,7 @@ test("a project with no repositories refuses a new run and cancels one already q
   assert.equal(again.length, 0);
   assert.deepEqual(jobs, []);
 
-  const message = await app.request(`/api/features/${FEATURE}/message`, {
+  const message = await app.request(`/api/sessions/${FEATURE}/message`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ text: "please continue" }),
@@ -171,8 +171,8 @@ test("a project with no repositories refuses a new run and cancels one already q
   assert.equal(resumed.status, 409);
   assert.deepEqual(await resumed.json(), { error: NO_REPOSITORIES });
 
-  await db.update(features).set({ branchName: "card" }).where(eq(features.id, FEATURE));
-  const followUp = await startFeatureFollowUpRun(
+  await db.update(sessions).set({ branchName: "card" }).where(eq(sessions.id, FEATURE));
+  const followUp = await startSessionFollowUpRun(
     ctx,
     db,
     { id: FEATURE, projectId: PROJECT, branchName: "card", status: "active", currentStageId: STAGE },
@@ -265,7 +265,7 @@ test("a project with no repositories refuses a new run and cancels one already q
   const started = await app.request("/api/runs", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ featureId: FEATURE, agentProfileId: PROFILE }),
+    body: JSON.stringify({ sessionId: FEATURE, agentProfileId: PROFILE }),
   });
   assert.equal(started.status, 201, await started.clone().text());
   const body = (await started.json()) as { id: string; status: string };

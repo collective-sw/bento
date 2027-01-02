@@ -1,4 +1,4 @@
-import type { AgentCli, CatalogProvider, FeatureStatus, GateCriteria, RunStatus, SandboxProvider, SwarmAccessState } from "@bento/core";
+import type { AgentCli, CatalogProvider, SessionStatus, GateCriteria, RunStatus, SandboxProvider, SwarmAccessState } from "@bento/core";
 
 export interface Project {
   id: string;
@@ -49,7 +49,7 @@ export interface Repository {
 }
 
 /** One pull request a card has open, one per repository. */
-export interface FeaturePullRequest {
+export interface SessionPullRequest {
   name: string;
   number: number;
   url: string;
@@ -59,13 +59,13 @@ export interface FeaturePullRequest {
  * A card keeps every pull request it opened; `current` marks those on its
  * present branch.
  */
-export interface FeaturePullRequestRecord extends FeaturePullRequest {
+export interface SessionPullRequestRecord extends SessionPullRequest {
   branch: string;
   current: boolean;
 }
 
 /** "closed" is closed without merging; "unknown" covers every unreadable case. */
-export interface FeaturePullRequestStatus {
+export interface SessionPullRequestStatus {
   number: number;
   url: string;
   state: "merged" | "open" | "closed" | "unknown";
@@ -75,7 +75,7 @@ export interface FeaturePullRequestStatus {
  * "unknown" covers every unreadable case and is treated as not conflicting.
  * Only "conflicted" asks for anything.
  */
-export interface FeatureMergeStatus {
+export interface SessionMergeStatus {
   name: string;
   number: number;
   url: string;
@@ -83,7 +83,7 @@ export interface FeatureMergeStatus {
 }
 
 /** Only "failed" asks for anything in the drawer. */
-export interface FeatureCheckStatus {
+export interface SessionCheckStatus {
   name: string;
   number: number;
   url: string;
@@ -119,12 +119,12 @@ export interface Pipeline {
   stages: Stage[];
 }
 
-export interface Feature {
+export interface Session {
   id: string;
   projectId: string;
   title: string;
   description: string;
-  status: FeatureStatus;
+  status: SessionStatus;
   currentStageId: string | null;
   branchName: string | null;
   prNumber: number | null;
@@ -137,7 +137,7 @@ export interface Feature {
 export interface RelatedCard {
   id: string;
   title: string;
-  status: FeatureStatus;
+  status: SessionStatus;
   currentStageId: string | null;
   stageName: string | null;
   runStatus: string | null;
@@ -157,7 +157,7 @@ export interface RelatedGroup {
 export interface AgentRun {
   id: string;
   checkpointId?: string | null;
-  featureId: string;
+  sessionId: string;
   stageId: string;
   agentProfileId: string;
   status: RunStatus;
@@ -214,9 +214,9 @@ export interface ProjectUsage {
     runs: number;
     costUsd: number;
   }[];
-  byFeature: FeatureSpend[];
+  bySession: SessionSpend[];
   /**
-   * Swarm runs belong to no card, so they are absent from `byFeature`.
+   * Swarm runs belong to no card, so they are absent from `bySession`.
    * Optional for older servers.
    */
   bySwarm?: SwarmSpendRow[];
@@ -239,8 +239,8 @@ export interface SwarmSpendRow {
 }
 
 /** `costUsd` is null when no run reported a figure, which is not zero. */
-export interface FeatureSpend {
-  featureId: string;
+export interface SessionSpend {
+  sessionId: string;
   title: string;
   runs: number;
   costUsd: number | null;
@@ -309,14 +309,14 @@ export interface ProjectAnalytics {
   /** The pipeline's stages in order, then Done with a null id. */
   byStage: { stageId: string | null; name: string; position: number; movesIn: number; cardsNow: number }[];
   /** Cards with a run or a stage move in the window, spend measured over the window. */
-  byFeature: (FeatureSpend & { stageMoves: number })[];
+  bySession: (SessionSpend & { stageMoves: number })[];
   /** Swarms with a run in the window, with the measured cost of those runs. */
   bySwarm: { swarmId: string; title: string; status: string; runs: number; runsWithoutCost: number; costUsd: number }[];
 }
 
 /** A card and its run history, summarized by the newest run. Judges are not counted. */
 export interface ProjectSession {
-  featureId: string;
+  sessionId: string;
   title: string;
   runCount: number;
   /** Null when no run on the card reported a cost, which is not zero. */
@@ -351,7 +351,7 @@ export interface GateCheck {
 }
 
 export interface GateState {
-  status: FeatureStatus;
+  status: SessionStatus;
   currentStageId: string | null;
   checks: GateCheck[];
 }
@@ -376,7 +376,7 @@ export interface RepositoryChanges {
   artifacts: StageArtifact[];
 }
 
-export interface FeatureChanges {
+export interface SessionChanges {
   branch: string | null;
   repositories: RepositoryChanges[];
 }
@@ -397,7 +397,7 @@ export interface RunArtifact {
 }
 
 export interface ProjectArtifactCard {
-  featureId: string;
+  sessionId: string;
   title: string;
   artifactCount: number;
   kinds: RunArtifactKind[];
@@ -426,7 +426,7 @@ export interface FlagSnapshot {
   swarmWaitlistJoined?: boolean;
 }
 
-export interface FeatureEvent {
+export interface SessionEvent {
   id: string;
   kind: "stage_moved" | "status_changed";
   fromStageId: string | null;

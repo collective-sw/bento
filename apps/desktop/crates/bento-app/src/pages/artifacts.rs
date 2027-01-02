@@ -96,7 +96,7 @@ impl Default for PageState {
 
 pub enum Msg {
     Cards { project: String, result: Result<Vec<ProjectArtifactCard>, bento_client::Error> },
-    Files { feature: String, result: Result<Vec<RunArtifact>, bento_client::Error> },
+    Files { session: String, result: Result<Vec<RunArtifact>, bento_client::Error> },
     Body { id: String, image: bool, result: Result<Vec<u8>, bento_client::Error> },
     Asked { artifact: String, result: Result<(), bento_client::Error> },
     Run { id: String, result: Result<AgentRun, bento_client::Error> },
@@ -118,21 +118,21 @@ pub fn apply(s: &mut State, m: Msg) {
             }
             s.artifacts.cards = Load::from(result);
             if s.artifacts.selected.is_none()
-                && let Some(first) = s.artifacts.cards.ready().and_then(|c| c.first()).map(|c| c.feature_id.clone())
+                && let Some(first) = s.artifacts.cards.ready().and_then(|c| c.first()).map(|c| c.session_id.clone())
             {
                 s.artifacts.expanded.insert(first.clone());
                 load_files(s, &first);
             }
         }
-        Msg::Files { feature, result } => {
-            if result.is_err() && s.artifacts.files.get(&feature).and_then(Load::ready).is_some() {
+        Msg::Files { session, result } => {
+            if result.is_err() && s.artifacts.files.get(&session).and_then(Load::ready).is_some() {
                 return;
             }
             let first = result.as_ref().ok().and_then(|f| f.first()).map(|a| a.id.clone());
-            s.artifacts.files.insert(feature.clone(), Load::from(result));
+            s.artifacts.files.insert(session.clone(), Load::from(result));
             match (s.artifacts.selected.clone(), first) {
-                (None, Some(id)) => select(s, &feature, &id, false),
-                (Some((of, id)), _) if of == feature && s.artifacts.body.is_none() => select(s, &feature, &id, s.artifacts.reading),
+                (None, Some(id)) => select(s, &session, &id, false),
+                (Some((of, id)), _) if of == session && s.artifacts.body.is_none() => select(s, &session, &id, s.artifacts.reading),
                 _ => {}
             }
         }
@@ -165,13 +165,13 @@ pub fn apply(s: &mut State, m: Msg) {
             if s.artifacts.project.as_deref() != Some(&project) {
                 return;
             }
-            let feature = match update {
-                BoardUpdate::Event(BoardEvent::RunUpdated { feature_id, status: Some(st), .. }) if st.is_terminal() => Some(feature_id),
-                BoardUpdate::Event(BoardEvent::FeatureDeleted { feature_id, .. }) => Some(feature_id),
+            let session = match update {
+                BoardUpdate::Event(BoardEvent::RunUpdated { session_id, status: Some(st), .. }) if st.is_terminal() => Some(session_id),
+                BoardUpdate::Event(BoardEvent::SessionDeleted { session_id, .. }) => Some(session_id),
                 BoardUpdate::Reconnected => None,
                 _ => return,
             };
-            refresh(s, feature.as_deref());
+            refresh(s, session.as_deref());
         }
         Msg::Decoded => {}
     }
@@ -186,15 +186,15 @@ pub(crate) fn decode(cache: &ImageCache, image: bool, result: Result<Vec<u8>, be
 }
 
 /// Refetches the list and the loaded cards' files without clearing what is shown.
-fn refresh(s: &mut State, feature: Option<&str>) {
+fn refresh(s: &mut State, session: Option<&str>) {
     let Some(project) = s.artifacts.project.clone() else { return };
     s.conn.spawn(move |c: Client| Msg::Cards { result: c.project_artifacts(&project), project });
-    let loaded: Vec<String> = match feature {
+    let loaded: Vec<String> = match session {
         Some(f) => s.artifacts.files.contains_key(f).then(|| f.to_owned()).into_iter().collect(),
         None => s.artifacts.files.keys().cloned().collect(),
     };
     for f in loaded {
-        s.conn.spawn(move |c: Client| Msg::Files { result: c.feature_artifacts(&f), feature: f });
+        s.conn.spawn(move |c: Client| Msg::Files { result: c.session_artifacts(&f), session: f });
     }
 }
 
@@ -212,7 +212,7 @@ pub fn enter(s: &mut State) {
     }
     let loaded: Vec<String> = s.artifacts.files.keys().cloned().collect();
     for f in loaded {
-        s.conn.spawn(move |c: Client| Msg::Files { result: c.feature_artifacts(&f), feature: f });
+        s.conn.spawn(move |c: Client| Msg::Files { result: c.session_artifacts(&f), session: f });
     }
     if s.artifacts.profiles.is_empty() {
         s.conn.spawn(|c: Client| Msg::Profiles(c.profiles().map(|p| p.into_iter().map(|p| (p.id, p.name)).collect()).unwrap_or_default()));
@@ -229,13 +229,13 @@ pub fn enter(s: &mut State) {
 
 pub fn leave(_s: &mut State) {}
 
-fn load_files(s: &mut State, feature: &str) {
-    if s.artifacts.files.contains_key(feature) {
+fn load_files(s: &mut State, session: &str) {
+    if s.artifacts.files.contains_key(session) {
         return;
     }
-    let f = feature.to_owned();
-    if s.conn.spawn(move |c: Client| Msg::Files { result: c.feature_artifacts(&f), feature: f }) {
-        s.artifacts.files.insert(feature.to_owned(), Load::Loading);
+    let f = session.to_owned();
+    if s.conn.spawn(move |c: Client| Msg::Files { result: c.session_artifacts(&f), session: f }) {
+        s.artifacts.files.insert(session.to_owned(), Load::Loading);
     }
 }
 
@@ -260,26 +260,26 @@ pub(crate) fn fetches(a: &RunArtifact) -> Option<bool> {
     }
 }
 
-fn select(s: &mut State, feature: &str, id: &str, read: bool) {
-    s.artifacts.selected = Some((feature.to_owned(), id.to_owned()));
+fn select(s: &mut State, session: &str, id: &str, read: bool) {
+    s.artifacts.selected = Some((session.to_owned(), id.to_owned()));
     s.artifacts.reading = read;
     let Some(a) = selected_artifact(s).cloned() else { return };
     fetch_body(s, &a);
 }
 
-/// Opens the page on one of `feature`'s artifacts, from somewhere else in the window. The
+/// Opens the page on one of `session`'s artifacts, from somewhere else in the window. The
 /// card's files are read again when the page does not hold this one yet.
-pub fn reveal(s: &mut State, feature: &str, id: &str) {
+pub fn reveal(s: &mut State, session: &str, id: &str) {
     super::show(s, crate::state::Screen::Artifacts);
-    s.artifacts.expanded.insert(feature.to_owned());
-    s.artifacts.selected = Some((feature.to_owned(), id.to_owned()));
+    s.artifacts.expanded.insert(session.to_owned());
+    s.artifacts.selected = Some((session.to_owned(), id.to_owned()));
     s.artifacts.reading = true;
     if selected_artifact(s).is_some() {
-        select(s, feature, id, true);
+        select(s, session, id, true);
     } else {
         s.artifacts.body = None;
-        s.artifacts.files.remove(feature);
-        load_files(s, feature);
+        s.artifacts.files.remove(session);
+        load_files(s, session);
     }
 }
 
@@ -288,10 +288,10 @@ pub fn asked_fix(s: &State, artifact: &str) -> bool {
     s.artifacts.asked.contains(artifact)
 }
 
-/// Sends `words` to `feature`'s conversation as the person's message about `artifact`.
-pub fn ask_fix(s: &mut State, feature: &str, artifact: &str, words: String) {
-    let (feature, id) = (feature.to_owned(), artifact.to_owned());
-    if s.conn.spawn(move |c: Client| Msg::Asked { result: c.message_feature(&feature, &words, &[], None).map(|_| ()), artifact: id }) {
+/// Sends `words` to `session`'s conversation as the person's message about `artifact`.
+pub fn ask_fix(s: &mut State, session: &str, artifact: &str, words: String) {
+    let (session, id) = (session.to_owned(), artifact.to_owned());
+    if s.conn.spawn(move |c: Client| Msg::Asked { result: c.message_session(&session, &words, &[], None).map(|_| ()), artifact: id }) {
         s.artifacts.asked.insert(artifact.to_owned());
     }
 }
@@ -309,21 +309,21 @@ fn fetch_body(s: &mut State, a: &RunArtifact) {
     load_run(s, &a.run_id);
 }
 
-fn toggle(s: &mut State, feature: &str) {
-    if !s.artifacts.expanded.remove(feature) {
-        s.artifacts.expanded.insert(feature.to_owned());
-        load_files(s, feature);
+fn toggle(s: &mut State, session: &str) {
+    if !s.artifacts.expanded.remove(session) {
+        s.artifacts.expanded.insert(session.to_owned());
+        load_files(s, session);
     }
 }
 
 fn selected_artifact(s: &State) -> Option<&RunArtifact> {
-    let (feature, id) = s.artifacts.selected.as_ref()?;
-    s.artifacts.files.get(feature)?.ready()?.iter().find(|a| a.id == *id)
+    let (session, id) = s.artifacts.selected.as_ref()?;
+    s.artifacts.files.get(session)?.ready()?.iter().find(|a| a.id == *id)
 }
 
 fn selected_card(s: &State) -> Option<&ProjectArtifactCard> {
-    let (feature, _) = s.artifacts.selected.as_ref()?;
-    s.artifacts.cards.ready()?.iter().find(|c| c.feature_id == *feature)
+    let (session, _) = s.artifacts.selected.as_ref()?;
+    s.artifacts.cards.ready()?.iter().find(|c| c.session_id == *session)
 }
 
 pub(crate) fn base_name(path: &str) -> &str {
@@ -453,11 +453,11 @@ fn visible_files(s: &State) -> Vec<(String, String)> {
     let Some(cards) = s.artifacts.cards.ready() else { return Vec::new() };
     let mut out = Vec::new();
     for (card, _) in results(cards, &q) {
-        if !s.artifacts.expanded.contains(&card.feature_id) && q.is_empty() {
+        if !s.artifacts.expanded.contains(&card.session_id) && q.is_empty() {
             continue;
         }
-        if let Some(files) = s.artifacts.files.get(&card.feature_id).and_then(Load::ready) {
-            out.extend(shown_files(card, files, &q).into_iter().map(|a| (card.feature_id.clone(), a.id.clone())));
+        if let Some(files) = s.artifacts.files.get(&card.session_id).and_then(Load::ready) {
+            out.extend(shown_files(card, files, &q).into_iter().map(|a| (card.session_id.clone(), a.id.clone())));
         }
     }
     out
@@ -582,11 +582,11 @@ fn list(s: &State, cards: &[ProjectArtifactCard], t: &Tokens, k: &Kit) -> El {
 
 fn card_row(s: &State, card: &ProjectArtifactCard, matched: &[&str], q: &str, now: i64, t: &Tokens, k: &Kit) -> El {
     // A search shows the matching files of every card it keeps, as the console's tiles name them.
-    let open = s.artifacts.expanded.contains(&card.feature_id) || !q.is_empty();
-    let id = card.feature_id.clone();
+    let open = s.artifacts.expanded.contains(&card.session_id) || !q.is_empty();
+    let id = card.session_id.clone();
     let meta = format!("{} · {}", count_label(card.artifact_count), updated_ago(&card.latest_created_at, now));
     let head = row()
-        .key(format!("artifact-card-{}", card.feature_id))
+        .key(format!("artifact-card-{}", card.session_id))
         .w_full()
         .px(8.0)
         .py(8.0)
@@ -611,7 +611,7 @@ fn card_row(s: &State, card: &ProjectArtifactCard, matched: &[&str], q: &str, no
     if !open {
         return c;
     }
-    let body = match s.artifacts.files.get(&card.feature_id) {
+    let body = match s.artifacts.files.get(&card.session_id) {
         None | Some(Load::Loading) => {
             // While a search is open over unloaded files, name the matches the summary knows.
             let names = matched.iter().fold(col().gap(4.0), |c, n| c.child(mono((*n).to_owned(), 11.5, t.dim).truncate()));
@@ -619,7 +619,7 @@ fn card_row(s: &State, card: &ProjectArtifactCard, matched: &[&str], q: &str, no
         }
         Some(Load::Failed { missing: true, .. }) => col().child(note("This session no longer exists.", t)),
         Some(Load::Failed { message, .. }) => {
-            let id = card.feature_id.clone();
+            let id = card.session_id.clone();
             col()
                 .gap(6.0)
                 .child(label("Could not load artifacts.", 12.5, 500.0, t.text))
@@ -629,7 +629,7 @@ fn card_row(s: &State, card: &ProjectArtifactCard, matched: &[&str], q: &str, no
                         s.artifacts.files.remove(&id);
                         load_files(s, &id);
                     })
-                    .key(format!("files-retry-{}", card.feature_id)),
+                    .key(format!("files-retry-{}", card.session_id)),
                 )
         }
         Some(Load::Ready(files)) if files.is_empty() => col().child(note("No artifacts on this session", t)),
@@ -659,7 +659,7 @@ fn stage_of(a: &RunArtifact) -> Option<&str> {
 
 fn file_row(s: &State, card: &ProjectArtifactCard, a: &RunArtifact, t: &Tokens) -> El {
     let current = s.artifacts.selected.as_ref().is_some_and(|(_, id)| *id == a.id);
-    let (feature, id) = (card.feature_id.clone(), a.id.clone());
+    let (session, id) = (card.session_id.clone(), a.id.clone());
     let stage = stage_of(a).map_or_else(|| kind_label(&a.kind).to_owned(), |stage| format!("{stage} · {}", kind_label(&a.kind)));
     let mut r = row()
         .key(format!("artifact-{}", a.id))
@@ -674,7 +674,7 @@ fn file_row(s: &State, card: &ProjectArtifactCard, a: &RunArtifact, t: &Tokens) 
         .focusable(true).pressable(t)
         .on_press(move |s: &mut State| {
             crate::browser::uncover(s);
-            select(s, &feature, &id, true);
+            select(s, &session, &id, true);
         })
         .child(ext_badge(kind_ext(&a.kind, Some(&a.path)), t, 40.0))
         .child(
@@ -724,7 +724,7 @@ fn reader(s: &State, t: &Tokens, k: &Kit, stacked: bool) -> El {
         head = head.child(open);
     }
     let body = s.artifacts.body.as_ref().filter(|(id, _)| *id == a.id).map(|(_, b)| b);
-    frame.child(head).child(el().w_full().h(1.0).fill(t.line)).child(preview(a, body, "", selected_card(s).map(|c| c.feature_id.as_str()), s, t, k))
+    frame.child(head).child(el().w_full().h(1.0).fill(t.line)).child(preview(a, body, "", selected_card(s).map(|c| c.session_id.as_str()), s, t, k))
 }
 
 /// HTML gets the copper key in its own panel. Everything else opens the
@@ -737,8 +737,8 @@ pub(crate) fn open_button(a: &RunArtifact, client: Option<&Client>, k: &Kit) -> 
 }
 
 /// One artifact read in place. HTML, SVG and other files are never fetched or drawn here.
-/// `feature` is the card whose work a write-up's views read their files and pictures from.
-pub(crate) fn preview(a: &RunArtifact, body: Option<&Load<Body>>, made_by: &str, feature: Option<&str>, s: &State, t: &Tokens, k: &Kit) -> El {
+/// `session` is the card whose work a write-up's views read their files and pictures from.
+pub(crate) fn preview(a: &RunArtifact, body: Option<&Load<Body>>, made_by: &str, session: Option<&str>, s: &State, t: &Tokens, k: &Kit) -> El {
     let scroll = |child: El| col().key("artifact-body").w_full().grow(1.0).shrink().min_h(0.0).scroll(ScrollSpec::default()).child(child);
     if a.kind == "html" {
         return html_panel(a, made_by, s, t);
@@ -778,9 +778,9 @@ pub(crate) fn preview(a: &RunArtifact, body: Option<&Load<Body>>, made_by: &str,
         // A diagram too large to be one is shown as its text, which is cut to what a reader shows.
         Load::Ready(Body::Text(text)) if a.kind == "markdown" || (a.kind == "mermaid" && text.len() <= TEXT_SHOWN) => {
             let text = if a.kind == "mermaid" { mermaid_block(text) } else { text.clone() };
-            scroll(col().w_full().max_w(760.0).px(24.0).py(20.0).child(crate::view::document(crate::theme::markdown(text.as_str()), &text, feature, s, t, k).w_full()))
+            scroll(col().w_full().max_w(760.0).px(24.0).py(20.0).child(crate::view::document(crate::theme::markdown(text.as_str()), &text, session, s, t, k).w_full()))
         }
-        Load::Ready(Body::Text(text)) if a.kind == "theme" => scroll(super::theme_offer::panel(a, text, feature, s, t, k)),
+        Load::Ready(Body::Text(text)) if a.kind == "theme" => scroll(super::theme_offer::panel(a, text, session, s, t, k)),
         Load::Ready(Body::Text(text)) => {
             let cut = text.len() > TEXT_SHOWN;
             let shown = if cut { &text[..text.floor_char_boundary(TEXT_SHOWN)] } else { text.as_str() };
@@ -877,9 +877,9 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Some(i) => (i as isize + step).clamp(0, files.len() as isize - 1) as usize,
         None => 0,
     };
-    let (feature, id) = files[next].clone();
+    let (session, id) = files[next].clone();
     let reading = s.artifacts.reading;
-    select(s, &feature, &id, reading);
+    select(s, &session, &id, reading);
     tx.scroll_into_view(format!("artifact-{id}"));
     true
 }
@@ -910,7 +910,7 @@ fn fixture_card(id: &str, title: &str, files: &[RunArtifact]) -> ProjectArtifact
         }
     }
     ProjectArtifactCard {
-        feature_id: id.into(),
+        session_id: id.into(),
         title: title.into(),
         artifact_count: files.len() as u32,
         kinds,

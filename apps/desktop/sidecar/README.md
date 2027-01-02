@@ -88,6 +88,6 @@ Local mode has one implicit user and no sign in: no token, cookie, CSRF token or
 ```sh
 curl -s http://127.0.0.1:PORT/api/health
 curl -s -X POST http://127.0.0.1:PORT/api/projects -H 'content-type: application/json' -d '{"name":"Demo","localPath":"/path/to/a/git/checkout"}'
-curl -s -X POST http://127.0.0.1:PORT/api/features -H 'content-type: application/json' -d '{"projectId":"<id>","title":"First card"}'
-curl -s "http://127.0.0.1:PORT/api/features?projectId=<id>"
+curl -s -X POST http://127.0.0.1:PORT/api/sessions -H 'content-type: application/json' -d '{"projectId":"<id>","title":"First card"}'
+curl -s "http://127.0.0.1:PORT/api/sessions?projectId=<id>"
 ```

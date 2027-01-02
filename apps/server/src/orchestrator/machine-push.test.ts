@@ -6,7 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { test } from "node:test";
 import { keptOut, newPullRequestUrl } from "./machine-push.js";
-import { publishFeatureBranches } from "./publish.js";
+import { publishSessionBranches } from "./publish.js";
 
 const run = promisify(execFile);
 const who = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@bento.dev", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@bento.dev" };
@@ -80,13 +80,13 @@ test("without a GitHub token the machine's own SSH access pushes, and a person o
     insert: () => assert.fail("no pull request is recorded"),
   } as never;
   const plan = {
-    featureId: "f1",
-    featureTitle: "Search",
+    sessionId: "f1",
+    sessionName: "Search",
     branch: "feature/search",
     repositories: [{ id: "r1", name: "app", repoUrl: "https://github.com/acme/app", defaultBranch: "main", worktreePath: work }],
   };
   try {
-    const outcome = await publishFeatureBranches(db, null, plan);
+    const outcome = await publishSessionBranches(db, null, plan);
     assert.deepEqual(outcome.failures, []);
     assert.deepEqual(outcome.published, []);
     assert.equal(outcome.pushed.length, 1);
@@ -99,7 +99,7 @@ test("without a GitHub token the machine's own SSH access pushes, and a person o
 
     await writeFile(path.join(root, "readonly"), "");
     await git("-C", work, "commit", "-q", "--allow-empty", "-m", "more");
-    const refused = await publishFeatureBranches(db, null, plan);
+    const refused = await publishSessionBranches(db, null, plan);
     assert.deepEqual(refused.pushed, []);
     assert.match(refused.failures[0]!.reason, /may not push to acme\/app\. Give its SSH key write access on GitHub, or connect GitHub/);
   } finally {

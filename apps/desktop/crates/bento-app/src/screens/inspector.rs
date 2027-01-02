@@ -38,7 +38,7 @@ fn pane(s: &State, t: &Tokens, k: &Kit, mut layer: Option<&mut Vec<El>>, surface
         return col().key("inspector").w_full().h_full().center().child(label("Select a session", 13.0, 400.0, t.faint));
     };
     // The open drawer hears each turn; the board's word stands in until its detail loads.
-    let open = s.card.detail.as_ref().is_some_and(|d| d.feature.id == c.id);
+    let open = s.card.detail.as_ref().is_some_and(|d| d.session.id == c.id);
     let held = c.status == Status::Running && if open { s.card.held() } else { c.held };
     let (material, flow) = if held { metal_of(Status::Idle) } else { metal_of(c.status) };
     // On the board the lane picker below names the lane.
@@ -148,7 +148,7 @@ pub(crate) fn entry(e: &Entry, n: &str, home: Home, s: &State, t: &Tokens, k: &K
             let drawn = report.map_or_else(|| user(text, &key, t, k), |report| report_card(&report, &key, s, t, k));
             message::with_actions(drawn, true, &words, *said, &key, None, s, t, k)
         }
-        Entry::Media(files) => crate::media::strip(s, files, home.feature(s), &format!("media-{n}"), t),
+        Entry::Media(files) => crate::media::strip(s, files, home.session(s), &format!("media-{n}"), t),
         Entry::Agent(text, said) => {
             let key = format!("agent-{n}");
             let more = crate::view::offers_view(text, home, s).then(|| message::show_as_view(home, &key, k));

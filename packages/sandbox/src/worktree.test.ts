@@ -414,35 +414,35 @@ test("removeWorkspace deregisters the worktrees and deletes the workspace", asyn
   const repo = await fixtureRepo();
   const dataDir = await scratchDir("bento-remove-ws-");
   const manager = new WorktreeManager(dataDir);
-  const featureId = "feat-remove";
+  const sessionId = "feat-remove";
   const [prepared] = await manager.ensureAll(
     [{ name: "app", localPath: repo }],
-    featureId,
+    sessionId,
     "feature/cleanup",
   );
   const listing = (await run("git", ["-C", repo, "worktree", "list", "--porcelain"])).stdout;
   assert.match(listing, /locked Bento workspace/, "an active worktree must survive pruning from another filesystem view");
   await writeFile(path.join(prepared!.worktreePath, "WIP.md"), "uncommitted\n");
-  await mkdir(path.join(manager.workspacePath(featureId), "node_modules"), { recursive: true });
+  await mkdir(path.join(manager.workspacePath(sessionId), "node_modules"), { recursive: true });
 
-  await manager.removeWorkspace([{ name: "app", localPath: repo }], featureId);
+  await manager.removeWorkspace([{ name: "app", localPath: repo }], sessionId);
 
-  await assert.rejects(() => stat(manager.workspacePath(featureId)), { code: "ENOENT" });
+  await assert.rejects(() => stat(manager.workspacePath(sessionId)), { code: "ENOENT" });
   const { stdout } = await run("git", ["-C", repo, "worktree", "list", "--porcelain"]);
   assert.equal(stdout.includes(prepared!.worktreePath), false, "the origin no longer lists the worktree");
   const { stdout: branch } = await run("git", ["-C", repo, "branch", "--list", "feature/cleanup"]);
   assert.match(branch, /feature\/cleanup/, "the committed branch survives in the origin");
 
-  await manager.removeWorkspace([{ name: "app", localPath: repo }], featureId);
+  await manager.removeWorkspace([{ name: "app", localPath: repo }], sessionId);
 });
 
 test("a worktree reaped and then ensured again comes back with its commits", async () => {
   const repo = await fixtureRepo();
   const dataDir = await scratchDir("bento-reopen-ws-");
   const manager = new WorktreeManager(dataDir);
-  const featureId = "feat-reopen";
+  const sessionId = "feat-reopen";
   const branch = "feature/keep-me";
-  const [worked] = await manager.ensureAll([{ name: "app", localPath: repo }], featureId, branch);
+  const [worked] = await manager.ensureAll([{ name: "app", localPath: repo }], sessionId, branch);
   await writeFile(path.join(worked!.worktreePath, "kept.md"), "committed work\n");
   await run("git", ["-C", worked!.worktreePath, "add", "-A"]);
   await run("git", [
@@ -458,8 +458,8 @@ test("a worktree reaped and then ensured again comes back with its commits", asy
   ]);
   const { stdout: sha } = await run("git", ["-C", worked!.worktreePath, "rev-parse", "HEAD"]);
 
-  await manager.removeWorkspace([{ name: "app", localPath: repo }], featureId);
-  const [again] = await manager.ensureAll([{ name: "app", localPath: repo }], featureId, branch);
+  await manager.removeWorkspace([{ name: "app", localPath: repo }], sessionId);
+  const [again] = await manager.ensureAll([{ name: "app", localPath: repo }], sessionId, branch);
 
   const { stdout: head } = await run("git", ["-C", again!.worktreePath, "rev-parse", "HEAD"]);
   assert.equal(head.trim(), sha.trim(), "the branch's commits are still there after the workspace was removed");

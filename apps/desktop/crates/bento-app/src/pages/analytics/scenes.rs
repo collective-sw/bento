@@ -66,7 +66,7 @@ fn buckets(values: &[u64]) -> Vec<AnalyticsBucket> {
 }
 
 fn card(id: &str, title: &str, runs: u64, cost: Option<f64>, without: u64, moves: u64) -> CardActivity {
-    CardActivity { feature_id: id.into(), title: title.into(), runs, cost_usd: cost, runs_without_cost: without, stage_moves: moves }
+    CardActivity { session_id: id.into(), title: title.into(), runs, cost_usd: cost, runs_without_cost: without, stage_moves: moves }
 }
 
 fn sample() -> ProjectAnalytics {
@@ -82,7 +82,7 @@ fn sample() -> ProjectAnalytics {
         previous: AnalyticsTotals { cards_completed: 8, cards_created: 20, sessions: 15, threads: 30, ..totals() },
         buckets: buckets(&values),
         by_stage: stages([14, 16, 9, 6, 12], [2, 4, 1, 3, 12]),
-        by_feature: vec![
+        by_session: vec![
             card("rate", "Rate limit the webhook receiver", 7, Some(9.84), 0, 5),
             card("contributing", "Add a CONTRIBUTING guide", 4, Some(3.1), 2, 3),
             card("copy", "Rename stage gate copy", 2, Some(0.004), 0, 4),
@@ -100,7 +100,7 @@ fn empty() -> ProjectAnalytics {
     d.previous = zero;
     d.buckets = buckets(&[0; 31]).into_iter().map(|b| AnalyticsBucket { sessions: 0, workstreams: 0, threads: 0, created: 0, stage_moves: 0, runs: 0, ..b }).collect();
     d.by_stage = stages([0; 5], [0, 0, 0, 0, 0]);
-    d.by_feature.clear();
+    d.by_session.clear();
     d.by_swarm.clear();
     d
 }

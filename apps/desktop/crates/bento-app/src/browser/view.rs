@@ -45,7 +45,7 @@ fn tabs(b: &Browser, k: &Kit) -> El {
         .build(k)
         .key("browser-new-tab");
     let items = b.tabs.iter().map(|tab| {
-        let item = TabItem::new(tab.id.as_str(), name(tab)).icon(if tab.feature.is_some() { &icons::POINTER } else { &icons::GLOBE });
+        let item = TabItem::new(tab.id.as_str(), name(tab)).icon(if tab.session.is_some() { &icons::POINTER } else { &icons::GLOBE });
         item.status(tab.shown.loading.then_some(TabItemStatus::Busy).or(tab.unseen.then_some(TabItemStatus::Unread)))
     });
     let strip = TabStrip::new("browser-tabs", TabOrientation::Horizontal)

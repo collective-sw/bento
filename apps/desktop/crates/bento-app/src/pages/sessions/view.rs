@@ -1,5 +1,5 @@
 use crate::view::Home;
-use bento_client::{FeatureStatus, ProjectSession, RunStatus};
+use bento_client::{SessionStatus, ProjectSession, RunStatus};
 use rune::{Cx, El, Key, PointerPress, PopupItem, PopupMenu, ScrollSpec, TextEdit, Tx, col, el, row, spacer};
 use rune_kit::diff::DiffView;
 use rune_kit::{IconButtonVariant, Button, ButtonVariant, Kit, SegmentedControl, Select, TextArea, TextInput};
@@ -122,7 +122,7 @@ struct Origin<'a> {
 
 fn list(s: &State, rows: &[ProjectSession], t: &Tokens) -> El {
     let now = now_unix();
-    let open = s.sessions.open.as_ref().map(|o| (o.machine.as_deref(), o.feature.as_str()));
+    let open = s.sessions.open.as_ref().map(|o| (o.machine.as_deref(), o.session.as_str()));
     let m = &s.machines;
     let marked = s.settings.beta && !m.list.is_empty();
     let reason_of = |id: &str| {
@@ -161,9 +161,9 @@ fn list(s: &State, rows: &[ProjectSession], t: &Tokens) -> El {
         .map(|(r, _)| *r)
         .chain(elsewhere.iter().flat_map(|(_, g)| g.sessions.iter()))
         .filter(|r| r.moved_to.is_none())
-        .map(|r| r.feature_id.as_str())
+        .map(|r| r.session_id.as_str())
         .collect();
-    here.retain(|(r, _)| r.moved_to.is_none() || !live.contains(r.feature_id.as_str()));
+    here.retain(|(r, _)| r.moved_to.is_none() || !live.contains(r.session_id.as_str()));
     let mut items = col().key("session-list").w_full().gap(2.0).px(8.0).pt(10.0).pb(12.0);
     if marked && !here.is_empty() {
         let mut places = vec!["This Mac".to_owned()];
@@ -178,15 +178,15 @@ fn list(s: &State, rows: &[ProjectSession], t: &Tokens) -> El {
                 Origin { machine: Some(id), mark: Some((&icons::SERVER, help_for(m.name(id), &reason))), reason }
             }
         };
-        let selected = open == Some((machine, r.feature_id.as_str()));
+        let selected = open == Some((machine, r.session_id.as_str()));
         items = items.child(list_row(r, held(s, r), selected, false, now, t, None, origin));
     }
     for (g, (machine, group)) in elsewhere.into_iter().enumerate() {
         let reason = reason_of(&machine.id);
         let key = format!("session-group-{}-{g}", machine.id);
         items = items.child(group_head(&key, &icons::SERVER, &machine.name, &group.project, reason.as_deref(), t));
-        for r in group.sessions.iter().filter(|r| r.moved_to.is_none() || !live.contains(r.feature_id.as_str())) {
-            let selected = open == Some((Some(machine.id.as_str()), r.feature_id.as_str()));
+        for r in group.sessions.iter().filter(|r| r.moved_to.is_none() || !live.contains(r.session_id.as_str())) {
+            let selected = open == Some((Some(machine.id.as_str()), r.session_id.as_str()));
             items = items.child(list_row(r, held(s, r), selected, false, now, t, None, Origin { machine: Some(&machine.id), mark: Some((&icons::SERVER, help_for(&machine.name, &reason))), reason: reason.clone() }));
         }
     }
@@ -236,7 +236,7 @@ fn archive_list(s: &State, a: &Archive, t: &Tokens, k: &Kit) -> El {
         .key("archive-search");
     let now = now_unix();
     // The archive is this Mac's own.
-    let open = s.sessions.open.as_ref().filter(|o| o.machine.is_none()).map(|o| o.feature.as_str());
+    let open = s.sessions.open.as_ref().filter(|o| o.machine.is_none()).map(|o| o.session.as_str());
     let mut items = col().key("archive-list").w_full().gap(2.0).px(8.0).pb(12.0);
     items = match &a.list {
         List::Loading => items.child(note("Loading archived sessions.", t).px(10.0)),
@@ -245,7 +245,7 @@ fn archive_list(s: &State, a: &Archive, t: &Tokens, k: &Kit) -> El {
             let empty = if a.query.text.trim().is_empty() { "No archived sessions." } else { "No archived sessions match." };
             items.child(note(empty, t).px(10.0).key("archive-empty"))
         }
-        List::Ready(rows) => rows.iter().fold(items, |c, r| c.child(list_row(r, held(s, r), open == Some(r.feature_id.as_str()), true, now, t, Some(k), Origin { machine: None, mark: None, reason: None }))),
+        List::Ready(rows) => rows.iter().fold(items, |c, r| c.child(list_row(r, held(s, r), open == Some(r.session_id.as_str()), true, now, t, Some(k), Origin { machine: None, mark: None, reason: None }))),
     };
     col()
         .key("archive")
@@ -257,13 +257,13 @@ fn archive_list(s: &State, a: &Archive, t: &Tokens, k: &Kit) -> El {
 }
 
 /// Right click on a conversation: Archive, or Restore in the Archived view.
-fn row_menu(feature: String, archived: bool) -> impl Fn(&mut State, PointerPress, &mut Tx) + 'static {
+fn row_menu(session: String, archived: bool) -> impl Fn(&mut State, PointerPress, &mut Tx) + 'static {
     move |_: &mut State, press: PointerPress, tx: &mut Tx| {
         let (id, name) = if archived { ("restore", "Restore") } else { ("archive", "Archive") };
-        let feature = feature.clone();
+        let session = session.clone();
         tx.popup_menu(PopupMenu::new().item(PopupItem::new(id, name)), press, move |s: &mut State, picked, _| {
             if picked.is_some() {
-                super::set_archived(s, &feature, !archived);
+                super::set_archived(s, &session, !archived);
             }
         });
     }
@@ -324,7 +324,7 @@ fn held(s: &State, r: &ProjectSession) -> bool {
         return false;
     }
     let open = s.sessions.open.as_ref().filter(|o| o.latest_run().is_some_and(|latest| latest.id == run.id));
-    open.map_or_else(|| s.card(&r.feature_id).is_some_and(|c| c.held), Open::held)
+    open.map_or_else(|| s.card(&r.session_id).is_some_and(|c| c.held), Open::held)
 }
 
 /// `restore` draws the Restore button, for a row in the Archived view.
@@ -334,19 +334,19 @@ fn list_row(r: &ProjectSession, held: bool, selected: bool, archived: bool, now:
     let agent = run.agent_name.clone().unwrap_or_else(|| "agent".into());
     let cli = run.agent_cli.as_deref();
     let who = cli.map_or(agent.clone(), |c| harness_name(c).to_owned());
-    let id = r.feature_id.clone();
+    let id = r.session_id.clone();
     let cost = r.total_cost_usd.map(|cost| {
-        crate::screens::parts::rolling(format!("session-cost-{}", r.feature_id), format!("${cost:.2}"), rune::TextStyle::new(11.5, 400.0), t.faint, t)
+        crate::screens::parts::rolling(format!("session-cost-{}", r.session_id), format!("${cost:.2}"), rune::TextStyle::new(11.5, 400.0), t.faint, t)
             .help("What this conversation's agents reported spending. Some agents report no cost, so it may be more.")
     });
     let time = run.queued_at.as_deref().map(|q| ago(q, now)).unwrap_or_default();
     let mut top = row().w_full().gap(8.0).center_y().child(label(r.title.clone(), 13.0, 500.0, t.text).truncate().grow(1.0).shrink());
     if let Some((glyph, help)) = origin.mark {
-        let key = format!("session-mark-{}", r.feature_id);
+        let key = format!("session-mark-{}", r.session_id);
         top = top.child(rune::icon(glyph, 12.0).color(if origin.reason.is_some() { t.failed } else { t.faint }).key(key).help(help));
     }
     if let Some(place) = &r.moved_to {
-        top = top.child(label(format!("Moved to {place}"), 11.5, 450.0, t.faint).key(format!("session-moved-{}", r.feature_id)));
+        top = top.child(label(format!("Moved to {place}"), 11.5, 450.0, t.faint).key(format!("session-moved-{}", r.session_id)));
     }
     let top = top.child(label(time, 11.5, 400.0, t.faint));
     let active = !held && run.status.is_active();
@@ -365,8 +365,8 @@ fn list_row(r: &ProjectSession, held: bool, selected: bool, archived: bool, now:
         .child(spacer())
         .children(cost);
     let key = match origin.machine {
-        Some(m) => format!("session-{m}-{}", r.feature_id),
-        None => format!("session-{}", r.feature_id),
+        Some(m) => format!("session-{m}-{}", r.session_id),
+        None => format!("session-{}", r.session_id),
     };
     let mut item = row()
         .key(key)
@@ -384,21 +384,21 @@ fn list_row(r: &ProjectSession, held: bool, selected: bool, archived: bool, now:
     let machine = origin.machine.map(str::to_owned);
     // Archiving is this Mac's: another machine's row has no menu.
     if machine.is_none() {
-        item = item.on_secondary_press(row_menu(r.feature_id.clone(), archived));
+        item = item.on_secondary_press(row_menu(r.session_id.clone(), archived));
     }
     item = item.role("button").label(r.title.clone()).focusable(true).pressable(t).on_press(move |s: &mut State| match &machine {
         Some(m) => super::open_remote(s, m, &id),
         None => super::open_session(s, &id),
     });
     if let Some(k) = restore {
-        let id = r.feature_id.clone();
+        let id = r.session_id.clone();
         item = item.child(
             Button::new("Restore")
                 .variant(ButtonVariant::Neutral)
                 .help("Put this session back in the sessions list")
                 .on_press(move |s: &mut State| super::set_archived(s, &id, false))
                 .build(k)
-                .key(format!("restore-{}", r.feature_id)),
+                .key(format!("restore-{}", r.session_id)),
         );
     }
     // A plain fill, so the open conversation reads as selected even among
@@ -415,27 +415,27 @@ fn metal_for(o: &Open) -> (u32, f32) {
     if o.run_active() && !o.held() {
         return (metal::CHROME, 1.0);
     }
-    match o.detail.as_ref().map(|d| d.feature.status) {
-        Some(FeatureStatus::Gated) => (metal::GOLD, 0.0),
+    match o.detail.as_ref().map(|d| d.session.status) {
+        Some(SessionStatus::Gated) => (metal::GOLD, 0.0),
         _ => (metal::GUNMETAL, 0.0),
     }
 }
 
 fn chip(o: &Open, t: &Tokens) -> El {
     let Some(d) = &o.detail else { return el() };
-    let color = match d.feature.status {
-        FeatureStatus::Gated => t.gated,
-        FeatureStatus::Done => t.succeeded,
+    let color = match d.session.status {
+        SessionStatus::Gated => t.gated,
+        SessionStatus::Done => t.succeeded,
         _ if o.run_active() => t.running,
         _ => o.latest_run().map_or(t.idle, |r| dot_color(r.status, t)),
     };
-    let word = match d.feature.status {
-        FeatureStatus::Gated => "Waiting for input",
-        FeatureStatus::Done => "Done",
-        FeatureStatus::Cancelled => "Cancelled",
+    let word = match d.session.status {
+        SessionStatus::Gated => "Waiting for input",
+        SessionStatus::Done => "Done",
+        SessionStatus::Cancelled => "Cancelled",
         _ if o.held() => crate::screens::inspector::HELD,
         _ if o.run_active() => "Running",
-        FeatureStatus::Backlog => "Not started",
+        SessionStatus::Backlog => "Not started",
         _ => "Idle",
     };
     crate::screens::parts::pill(word, color, t).key("session-status")
@@ -467,7 +467,7 @@ pub(crate) fn session_with(s: &State, o: &Open, agent_picker: Option<El>, title:
     }
     head = head.child(match title {
         Some(title) => row().grow(1.0).shrink().min_w(60.0).child(title),
-        None => label(o.detail.as_ref().map_or("Conversation".to_owned(), |d| d.feature.title.clone()), 14.0, 600.0, t.text)
+        None => label(o.detail.as_ref().map_or("Conversation".to_owned(), |d| d.session.title.clone()), 14.0, 600.0, t.text)
             .truncate()
             .grow(1.0)
             .shrink()
@@ -489,8 +489,8 @@ pub(crate) fn session_with(s: &State, o: &Open, agent_picker: Option<El>, title:
     }
     // The archive is this Mac's list; another machine's session has no button for it.
     if !chat && o.machine.is_none() && let Some(d) = &o.detail {
-        let id = d.feature.id.clone();
-        head = head.child(if d.feature.archived_at.is_some() {
+        let id = d.session.id.clone();
+        head = head.child(if d.session.archived_at.is_some() {
             Button::new("Restore")
                 .variant(ButtonVariant::Neutral)
                 .help("Put this session back in the sessions list")
@@ -502,8 +502,8 @@ pub(crate) fn session_with(s: &State, o: &Open, agent_picker: Option<El>, title:
         });
     }
     if !chat
-        && let Some(d) = o.detail.as_ref().filter(|d| d.feature.moved_to.is_none() && d.feature.archived_at.is_none() && !o.deleted)
-        && let Some(b) = crate::screens::move_card::button(s, o.machine.as_deref(), &o.feature, &d.feature.title, "session-move", k)
+        && let Some(d) = o.detail.as_ref().filter(|d| d.session.moved_to.is_none() && d.session.archived_at.is_none() && !o.deleted)
+        && let Some(b) = crate::screens::move_card::button(s, o.machine.as_deref(), &o.session, &d.session.title, "session-move", k)
     {
         head = head.child(b);
     }
@@ -519,10 +519,10 @@ pub(crate) fn session_with(s: &State, o: &Open, agent_picker: Option<El>, title:
                 .child(label(if chat { "This workstream was deleted." } else { "This session was deleted." }, 14.0, 600.0, t.text)),
         )
     } else if let (Some(e), None) = (&o.error, &o.detail) {
-        let feature = o.feature.clone();
+        let session = o.session.clone();
         let again = Button::new("Try again").variant(ButtonVariant::Neutral).on_press(move |s: &mut State| {
             open_mut(s).error = None;
-            super::load_detail(s, &feature);
+            super::load_detail(s, &session);
         });
         centered(
             "session-failed",
@@ -558,7 +558,7 @@ pub(crate) fn session_with(s: &State, o: &Open, agent_picker: Option<El>, title:
         if let Some(q) = crate::screens::card::session_questions(&o.questions, &agent, t, k) {
             pane = pane.child(col().key("session-questions").w_full().items_center().child(col().w_full().max_w(READING_W).px(24.0).pt(10.0).child(q)));
         }
-        if let Some(place) = o.detail.as_ref().and_then(|d| d.feature.moved_to.as_deref()) {
+        if let Some(place) = o.detail.as_ref().and_then(|d| d.session.moved_to.as_deref()) {
             pane = pane.child(moved_bar(s, o, place, chat, t, k));
         } else {
             if let Some(q) = crate::skills::suggestions(o, &agent, t, k) {
@@ -590,15 +590,15 @@ fn moved_bar(s: &State, o: &Open, place: &str, chat: bool, t: &Tokens, k: &Kit) 
         .child(rune::icon(&icons::MOVE, 14.0).color(t.dim))
         .child(label(format!("This {} moved to {place}. It continues there.", if chat { "workstream" } else { "session" }), 13.0, 450.0, t.dim).wrap().grow(1.0).shrink());
     if let Some(machine) = target {
-        let (feature, name) = (o.feature.clone(), machine.as_deref().map_or("this Mac".to_owned(), |m| s.machines.name(m).to_owned()));
+        let (session, name) = (o.session.clone(), machine.as_deref().map_or("this Mac".to_owned(), |m| s.machines.name(m).to_owned()));
         line = line.child(
             Button::new(format!("Open on {name}"))
                 .variant(ButtonVariant::Neutral)
                 .on_press(move |s: &mut State| {
                     if chat {
-                        crate::pages::project::open_chat_on(s, machine.as_deref(), &feature);
+                        crate::pages::project::open_chat_on(s, machine.as_deref(), &session);
                     } else {
-                        super::open_on(s, machine.as_deref(), &feature);
+                        super::open_on(s, machine.as_deref(), &session);
                     }
                 })
                 .build(k)
@@ -613,10 +613,10 @@ fn transcript(s: &State, o: &Open, t: &Tokens, k: &Kit) -> El {
     let mut c = col().key("session-transcript").w_full().max_w(READING_W).gap(18.0).px(24.0).py(20.0).selection_group(true);
     let mut days = Days::new(tr.blocks.iter().chain(&tr.live).map(|b| &b.entries[..]));
     for (i, b) in tr.blocks.iter().enumerate() {
-        c = c.child(block(b, i, &o.feature, Home::Session, &mut days, s, t, k));
+        c = c.child(block(b, i, &o.session, Home::Session, &mut days, s, t, k));
     }
     if let Some(live) = &tr.live {
-        let mut b = block(live, tr.blocks.len(), &o.feature, Home::Session, &mut days, s, t, k).key("block-live");
+        let mut b = block(live, tr.blocks.len(), &o.session, Home::Session, &mut days, s, t, k).key("block-live");
         if !tr.draft.is_empty() {
             b = b.child(crate::view::draft(&tr.draft, Home::Session, s, t, k));
         } else if !o.held() {
@@ -863,7 +863,7 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, _layer: &m
     let Some(d) = &o.detail else {
         return Some(col().key("session-inspector").w_full().h_full().center().child(note("Loading the conversation.", t)));
     };
-    let f = &d.feature;
+    let f = &d.session;
     let lane = s.lane_of(&f.id).map(|l| l.name.clone());
     let agent = o.latest_agent().map(|a| (a.name.clone(), a.model.clone()));
     // Judge runs are left out, as the session list's total leaves them out.
@@ -923,12 +923,12 @@ pub fn inspector(s: &State, _cx: &mut Cx<State>, t: &Tokens, k: &Kit, _layer: &m
 }
 
 /// What the conversation's agents saved: images open over the window, the rest where they read best.
-fn artifacts(feature: &str, list: &[bento_client::RunArtifact], t: &Tokens) -> El {
+fn artifacts(session: &str, list: &[bento_client::RunArtifact], t: &Tokens) -> El {
     let shown = crate::screens::drawer::artifacts::newest(list);
     let mut c = col().key("session-artifacts").w_full().gap(2.0).child(label("Artifacts", 11.0, 500.0, t.faint).pb(4.0));
     for a in shown {
-        let (feature, artifact) = (feature.to_owned(), a.clone());
-        c = c.child(crate::screens::drawer::artifacts::artifact_row(a, t, move |s: &mut State, tx: &mut Tx| crate::media::show_artifact(s, &feature, &artifact, tx)));
+        let (session, artifact) = (session.to_owned(), a.clone());
+        c = c.child(crate::screens::drawer::artifacts::artifact_row(a, t, move |s: &mut State, tx: &mut Tx| crate::media::show_artifact(s, &session, &artifact, tx)));
     }
     c
 }

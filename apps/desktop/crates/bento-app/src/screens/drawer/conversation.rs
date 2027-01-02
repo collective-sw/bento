@@ -212,7 +212,7 @@ pub(crate) fn working(agent: &str, entries: &[Entry], t: &Tokens) -> El {
 /// lines were asked for, the transcript's own otherwise.
 pub fn shown_lines(s: &State) -> impl Iterator<Item = &[Entry]> {
     let tr = &s.transcript;
-    let pages = s.review.of(&tr.feature).map_or(&[][..], |r| &r.pages[..]);
+    let pages = s.review.of(&tr.session).map_or(&[][..], |r| &r.pages[..]);
     let finished = tr.blocks.iter().enumerate().map(move |(i, b)| pages.get(i).map_or(&b.entries[..], |p| &p.entries[..]));
     finished.chain(tr.live.iter().map(|b| &b.entries[..]))
 }

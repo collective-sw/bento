@@ -33,8 +33,8 @@ export function handoffRef(handoffId: string): string {
 }
 
 /** One card's work in a workstream's move. Never beside a card move's ref: git cannot hold a ref and a folder of one name. */
-export function workstreamRef(handoffId: string, featureId: string): string {
-  return `refs/bento/workstream/${handoffId}/${featureId}`;
+export function workstreamRef(handoffId: string, sessionId: string): string {
+  return `refs/bento/workstream/${handoffId}/${sessionId}`;
 }
 
 const IDENTITY = {

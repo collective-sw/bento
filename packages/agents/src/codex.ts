@@ -157,7 +157,7 @@ export const codexAdapter: AgentAdapter = {
       }
       /**
        * Lets request_user_input work outside Plan mode. An under-development
-       * feature, so only where a person can answer.
+       * session, so only where a person can answer.
        */
       if (input.askUser) cmd.push("--enable", "default_mode_request_user_input");
       cmd.push(...codexBrowserArgs(input.browser));

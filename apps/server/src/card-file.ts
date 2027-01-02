@@ -122,9 +122,9 @@ interface Found<T> {
  * repositories, a link that leaves them, a checkout that is itself a link, a
  * folder, a file that is too large.
  */
-async function findCardFile<T>(ctx: AppContext, feature: Card, asked: string, maxBytes: number, read: (bytes: Buffer) => T | null): Promise<Found<T> | null> {
-  const repositories = await projectRepositories(ctx, feature.projectId);
-  const workspace = ctx.worktrees.workspacePath(feature.id);
+async function findCardFile<T>(ctx: AppContext, session: Card, asked: string, maxBytes: number, read: (bytes: Buffer) => T | null): Promise<Found<T> | null> {
+  const repositories = await projectRepositories(ctx, session.projectId);
+  const workspace = ctx.worktrees.workspacePath(session.id);
   const roots = new Map<string, string | "gone" | null>();
   for (const repository of repositories) roots.set(repository.name, await checkoutRoot(workspace, repository.name));
   const places = candidates(asked, repositories);
@@ -139,7 +139,7 @@ async function findCardFile<T>(ctx: AppContext, feature: Card, asked: string, ma
   // checkout refused or no longer has is not shown as it once was.
   for (const { repository, relative } of places) {
     if (roots.get(repository.name) !== "gone") continue;
-    const bytes = await fromBranch(repository.localPath, workBranch(feature), relative, maxBytes);
+    const bytes = await fromBranch(repository.localPath, workBranch(session), relative, maxBytes);
     const made = bytes && read(bytes);
     if (made !== null && made !== undefined) return { repository: repository.name, path: relative, hostPath: null, read: made };
   }
@@ -147,8 +147,8 @@ async function findCardFile<T>(ctx: AppContext, feature: Card, asked: string, ma
 }
 
 /** A text file of a card's work, by the path an agent gave for it. */
-export async function readCardFile(ctx: AppContext, feature: Card, asked: string): Promise<CardFile | null> {
-  const found = await findCardFile(ctx, feature, asked, CARD_FILE_MAX_BYTES, textOf);
+export async function readCardFile(ctx: AppContext, session: Card, asked: string): Promise<CardFile | null> {
+  const found = await findCardFile(ctx, session, asked, CARD_FILE_MAX_BYTES, textOf);
   return found && { repository: found.repository, path: found.path, text: found.read, hostPath: found.hostPath };
 }
 
@@ -166,8 +166,8 @@ export function pictureMime(bytes: Buffer): string | null {
 }
 
 /** A picture in a card's work, by the path an agent gave for it. */
-export async function readCardImage(ctx: AppContext, feature: Card, asked: string): Promise<{ mime: string; bytes: Buffer } | null> {
-  const found = await findCardFile(ctx, feature, asked, CARD_IMAGE_MAX_BYTES, (bytes) => {
+export async function readCardImage(ctx: AppContext, session: Card, asked: string): Promise<{ mime: string; bytes: Buffer } | null> {
+  const found = await findCardFile(ctx, session, asked, CARD_IMAGE_MAX_BYTES, (bytes) => {
     const mime = pictureMime(bytes);
     return mime ? { mime, bytes } : null;
   });

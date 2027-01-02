@@ -1,7 +1,7 @@
 import { sql, type SQL } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import type { Db } from "@bento/db";
-import { agentRuns, featureEvents, features, pipelines, projectSessions, stages, swarms } from "@bento/db";
+import { agentRuns, sessionEvents, sessions, pipelines, projectSessions, stages, swarms } from "@bento/db";
 import { TERMINAL_RUN_STATUSES } from "@bento/core";
 import { IS_SESSION, IS_THREAD, SESSION_STARTED_AT } from "./usage-summary.js";
 
@@ -120,8 +120,8 @@ export interface ProjectAnalytics {
     runs: number;
   }[];
   byStage: { stageId: string | null; name: string; position: number; movesIn: number; cardsNow: number }[];
-  byFeature: {
-    featureId: string;
+  bySession: {
+    sessionId: string;
     title: string;
     runs: number;
     costUsd: number | null;
@@ -143,46 +143,46 @@ const runAt = sql`coalesce(${agentRuns.endedAt}, ${agentRuns.queuedAt})`;
 function runsOfProject(projectId: string) {
   return sql`
     select ${agentRuns.id} as id, ${agentRuns.status} as status, ${agentRuns.costUsd} as cost_usd,
-      ${runAt} as at, ${agentRuns.featureId} as feature_id, ${agentRuns.swarmId} as swarm_id
+      ${runAt} as at, ${agentRuns.sessionId} as session_id, ${agentRuns.swarmId} as swarm_id
     from ${agentRuns}
-    left join ${features} on ${features.id} = ${agentRuns.featureId}
+    left join ${sessions} on ${sessions.id} = ${agentRuns.sessionId}
     left join ${swarms} on ${swarms.id} = ${agentRuns.swarmId}
     where ${agentRuns.status} in (${TERMINAL})
       and ${agentRuns.role} <> 'judge'
-      and (${features.projectId} = ${projectId} or ${swarms.projectId} = ${projectId})
+      and (${sessions.projectId} = ${projectId} or ${swarms.projectId} = ${projectId})
   `;
 }
 
 /** A done card's latest move to done, counted only while it is still done. */
 function completionsOfProject(projectId: string) {
   return sql`
-    select max(${featureEvents.at}) as at
-    from ${featureEvents}
-    join ${features} on ${features.id} = ${featureEvents.featureId}
-    where ${features.projectId} = ${projectId}
-      and ${features.status} = 'done'
-      and ${featureEvents.kind} = 'status_changed'
-      and ${featureEvents.toStatus} = 'done'
-    group by ${featureEvents.featureId}
+    select max(${sessionEvents.at}) as at
+    from ${sessionEvents}
+    join ${sessions} on ${sessions.id} = ${sessionEvents.sessionId}
+    where ${sessions.projectId} = ${projectId}
+      and ${sessions.status} = 'done'
+      and ${sessionEvents.kind} = 'status_changed'
+      and ${sessionEvents.toStatus} = 'done'
+    group by ${sessionEvents.sessionId}
   `;
 }
 
 function stageMovesOfProject(projectId: string) {
   return sql`
-    select ${featureEvents.at} as at, ${featureEvents.trigger} as trigger_kind, ${featureEvents.toStageId} as to_stage_id
-    from ${featureEvents}
-    join ${features} on ${features.id} = ${featureEvents.featureId}
-    where ${features.projectId} = ${projectId} and ${featureEvents.kind} = 'stage_moved'
+    select ${sessionEvents.at} as at, ${sessionEvents.trigger} as trigger_kind, ${sessionEvents.toStageId} as to_stage_id
+    from ${sessionEvents}
+    join ${sessions} on ${sessions.id} = ${sessionEvents.sessionId}
+    where ${sessions.projectId} = ${projectId} and ${sessionEvents.kind} = 'stage_moved'
   `;
 }
 
 /** Every conversation started in the project, by the kind a person calls it. */
 function conversationsOfProject(projectId: string) {
   return sql`
-    select case when ${IS_THREAD} then ${features.createdAt} else ${SESSION_STARTED_AT} end as at,
+    select case when ${IS_THREAD} then ${sessions.createdAt} else ${SESSION_STARTED_AT} end as at,
       case when ${IS_THREAD} then 'thread' else 'session' end as kind
-    from ${features}
-    where ${features.projectId} = ${projectId} and (${IS_THREAD} or ${IS_SESSION})
+    from ${sessions}
+    where ${sessions.projectId} = ${projectId} and (${IS_THREAD} or ${IS_SESSION})
     union all
     select ${projectSessions.createdAt} as at, 'workstream' as kind
     from ${projectSessions}
@@ -201,8 +201,8 @@ async function totalsFor(db: Db, projectId: string, from: Date, to: Date): Promi
       (select count(*) from conversations v where ${inWindow(sql`v.at`)} and v.kind = 'session')::int as sessions,
       (select count(*) from conversations v where ${inWindow(sql`v.at`)} and v.kind = 'workstream')::int as workstreams,
       (select count(*) from conversations v where ${inWindow(sql`v.at`)} and v.kind = 'thread')::int as threads,
-      (select count(*) from ${features}
-        where ${features.projectId} = ${projectId} and ${inWindow(features.createdAt)})::int as cards_created,
+      (select count(*) from ${sessions}
+        where ${sessions.projectId} = ${projectId} and ${inWindow(sessions.createdAt)})::int as cards_created,
       (select count(*) from completions c where ${inWindow(sql`c.at`)})::int as cards_completed,
       (select count(*) from moves m where ${inWindow(sql`m.at`)})::int as stage_moves,
       (select count(*) from moves m
@@ -321,9 +321,9 @@ export async function projectAnalytics(db: Db, projectId: string, window: Analyt
         select ${bucketOf(sql`m.at`)} as bucket, count(*)::int as n
         from moves m where ${inWindow(sql`m.at`)} group by 1),
       per_card as (
-        select ${bucketOf(features.createdAt)} as bucket, count(*)::int as n
-        from ${features}
-        where ${features.projectId} = ${projectId} and ${inWindow(features.createdAt)} group by 1)
+        select ${bucketOf(sessions.createdAt)} as bucket, count(*)::int as n
+        from ${sessions}
+        where ${sessions.projectId} = ${projectId} and ${inWindow(sessions.createdAt)} group by 1)
     select ${asTimestamptz(sql`grid.bucket`)} as bucket,
       coalesce(per_conversation.sessions, 0) as sessions,
       coalesce(per_conversation.workstreams, 0) as workstreams,
@@ -368,17 +368,17 @@ export async function projectAnalytics(db: Db, projectId: string, window: Analyt
     select ${stages.id} as stage_id, ${stages.name} as name, ${stages.position} as position,
       (select count(*) from moves m
         where m.to_stage_id = ${stages.id} and m.at >= ${from} and m.at < ${to})::int as moves_in,
-      (select count(*) from ${features}
-        where ${features.currentStageId} = ${stages.id}
-          and ${features.status} not in ('done', 'cancelled'))::int as cards_now
+      (select count(*) from ${sessions}
+        where ${sessions.currentStageId} = ${stages.id}
+          and ${sessions.status} not in ('done', 'cancelled'))::int as cards_now
     from ${stages}
     join ${pipelines} on ${pipelines.id} = ${stages.pipelineId}
     where ${pipelines.projectId} = ${projectId}
     order by ${stages.position}
   `);
   const doneRows = await db.execute(sql`
-    select count(*)::int as cards_now from ${features}
-    where ${features.projectId} = ${projectId} and ${features.status} = 'done'
+    select count(*)::int as cards_now from ${sessions}
+    where ${sessions.projectId} = ${projectId} and ${sessions.status} = 'done'
   `);
   const byStage = [
     ...(stageRows.rows as { stage_id: string; name: string; position: number; moves_in: number; cards_now: number }[]).map(
@@ -407,33 +407,33 @@ export async function projectAnalytics(db: Db, projectId: string, window: Analyt
   const cardRows = await db.execute(sql`
     with runs as (${runsOfProject(projectId)}),
       per_card_runs as (
-        select r.feature_id,
+        select r.session_id,
           count(*)::int as runs,
           sum(r.cost_usd)::float as cost_usd,
           count(*) filter (where r.cost_usd is null)::int as runs_without_cost
         from runs r
-        where r.feature_id is not null and ${inWindow(sql`r.at`)}
-        group by r.feature_id),
+        where r.session_id is not null and ${inWindow(sql`r.at`)}
+        group by r.session_id),
       per_card_moves as (
-        select ${featureEvents.featureId} as feature_id, count(*)::int as stage_moves
-        from ${featureEvents}
-        where ${featureEvents.kind} = 'stage_moved' and ${inWindow(featureEvents.at)}
-        group by ${featureEvents.featureId})
-    select ${features.id} as feature_id, ${features.title} as title,
+        select ${sessionEvents.sessionId} as session_id, count(*)::int as stage_moves
+        from ${sessionEvents}
+        where ${sessionEvents.kind} = 'stage_moved' and ${inWindow(sessionEvents.at)}
+        group by ${sessionEvents.sessionId})
+    select ${sessions.id} as session_id, ${sessions.title} as title,
       coalesce(pr.runs, 0) as runs,
       pr.cost_usd as cost_usd,
       coalesce(pr.runs_without_cost, 0) as runs_without_cost,
       coalesce(pm.stage_moves, 0) as stage_moves
-    from ${features}
-    left join per_card_runs pr on pr.feature_id = ${features.id}
-    left join per_card_moves pm on pm.feature_id = ${features.id}
-    where ${features.projectId} = ${projectId}
-      and (pr.feature_id is not null or pm.feature_id is not null)
-    order by pr.cost_usd desc nulls last, pr.runs desc nulls last, ${features.title}
+    from ${sessions}
+    left join per_card_runs pr on pr.session_id = ${sessions.id}
+    left join per_card_moves pm on pm.session_id = ${sessions.id}
+    where ${sessions.projectId} = ${projectId}
+      and (pr.session_id is not null or pm.session_id is not null)
+    order by pr.cost_usd desc nulls last, pr.runs desc nulls last, ${sessions.title}
   `);
-  const byFeature = (
+  const bySession = (
     cardRows.rows as {
-      feature_id: string;
+      session_id: string;
       title: string;
       runs: number;
       cost_usd: number | null;
@@ -441,7 +441,7 @@ export async function projectAnalytics(db: Db, projectId: string, window: Analyt
       stage_moves: number;
     }[]
   ).map((row) => ({
-    featureId: row.feature_id,
+    sessionId: row.session_id,
     title: row.title,
     runs: Number(row.runs),
     // sum() skips nulls: null means no figure was reported, which is not $0.
@@ -483,7 +483,7 @@ export async function projectAnalytics(db: Db, projectId: string, window: Analyt
     previous,
     buckets,
     byStage,
-    byFeature,
+    bySession,
     bySwarm,
   };
 }

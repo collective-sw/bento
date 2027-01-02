@@ -29,13 +29,13 @@ const execFile = promisify(execFileCallback);
 interface ClaimedRun {
   run: {
     id: string;
-    featureId: string;
+    sessionId: string;
     stageId: string;
     prompt: string;
     resumeSessionId: string | null;
     role?: string;
   };
-  feature: {
+  session: {
     id: string;
     title: string;
     branchName: string | null;
@@ -109,7 +109,7 @@ export class LocalRunner {
         const claimed = await this.claim();
         if (claimed) {
           this.active += 1;
-          this.options.onStatus(`Running ${claimed.agent.cli} for "${claimed.feature.title}"`);
+          this.options.onStatus(`Running ${claimed.agent.cli} for "${claimed.session.title}"`);
           await this.execute(claimed);
           this.active -= 1;
           this.options.onStatus("Waiting for work");
@@ -155,7 +155,7 @@ export class LocalRunner {
   }
 
   private async execute(claimed: ClaimedRun): Promise<void> {
-    const { run, feature, agent, repositories } = claimed;
+    const { run, session, agent, repositories } = claimed;
     const providerError = claimed.customProvider && customProviderRunError(claimed.customProvider, agent.cli);
     if (providerError) {
       await this.complete(run.id, { ok: false, error: providerError });
@@ -196,12 +196,12 @@ export class LocalRunner {
             "Remove one under Settings, Repositories, then run again.",
         );
       }
-      const branch = feature.branchName ?? `feature/${feature.id.slice(0, 8)}`;
+      const branch = session.branchName ?? `feature/${session.id.slice(0, 8)}`;
       /**
        * Fetch first, so the new branch is cut from a current origin/<base>.
        * Best effort.
        */
-      if (feature.startFromBase) {
+      if (session.startFromBase) {
         for (const repo of repositories) {
           await execFile("git", ["-C", repo.localPath, "fetch", "origin", repo.defaultBranch]).catch(() => {});
         }
@@ -211,17 +211,17 @@ export class LocalRunner {
           name: r.name,
           localPath: r.localPath,
           defaultBranch: r.defaultBranch,
-          ...(feature.startFromBase ? { startFromBranch: r.defaultBranch } : {}),
+          ...(session.startFromBase ? { startFromBranch: r.defaultBranch } : {}),
         })),
-        feature.id,
+        session.id,
         branch,
-        { branchChanged: feature.startFromBase === true },
+        { branchChanged: session.startFromBase === true },
       );
       provisionStarted = performance.now();
       handle = await this.driver.provision({
         projectId: "runner",
-        workspaceKey: feature.id,
-        hostWorkspacePath: this.worktrees.workspacePath(feature.id),
+        workspaceKey: session.id,
+        hostWorkspacePath: this.worktrees.workspacePath(session.id),
         /**
          * A worktree's .git is a file naming the source repository's .git
          * directory, where commits are written, so both are mounted.

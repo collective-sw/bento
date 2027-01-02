@@ -10,11 +10,11 @@ A Docker sandbox outlives the server process. If the server restarts during a ru
 
 Follow-up messages resume the CLI session when the tool exposes a session id (Claude Code, Codex, Cursor, opencode, pi, Antigravity, Muse Code, fx). If the session is unavailable, Bento starts a new run with a compacted transcript. See [agents.md](./agents.md#talking-to-a-working-agent) for per-tool behavior.
 
-**Multi-repository projects.** Each repository gets a worktree under one feature workspace:
+**Multi-repository projects.** Each repository gets a worktree under one session workspace:
 
 ```
-<data-dir>/worktrees/<featureId>/web
-<data-dir>/worktrees/<featureId>/api
+<data-dir>/worktrees/<sessionId>/web
+<data-dir>/worktrees/<sessionId>/api
 ```
 
 With one repository, the agent starts in that checkout. With several, it starts at the workspace root and the prompt lists each checkout. The first repository is primary: project repository fields follow it.

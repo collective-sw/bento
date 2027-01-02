@@ -1,14 +1,14 @@
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { WORKSPACE_PULL_REQUEST_FILE } from "@bento/core";
-import { pullRequestUpdates, repositories, type features } from "@bento/db";
+import { pullRequestUpdates, repositories, type sessions } from "@bento/db";
 import { collectExec, type SandboxDriver, type SandboxHandle } from "@bento/sandbox";
 import type { AppContext } from "../context.js";
-import { featurePullRequestTargets } from "../feature-prs.js";
+import { sessionPullRequestTargets } from "../session-prs.js";
 import { githubConnectionFor } from "../github.js";
 import { cardBranch, workBranch } from "./branch-rotation.js";
 import { applyPendingPullRequestUpdates } from "./pull-request-updates.js";
 
-type Feature = typeof features.$inferSelect;
+type Session = typeof sessions.$inferSelect;
 
 /** GitHub's limit. */
 export const MAX_PULL_REQUEST_TITLE = 256;
@@ -27,7 +27,7 @@ export function workspacePullRequestFile(workdir: string): string {
  */
 export async function recordPullRequestText(
   ctx: AppContext,
-  input: { feature: Feature; runId: string; body?: string; title?: string },
+  input: { session: Session; runId: string; body?: string; title?: string },
 ): Promise<string[]> {
   const body = (input.body ?? "").trim().slice(0, MAX_PULL_REQUEST_DESCRIPTION);
   const title = (input.title ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_PULL_REQUEST_TITLE);
@@ -35,9 +35,9 @@ export async function recordPullRequestText(
   const names = await ctx.db
     .select({ name: repositories.name })
     .from(repositories)
-    .where(eq(repositories.projectId, input.feature.projectId))
+    .where(eq(repositories.projectId, input.session.projectId))
     .orderBy(repositories.position);
-  const branch = workBranch(input.feature);
+  const branch = workBranch(input.session);
   const ids: string[] = [];
   for (const { name } of names) {
     // Read back unchanged (a description sent with open_pull_request, then captured as the run ends) is not applied twice.
@@ -80,8 +80,8 @@ export async function recordPullRequestText(
       .insert(pullRequestUpdates)
       .values({
         runId: input.runId,
-        featureId: input.feature.id,
-        organizationId: input.feature.organizationId,
+        sessionId: input.session.id,
+        organizationId: input.session.organizationId,
         repository: name,
         branch,
         kind: "description",
@@ -95,16 +95,16 @@ export async function recordPullRequestText(
 }
 
 /** Writes pending descriptions to pull requests the card already has. A card without one keeps them for its publish. */
-export async function applyToOpenPullRequests(ctx: AppContext, feature: Feature, say?: (text: string) => Promise<void>) {
+export async function applyToOpenPullRequests(ctx: AppContext, session: Session, say?: (text: string) => Promise<void>) {
   // The recorded pull requests merged, and the description is for the next one.
-  if (feature.followUpBranch) return;
+  if (session.followUpBranch) return;
   const publisher = await githubConnectionFor(ctx);
   if (!publisher) return;
-  const targets = await featurePullRequestTargets(ctx.db, feature);
+  const targets = await sessionPullRequestTargets(ctx.db, session);
   if (targets.length === 0) return;
   await applyPendingPullRequestUpdates(ctx.db, publisher, {
-    featureId: feature.id,
-    branch: cardBranch(feature),
+    sessionId: session.id,
+    branch: cardBranch(session),
     targets: targets.map((t) => ({ name: t.name, repoUrl: t.repoUrl, prNumber: t.number, url: t.url })),
     ...(say ? { say } : {}),
   });
@@ -117,7 +117,7 @@ export async function applyToOpenPullRequests(ctx: AppContext, feature: Feature,
  */
 export async function captureRunPullRequestDescription(
   ctx: AppContext,
-  input: { driver: SandboxDriver; handle: SandboxHandle; feature: Feature; runId: string },
+  input: { driver: SandboxDriver; handle: SandboxHandle; session: Session; runId: string },
 ): Promise<boolean> {
   const file = workspacePullRequestFile(input.handle.workdir);
   const quoted = `'${file.replaceAll("'", `'\\''`)}'`;
@@ -130,7 +130,7 @@ export async function captureRunPullRequestDescription(
       ),
     );
     if (read.exitCode !== 0 || !read.stdout.trim()) return false;
-    const ids = await recordPullRequestText(ctx, { feature: input.feature, runId: input.runId, body: read.stdout });
+    const ids = await recordPullRequestText(ctx, { session: input.session, runId: input.runId, body: read.stdout });
     return ids.length > 0;
   } catch (err) {
     console.error(`pull request description capture failed for run ${input.runId}:`, err);

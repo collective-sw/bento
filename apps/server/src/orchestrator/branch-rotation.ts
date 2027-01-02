@@ -1,5 +1,5 @@
 import { and, eq } from "drizzle-orm";
-import { featurePullRequests, features, type Db } from "@bento/db";
+import { sessionPullRequests, sessions, type Db } from "@bento/db";
 import { parseRepoUrl, type GitHubPublisher } from "@bento/github";
 
 /**
@@ -10,13 +10,13 @@ import { parseRepoUrl, type GitHubPublisher } from "@bento/github";
  */
 
 /** The branch a card works on: its stored name, or the one derivation from its id. */
-export function cardBranch(feature: { id: string; branchName: string | null }): string {
-  return feature.branchName ?? `feature/${feature.id.slice(0, 8)}`;
+export function cardBranch(session: { id: string; branchName: string | null }): string {
+  return session.branchName ?? `feature/${session.id.slice(0, 8)}`;
 }
 
 /** The branch new work lands on: the follow-up branch while one waits for its first change. */
-export function workBranch(feature: { id: string; branchName: string | null; followUpBranch: string | null }): string {
-  return feature.followUpBranch ?? cardBranch(feature);
+export function workBranch(session: { id: string; branchName: string | null; followUpBranch: string | null }): string {
+  return session.followUpBranch ?? cardBranch(session);
 }
 
 /** How long the merge reads get before the run goes on regardless. */
@@ -44,25 +44,25 @@ export function mergedSentence(pulls: { number: number }[]): string {
 export async function branchForRun(
   db: Db,
   publisher: GitHubPublisher | undefined,
-  args: { featureId: string; branch: string; followUpBranch?: string | null },
+  args: { sessionId: string; branch: string; followUpBranch?: string | null },
   options: { timeoutMs?: number } = {},
 ): Promise<RunBranch> {
   const unchanged: RunBranch = { branch: args.branch, replaced: [] };
 
   const rows = await db
     .select({
-      number: featurePullRequests.number,
-      url: featurePullRequests.url,
-      repoUrl: featurePullRequests.repoUrl,
-      state: featurePullRequests.state,
+      number: sessionPullRequests.number,
+      url: sessionPullRequests.url,
+      repoUrl: sessionPullRequests.repoUrl,
+      state: sessionPullRequests.state,
     })
-    .from(featurePullRequests)
+    .from(sessionPullRequests)
     .where(
       and(
-        eq(featurePullRequests.featureId, args.featureId),
+        eq(sessionPullRequests.sessionId, args.sessionId),
         // This branch's pull requests, not the card's: asking about already
         // merged branches would rotate the card on every run.
-        eq(featurePullRequests.branch, args.branch),
+        eq(sessionPullRequests.branch, args.branch),
       ),
     );
   // Nothing published from this branch: a first run, or a card already
@@ -78,7 +78,7 @@ export async function branchForRun(
   }
 
   const branch = nextBranchName(args.branch);
-  await db.update(features).set({ followUpBranch: branch }).where(eq(features.id, args.featureId));
+  await db.update(sessions).set({ followUpBranch: branch }).where(eq(sessions.id, args.sessionId));
 
   return { branch, replaced: rows.map(({ number, url, repoUrl }) => ({ number, url, repoUrl })) };
 }

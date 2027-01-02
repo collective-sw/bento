@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { and, eq, sql } from "drizzle-orm";
-import { featurePullRequests, features, swarmPullRequests, swarmTasks, swarms } from "@bento/db";
+import { sessionPullRequests, sessions, swarmPullRequests, swarmTasks, swarms } from "@bento/db";
 import { STAGE_ARTIFACT_DIR } from "@bento/core";
 import { parseRepoUrl, type GitHubPublisher } from "@bento/github";
 import type { RepositoryBundle } from "@bento/sandbox";
@@ -186,52 +186,52 @@ export interface PublishOutcome {
 
 /**
  * The commit Bento last pushed to a card's branch, the lease every push
- * holds. From `features.pushed_heads`, else the pull request row.
+ * holds. From `sessions.pushed_heads`, else the pull request row.
  */
-export async function featureBranchLease(db: Db, featureId: string, branch: string, repoUrl: string): Promise<string | null> {
-  const [feature] = await db
-    .select({ pushedHeads: features.pushedHeads })
-    .from(features)
-    .where(eq(features.id, featureId))
+export async function sessionBranchLease(db: Db, sessionId: string, branch: string, repoUrl: string): Promise<string | null> {
+  const [session] = await db
+    .select({ pushedHeads: sessions.pushedHeads })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
     .limit(1);
-  const pushed = feature?.pushedHeads?.[branch]?.[repoUrl];
+  const pushed = session?.pushedHeads?.[branch]?.[repoUrl];
   if (pushed) return pushed;
   const [known] = await db
-    .select({ headSha: featurePullRequests.headSha })
-    .from(featurePullRequests)
+    .select({ headSha: sessionPullRequests.headSha })
+    .from(sessionPullRequests)
     .where(
       and(
-        eq(featurePullRequests.featureId, featureId),
-        eq(featurePullRequests.repoUrl, repoUrl),
+        eq(sessionPullRequests.sessionId, sessionId),
+        eq(sessionPullRequests.repoUrl, repoUrl),
         // This branch's lease, not the card's: a card that merged one branch
         // and started another has a row for each.
-        eq(featurePullRequests.branch, branch),
+        eq(sessionPullRequests.branch, branch),
       ),
     )
     .limit(1);
   return known?.headSha ?? null;
 }
 
-export async function recordFeaturePush(
+export async function recordSessionPush(
   db: Db,
-  featureId: string,
+  sessionId: string,
   branch: string,
   repoUrl: string,
   headSha: string,
 ): Promise<void> {
   await db
-    .update(features)
+    .update(sessions)
     .set({
-      pushedHeads: sql`${features.pushedHeads} || jsonb_build_object(${branch}::text, coalesce(${features.pushedHeads}->${branch}::text, '{}'::jsonb) || jsonb_build_object(${repoUrl}::text, ${headSha}::text))`,
+      pushedHeads: sql`${sessions.pushedHeads} || jsonb_build_object(${branch}::text, coalesce(${sessions.pushedHeads}->${branch}::text, '{}'::jsonb) || jsonb_build_object(${repoUrl}::text, ${headSha}::text))`,
     })
-    .where(eq(features.id, featureId));
+    .where(eq(sessions.id, sessionId));
 }
 
 /**
  * What a card's pull request says when it opens: the team's template, for a
  * person to fill in, until an agent's own description replaces it.
  */
-export function defaultFeaturePullRequestBody(title: string, template: string | null, draft: boolean): string {
+export function defaultSessionPullRequestBody(title: string, template: string | null, draft: boolean): string {
   const lines = [`Opened by Bento for "${title}".`];
   if (draft) {
     lines.push(
@@ -243,7 +243,7 @@ export function defaultFeaturePullRequestBody(title: string, template: string | 
 }
 
 /** A branch pushed again after its pull request closed gets a new one, which is open. */
-const STATE_UNLESS_SAME_NUMBER = sql`case when ${featurePullRequests.number} = excluded.number then ${featurePullRequests.state} else 'open' end`;
+const STATE_UNLESS_SAME_NUMBER = sql`case when ${sessionPullRequests.number} = excluded.number then ${sessionPullRequests.state} else 'open' end`;
 
 /** Why a branch whose pull request merged is not published again. */
 export function mergedPullRequestRefusal(number: number): string {
@@ -260,13 +260,13 @@ const MERGED_READ_TIMEOUT_MS = 8000;
 async function mergedPullRequests(
   db: Db,
   publisher: GitHubPublisher | null,
-  featureId: string,
+  sessionId: string,
   branch: string,
 ): Promise<Map<string, number>> {
   const rows = await db
-    .select({ repoUrl: featurePullRequests.repoUrl, number: featurePullRequests.number, state: featurePullRequests.state })
-    .from(featurePullRequests)
-    .where(and(eq(featurePullRequests.featureId, featureId), eq(featurePullRequests.branch, branch)));
+    .select({ repoUrl: sessionPullRequests.repoUrl, number: sessionPullRequests.number, state: sessionPullRequests.state })
+    .from(sessionPullRequests)
+    .where(and(eq(sessionPullRequests.sessionId, sessionId), eq(sessionPullRequests.branch, branch)));
   const merged = new Map<string, number>();
   await Promise.all(
     rows.map(async (row) => {
@@ -293,14 +293,14 @@ async function mergedPullRequests(
       // Recorded, so the sweep that finishes a merged session sees it without a console's read.
       if (row.state !== "merged") {
         await db
-          .update(featurePullRequests)
+          .update(sessionPullRequests)
           .set({ state: "merged", checks: null, mergeable: null, stateCheckedAt: new Date(), updatedAt: new Date() })
           .where(
             and(
-              eq(featurePullRequests.featureId, featureId),
-              eq(featurePullRequests.branch, branch),
-              eq(featurePullRequests.repoUrl, row.repoUrl),
-              eq(featurePullRequests.number, row.number),
+              eq(sessionPullRequests.sessionId, sessionId),
+              eq(sessionPullRequests.branch, branch),
+              eq(sessionPullRequests.repoUrl, row.repoUrl),
+              eq(sessionPullRequests.number, row.number),
             ),
           )
           .catch(() => {});
@@ -311,12 +311,12 @@ async function mergedPullRequests(
 }
 
 /** With no publisher the machine's own git pushes, and nothing opens a pull request. */
-export async function publishFeatureBranches(
+export async function publishSessionBranches(
   db: Db,
   publisher: GitHubPublisher | null,
   args: {
-    featureId: string;
-    featureTitle: string;
+    sessionId: string;
+    sessionName: string;
     branch: string;
     repositories: PublishableRepository[];
     /** The team's description template, shown until an agent's description replaces it. */
@@ -330,7 +330,7 @@ export async function publishFeatureBranches(
     onlyRepositories?: string[];
   } = {},
 ): Promise<PublishOutcome> {
-  const merged = await mergedPullRequests(db, publisher, args.featureId, args.branch);
+  const merged = await mergedPullRequests(db, publisher, args.sessionId, args.branch);
   // A merged branch takes no push: GitHub has no open pull request for it,
   // so ensurePullRequest would open a second one for the same commits.
   const skipped = new Map(
@@ -341,10 +341,10 @@ export async function publishFeatureBranches(
   );
   const result = await publishBranches(publisher, {
     branch: args.branch,
-    title: args.featureTitle,
-    body: defaultFeaturePullRequestBody(args.featureTitle, args.template ?? null, options.draft === true),
+    title: args.sessionName,
+    body: defaultSessionPullRequestBody(args.sessionName, args.template ?? null, options.draft === true),
     repositories: args.repositories.filter((repo) => !skipped.has(repo.name)),
-    ...(publisher ? {} : { asked: await pendingPullRequestText(db, args.featureId, args.branch) }),
+    ...(publisher ? {} : { asked: await pendingPullRequestText(db, args.sessionId, args.branch) }),
     protectedBranchRefusal: (branch) =>
       `the session's branch is named ${branch}, which is a protected branch. Rename the feature branch, then run again.`,
     ...options,
@@ -352,13 +352,13 @@ export async function publishFeatureBranches(
      * The lease is the commit Bento last pushed, so anyone else's commit
      * fails the push. Null falls back to the tip read at push time.
      */
-    lease: (repo) => featureBranchLease(db, args.featureId, args.branch, repo.repoUrl),
-    pushed: (repo, headSha) => recordFeaturePush(db, args.featureId, args.branch, repo.repoUrl, headSha),
+    lease: (repo) => sessionBranchLease(db, args.sessionId, args.branch, repo.repoUrl),
+    pushed: (repo, headSha) => recordSessionPush(db, args.sessionId, args.branch, repo.repoUrl, headSha),
     record: async (repo, pr) => {
       await db
-        .insert(featurePullRequests)
+        .insert(sessionPullRequests)
         .values({
-          featureId: args.featureId,
+          sessionId: args.sessionId,
           repositoryId: repo.id,
           repoUrl: repo.repoUrl,
           branch: args.branch,
@@ -367,7 +367,7 @@ export async function publishFeatureBranches(
           headSha: pr.headSha,
         })
         .onConflictDoUpdate({
-          target: [featurePullRequests.featureId, featurePullRequests.repoUrl, featurePullRequests.branch],
+          target: [sessionPullRequests.sessionId, sessionPullRequests.repoUrl, sessionPullRequests.branch],
           set: { number: pr.prNumber, url: pr.url, headSha: pr.headSha, state: STATE_UNLESS_SAME_NUMBER, updatedAt: new Date() },
         });
     },
@@ -379,10 +379,10 @@ export async function publishFeatureBranches(
     result.failures.push({ name, reason: mergedPullRequestRefusal(number) });
   }
 
-  // The feature's own pr_number mirrors the first repository's.
+  // The session's own pr_number mirrors the first repository's.
   const first = result.published[0];
   if (first) {
-    await db.update(features).set({ prNumber: first.prNumber }).where(eq(features.id, args.featureId));
+    await db.update(sessions).set({ prNumber: first.prNumber }).where(eq(sessions.id, args.sessionId));
   }
 
   return result;

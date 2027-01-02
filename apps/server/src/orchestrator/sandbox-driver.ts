@@ -1,6 +1,6 @@
 import { usingSandboxDriver } from "./sandbox-usage.js";
 import { and, desc, eq, isNull, ne } from "drizzle-orm";
-import { features, projects, sandboxes, swarms, type Db } from "@bento/db";
+import { sessions, projects, sandboxes, swarms, type Db } from "@bento/db";
 import type { SandboxDriver } from "@bento/sandbox";
 import type { AppContext, SandboxDrivers } from "../context.js";
 import type { SandboxSelection } from "./sandbox-metrics.js";
@@ -95,28 +95,28 @@ function existingDrivers(drivers: SandboxDrivers, row: { provider: string }): Pr
 export async function driversForProvision(
   db: Db,
   ctx: AppContext,
-  featureId: string,
+  sessionId: string,
   actingUserId: string | null,
 ): Promise<ProvisionDrivers> {
   const byDefault = defaultChoice(ctx.drivers);
   const [row] = await db
     .select({ provider: sandboxes.provider })
     .from(sandboxes)
-    .where(and(eq(sandboxes.featureId, featureId), ne(sandboxes.status, "destroyed")))
+    .where(and(eq(sandboxes.sessionId, sessionId), ne(sandboxes.status, "destroyed")))
     .orderBy(desc(sandboxes.createdAt))
     .limit(1);
   if (row) return existingDrivers(ctx.drivers, row);
 
-  const [feature] = await db
-    .select({ projectId: features.projectId })
-    .from(features)
-    .where(eq(features.id, featureId))
+  const [session] = await db
+    .select({ projectId: sessions.projectId })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
     .limit(1);
-  if (!feature) return byDefault;
+  if (!session) return byDefault;
   const [project] = await db
     .select({ sandboxProvider: projects.sandboxProvider, ownerId: projects.ownerId })
     .from(projects)
-    .where(eq(projects.id, feature.projectId))
+    .where(eq(projects.id, session.projectId))
     .limit(1);
   if (!project) return byDefault;
   return driversForProject(ctx, project, actingUserId);
@@ -125,10 +125,10 @@ export async function driversForProvision(
 export async function driverForProvision(
   db: Db,
   ctx: AppContext,
-  featureId: string,
+  sessionId: string,
   actingUserId: string | null,
 ): Promise<SandboxDriver> {
-  return (await driversForProvision(db, ctx, featureId, actingUserId)).driver;
+  return (await driversForProvision(db, ctx, sessionId, actingUserId)).driver;
 }
 
 /**
@@ -208,11 +208,11 @@ export async function driversForRun(
   db: Db,
   ctx: AppContext,
   subject:
-    | { kind: "pipeline"; feature: { id: string } }
+    | { kind: "pipeline"; session: { id: string } }
     | { kind: "swarm"; swarm: { id: string; sandboxId: string | null }; task: { id: string } | null },
   actingUserId: string | null,
 ): Promise<ProvisionDrivers> {
-  if (subject.kind === "pipeline") return driversForProvision(db, ctx, subject.feature.id, actingUserId);
+  if (subject.kind === "pipeline") return driversForProvision(db, ctx, subject.session.id, actingUserId);
   return driversForSwarmProvision(db, ctx, subject.swarm, subject.task, actingUserId);
 }
 

@@ -103,7 +103,7 @@ pub fn session_started(s: &mut State, machine: Option<String>, result: Result<St
             s.new_card = None;
             data::refetch_board(s);
             crate::placement::refresh_boards(s);
-            data::select_card_on(s, machine.as_deref(), &started.feature_id);
+            data::select_card_on(s, machine.as_deref(), &started.session_id);
         }
         Err(e) => {
             if let Some(form) = s.new_card.as_mut() {

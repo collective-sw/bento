@@ -10,7 +10,7 @@ import { moveRefusal } from "../handoff/lock.js";
 type AgentRun = typeof agentRuns.$inferSelect;
 type PipelineNewRun = typeof agentRuns.$inferInsert & {
   type: "pipeline";
-  featureId: string;
+  sessionId: string;
   stageId: string;
 };
 
@@ -66,8 +66,8 @@ export const CARD_BUSY_DELETE = "An agent is working this session. Stop it first
 export const CARD_BUSY_ARCHIVE = "An agent is working this session. Stop it first, then archive.";
 
 /**
- * Inserts a run only when the feature has no run queued or working. The
- * feature row is locked first, so concurrent starts serialize and the loser
+ * Inserts a run only when the session has no run queued or working. The
+ * session row is locked first, so concurrent starts serialize and the loser
  * gets "busy"; a delete takes the same lock, so a start racing one answers
  * "gone".
  */
@@ -110,7 +110,7 @@ export async function startRunIfIdle(
           run_id: result.id,
           type: result.type,
           role: result.role,
-          feature_id: result.featureId,
+          feature_id: result.sessionId,
           stage_id: result.stageId,
           swarm_id: result.swarmId,
           swarm_task_id: result.swarmTaskId,
@@ -131,11 +131,11 @@ async function insertPipelineRun(
   values: PipelineNewRun,
 ): Promise<AgentRun | "busy" | "gone" | OutOfCompute> {
   /**
-   * organization_id is derived by an insert trigger from the feature, so the
+   * organization_id is derived by an insert trigger from the session, so the
    * locked row is the only place to read it before the insert.
    */
   const locked = await tx.execute(
-    sql`select organization_id, moving_since, moved_to from features where id = ${values.featureId} for update`,
+    sql`select organization_id, moving_since, moved_to from sessions where id = ${values.sessionId} for update`,
   );
   if (locked.rows.length === 0) return "gone" as const;
   const card = locked.rows[0] as { organization_id: string | null; moving_since: Date | string | null; moved_to: string | null };
@@ -146,7 +146,7 @@ async function insertPipelineRun(
   const [active] = await tx
     .select({ id: agentRuns.id })
     .from(agentRuns)
-    .where(and(eq(agentRuns.featureId, values.featureId), inArray(agentRuns.status, ACTIVE_RUN_STATUSES)))
+    .where(and(eq(agentRuns.sessionId, values.sessionId), inArray(agentRuns.status, ACTIVE_RUN_STATUSES)))
     .limit(1);
   // Busy first: it is the more specific answer.
   if (active) return "busy" as const;

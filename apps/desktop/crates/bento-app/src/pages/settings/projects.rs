@@ -2,7 +2,7 @@
 
 pub(super) mod linear;
 
-use bento_client::{Feature, Pipeline, Project, Stage, StagePatch};
+use bento_client::{Session, Pipeline, Project, Stage, StagePatch};
 use rune::{El, TextEdit, Tx, col, row};
 use rune_kit::{Button, ButtonVariant, Dialog, Field, IconButtonVariant, Kit, TextInput};
 
@@ -40,7 +40,7 @@ pub struct StageDraft {
 pub struct Projects {
     pub list: Load<Vec<Project>>,
     pub open: Option<String>,
-    pub pipeline: Load<(Pipeline, Vec<Feature>)>,
+    pub pipeline: Load<(Pipeline, Vec<Session>)>,
     pub rename: Option<Rename>,
     pub remove: Option<Remove>,
     pub stage: Option<StageDraft>,
@@ -64,7 +64,7 @@ pub fn load(s: &mut State) {
 pub fn load_pipeline(s: &mut State) {
     let Some(project) = s.settings.projects.open.clone() else { return };
     s.conn.spawn(move |c| {
-        let result = c.pipeline(&project).and_then(|p| Ok((p, c.list_features(&project)?))).map_err(data::err);
+        let result = c.pipeline(&project).and_then(|p| Ok((p, c.board_sessions(&project)?))).map_err(data::err);
         Msg::Pipeline { project, result }
     });
 }
@@ -253,7 +253,7 @@ fn project_row(project: &Project, busy: bool, t: &Tokens, k: &Kit) -> El {
         typed.focused = true;
         s.settings.projects.remove = Some(Remove { id: id.clone(), name: name.clone(), cards: None, typed });
         let project = id.clone();
-        s.conn.spawn(move |c| Msg::Cards { result: c.list_features(&project).map(|f| f.len()).map_err(data::err), project });
+        s.conn.spawn(move |c| Msg::Cards { result: c.board_sessions(&project).map(|f| f.len()).map_err(data::err), project });
     };
     let ghost = |name: &str, key: String, f: Press| {
         Button::new(name).variant(ButtonVariant::Ghost).disabled(busy).on_press(f).build(k).key(key)
@@ -297,13 +297,13 @@ fn detail(s: &State, project: &Project, t: &Tokens, k: &Kit, layer: &mut Vec<El>
         Load::Loading => pipe = pipe.child(state_line("Loading the lanes.", t)),
         Load::Failed(e) => pipe = pipe.child(label(e.clone(), 12.5, 450.0, t.failed).wrap().selectable(true)),
         Load::Ready((pipeline, _)) if pipeline.stages.is_empty() => pipe = pipe.child(note("No lanes yet. The board has Backlog and Completed.", t)),
-        Load::Ready((pipeline, features)) => {
+        Load::Ready((pipeline, sessions)) => {
             let mut rows = col().key("stages").w_full();
             for (i, stage) in pipeline.stages.iter().enumerate() {
                 if i > 0 {
                     rows = rows.child(line(t));
                 }
-                rows = rows.child(stage_row(s, stage, features, t, k));
+                rows = rows.child(stage_row(s, stage, sessions, t, k));
             }
             pipe = pipe.child(rows);
         }
@@ -334,7 +334,7 @@ fn session_archive(s: &State, project: &Project, t: &Tokens, k: &Kit) -> El {
         .child(crate::screens::parts::primary("Save", t, dirty && !busy, save_archive_days).key("session-archive-save"))
 }
 
-fn stage_row(s: &State, stage: &Stage, features: &[Feature], t: &Tokens, k: &Kit) -> El {
+fn stage_row(s: &State, stage: &Stage, sessions: &[Session], t: &Tokens, k: &Kit) -> El {
     let busy = s.settings.busy;
     let (eid, ename) = (stage.id.clone(), stage.name.clone());
     let edit = move |s: &mut State, _: &mut Tx| {
@@ -342,7 +342,7 @@ fn stage_row(s: &State, stage: &Stage, features: &[Feature], t: &Tokens, k: &Kit
         name.focused = true;
         s.settings.projects.stage = Some(StageDraft { id: Some(eid.clone()), title: format!("Rename {ename}"), name });
     };
-    let filed = features.iter().filter(|f| f.board_stage_id.as_deref() == Some(&stage.id) && !f.status.is_finished()).count();
+    let filed = sessions.iter().filter(|f| f.board_stage_id.as_deref() == Some(&stage.id) && !f.status.is_finished()).count();
     let (id, name) = (stage.id.clone(), stage.name.clone());
     let remove = move |s: &mut State, _: &mut Tx| {
         s.settings.confirm = Some(Confirm { title: format!("Remove {name}?"), description: removal(filed), label: "Remove lane", danger: true, action: Pending::RemoveStage(id.clone()) });

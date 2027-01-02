@@ -6,10 +6,10 @@ import { z } from "zod";
 import {
   agentProfiles,
   agentRuns,
-  featureEvents,
-  featureMessages,
-  featurePullRequests,
-  features,
+  sessionEvents,
+  sessionMessages,
+  sessionPullRequests,
+  sessions,
   mcpServers,
   migrationStatus,
   pipelines,
@@ -67,11 +67,11 @@ import {
 } from "./repo-work.js";
 
 type Repository = typeof repositories.$inferSelect;
-type Feature = typeof features.$inferSelect;
+type Session = typeof sessions.$inferSelect;
 
 export const checkInput = z.object({
   plan: z.object({
-    featureId: z.string().uuid(),
+    sessionId: z.string().uuid(),
     title: z.string().max(2000),
     stage: z.string().max(200).nullable(),
     refusal: z.string().max(2000).nullable().optional(),
@@ -189,7 +189,7 @@ export async function checkHandoff(ctx: AppContext, input: CheckInput): Promise<
   }
   await checkVersions(ctx, plan, source, here, refuse);
 
-  const [existing] = await ctx.db.select().from(features).where(eq(features.id, plan.featureId)).limit(1);
+  const [existing] = await ctx.db.select().from(sessions).where(eq(sessions.id, plan.sessionId)).limit(1);
   if (existing) {
     if (existing.movedTo) {
       result.replacesPointer = true;
@@ -298,7 +298,7 @@ export function takesSessionRecords(ctx: AppContext, cli: string): boolean {
 }
 
 export interface ImportResult {
-  featureId: string;
+  sessionId: string;
   projectId: string;
   alreadyHere: boolean;
   sessionMoved: boolean;
@@ -310,7 +310,7 @@ export interface Staged {
   dir: string;
   bundles: Map<string, string>;
   artifacts: Map<string, Buffer>;
-  sessions: Map<string, Buffer>;
+  cliSessions: Map<string, Buffer>;
 }
 
 /** Reads and checks the whole archive before anything here changes. */
@@ -329,7 +329,7 @@ export interface StagedWorkstream {
   dir: string;
   bundles: Map<string, string>;
   artifacts: Map<string, Buffer>;
-  sessions: Map<string, Buffer>;
+  cliSessions: Map<string, Buffer>;
   files: Map<string, Buffer>;
 }
 
@@ -357,7 +357,7 @@ export async function readAnyArchive(body: ReadableStream<Uint8Array>): Promise<
       const entries = await readEntries(reader, dir, {
         repos: manifest.repositories.map((r) => r.name),
         artifacts: manifest.artifacts,
-        sessions: manifest.sessions.map((s) => s.sessionId),
+        cliSessions: manifest.cliSessions.map((s) => s.cliSessionId),
         files: manifest.files.map((f) => f.id),
       });
       for (const file of manifest.files) {
@@ -372,10 +372,10 @@ export async function readAnyArchive(body: ReadableStream<Uint8Array>): Promise<
     const entries = await readEntries(reader, dir, {
       repos: manifest.repositories.map((r) => r.name),
       artifacts: manifest.artifacts,
-      sessions: manifest.sessions.map((s) => s.sessionId),
+      cliSessions: manifest.cliSessions.map((s) => s.cliSessionId),
       files: [],
     });
-    return { kind: "card", staged: { manifest, rows, dir, bundles: entries.bundles, artifacts: entries.artifacts, sessions: entries.sessions } };
+    return { kind: "card", staged: { manifest, rows, dir, bundles: entries.bundles, artifacts: entries.artifacts, cliSessions: entries.cliSessions } };
   } catch (err) {
     await reader.cancel();
     await rm(dir, { recursive: true, force: true });
@@ -387,13 +387,13 @@ export async function readAnyArchive(body: ReadableStream<Uint8Array>): Promise<
 async function readEntries(
   reader: ArchiveReader,
   dir: string,
-  wanted: { repos: string[]; artifacts: string[]; sessions: string[]; files: string[] },
-): Promise<Pick<StagedWorkstream, "bundles" | "artifacts" | "sessions" | "files">> {
+  wanted: { repos: string[]; artifacts: string[]; cliSessions: string[]; files: string[] },
+): Promise<Pick<StagedWorkstream, "bundles" | "artifacts" | "cliSessions" | "files">> {
   const repos = new Set(wanted.repos);
   const artifacts = new Set(wanted.artifacts);
-  const sessions = new Set(wanted.sessions);
+  const cliSessions = new Set(wanted.cliSessions);
   const files = new Set(wanted.files);
-  const out = { bundles: new Map<string, string>(), artifacts: new Map<string, Buffer>(), sessions: new Map<string, Buffer>(), files: new Map<string, Buffer>() };
+  const out = { bundles: new Map<string, string>(), artifacts: new Map<string, Buffer>(), cliSessions: new Map<string, Buffer>(), files: new Map<string, Buffer>() };
   for (let i = 0; ; i++) {
     if (i > LIMITS.entries) throw new HandoffRefused("The archive has too many entries.");
     const header = await reader.header();
@@ -408,8 +408,8 @@ async function readEntries(
       if (!artifacts.has(header.id) || out.artifacts.has(header.id)) throw new HandoffRefused("The archive has an artifact its manifest does not list.");
       out.artifacts.set(header.id, await reader.bytes(header.size));
     } else if (header.name === "session") {
-      if (!sessions.has(header.sessionId) || out.sessions.has(header.sessionId)) throw new HandoffRefused("The archive has a session its manifest does not list.");
-      out.sessions.set(header.sessionId, await reader.bytes(header.size));
+      if (!cliSessions.has(header.cliSessionId) || out.cliSessions.has(header.cliSessionId)) throw new HandoffRefused("The archive has a session its manifest does not list.");
+      out.cliSessions.set(header.cliSessionId, await reader.bytes(header.size));
     } else if (header.name === "file") {
       if (!files.has(header.id) || out.files.has(header.id)) throw new HandoffRefused("The archive has a project file its manifest does not list.");
       out.files.set(header.id, await reader.bytes(header.size));
@@ -418,7 +418,7 @@ async function readEntries(
   await reader.finish();
   if (out.bundles.size !== repos.size) throw new HandoffRefused("A repository the manifest lists is missing from the archive.");
   if (out.artifacts.size !== artifacts.size) throw new HandoffRefused("An artifact the manifest lists is missing from the archive.");
-  if (out.sessions.size !== sessions.size) throw new HandoffRefused("A session the manifest lists is missing from the archive.");
+  if (out.cliSessions.size !== cliSessions.size) throw new HandoffRefused("A session the manifest lists is missing from the archive.");
   if (out.files.size !== files.size) throw new HandoffRefused("A project file the manifest lists is missing from the archive.");
   return out;
 }
@@ -444,9 +444,9 @@ export async function applyCard(ctx: AppContext, staged: Staged): Promise<Import
   if (migrations !== manifest.source.migrations) {
     throw new HandoffRefused("Bento's database differs between the two machines. Update the older one, then try again.", "VERSION_MISMATCH");
   }
-  const [existing] = await ctx.db.select().from(features).where(eq(features.id, manifest.featureId)).limit(1);
+  const [existing] = await ctx.db.select().from(sessions).where(eq(sessions.id, manifest.sessionId)).limit(1);
   if (existing && existing.handoffId === manifest.handoffId && !existing.movedTo) {
-    return { featureId: existing.id, projectId: existing.projectId, alreadyHere: true, sessionMoved: false };
+    return { sessionId: existing.id, projectId: existing.projectId, alreadyHere: true, sessionMoved: false };
   }
   if (existing && !existing.movedTo) throw new HandoffRefused("This session is already on this machine.", "CARD_EXISTS");
 
@@ -464,7 +464,7 @@ export async function applyCard(ctx: AppContext, staged: Staged): Promise<Import
     if (found) stageMap.set(s.id, found.id);
   }
   const repoRows = manifest.repositories.map((r) => ({ spec: r, row: project.byKey.get(r.key)! }));
-  const branch = rows.feature.followUpBranch ?? rows.feature.branchName;
+  const branch = rows.session.followUpBranch ?? rows.session.branchName;
 
   const undo: (() => Promise<void>)[] = [];
   try {
@@ -495,10 +495,10 @@ export async function applyCard(ctx: AppContext, staged: Staged): Promise<Import
       }
     }
     if (branch && repoRows.length) {
-      undo.push(() => ctx.worktrees.removeWorkspace(repoRows.map(({ row }) => ({ name: row.name, localPath: row.localPath })), manifest.featureId));
+      undo.push(() => ctx.worktrees.removeWorkspace(repoRows.map(({ row }) => ({ name: row.name, localPath: row.localPath })), manifest.sessionId));
       const prepared = await ctx.worktrees.ensureAll(
         repoRows.map(({ row }) => ({ name: row.name, localPath: row.localPath, defaultBranch: row.defaultBranch })),
-        manifest.featureId,
+        manifest.sessionId,
         branch,
       );
       for (const { spec, row } of repoRows) {
@@ -511,21 +511,21 @@ export async function applyCard(ctx: AppContext, staged: Staged): Promise<Import
     }
 
     const placed = new Set<string>();
-    const cwd = agentCwd(ctx, manifest.featureId, repoRows.map(({ row }) => row));
-    for (const session of manifest.sessions) {
-      const target = sessionFile(ctx, session.cli, session.sessionId, cwd);
+    const cwd = agentCwd(ctx, manifest.sessionId, repoRows.map(({ row }) => row));
+    for (const cli of manifest.cliSessions) {
+      const target = sessionFile(ctx, cli.cli, cli.cliSessionId, cwd);
       if (!target) continue;
       const before = await readFile(target).catch(() => null);
       await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-      await writeFile(target, staged.sessions.get(session.sessionId)!, { mode: 0o600 });
+      await writeFile(target, staged.cliSessions.get(cli.cliSessionId)!, { mode: 0o600 });
       undo.push(() => (before ? writeFile(target, before, { mode: 0o600 }) : rm(target, { force: true })));
-      placed.add(session.sessionId);
+      placed.add(cli.cliSessionId);
     }
 
     const keys: string[] = [];
     for (const artifact of rows.artifacts.filter((a) => a.stored)) {
       if (!ctx.artifacts) throw new HandoffRefused("This machine has no artifact storage for the session's files.", "NO_ARTIFACT_STORE");
-      const key = artifactStorageKey(projectRow.organizationId, { featureId: manifest.featureId }, artifact.runId, artifact.id);
+      const key = artifactStorageKey(projectRow.organizationId, { sessionId: manifest.sessionId }, artifact.runId, artifact.id);
       await ctx.artifacts.put(key, staged.artifacts.get(artifact.id)!, artifact.mime);
       keys.push(key);
     }
@@ -537,9 +537,9 @@ export async function applyCard(ctx: AppContext, staged: Staged): Promise<Import
     await ctx.db.transaction(async (tx) => {
       const db = tx as unknown as Db;
       if (existing) {
-        const locked = await db.select().from(features).where(eq(features.id, existing.id)).for("update");
+        const locked = await db.select().from(sessions).where(eq(sessions.id, existing.id)).for("update");
         if (!locked[0]?.movedTo) throw new HandoffRefused("This session changed here while it was arriving.", "CARD_EXISTS");
-        const old = await db.select({ key: runArtifacts.storageKey }).from(runArtifacts).where(eq(runArtifacts.featureId, existing.id));
+        const old = await db.select({ key: runArtifacts.storageKey }).from(runArtifacts).where(eq(runArtifacts.sessionId, existing.id));
         for (const row of old) if (row.key && !keys.includes(row.key)) stale.push(row.key);
         await clearCard(db, existing.id);
       }
@@ -555,7 +555,7 @@ export async function applyCard(ctx: AppContext, staged: Staged): Promise<Import
       });
     });
     if (stale.length && ctx.artifacts) await ctx.artifacts.remove(stale).catch(() => {});
-    return { featureId: manifest.featureId, projectId: project.projectId, alreadyHere: false, sessionMoved: placed.size > 0 };
+    return { sessionId: manifest.sessionId, projectId: project.projectId, alreadyHere: false, sessionMoved: placed.size > 0 };
   } catch (err) {
     for (const step of undo.reverse()) await step().catch((e: unknown) => console.warn("could not undo part of a failed move:", e));
     throw err;
@@ -563,14 +563,14 @@ export async function applyCard(ctx: AppContext, staged: Staged): Promise<Import
 }
 
 /** Everything hanging off a pointer card, before the card that came back is written in its place. */
-export async function clearCard(db: Db, featureId: string): Promise<void> {
-  await db.delete(featureMessages).where(eq(featureMessages.featureId, featureId));
-  await db.delete(runArtifacts).where(eq(runArtifacts.featureId, featureId));
-  await db.delete(pullRequestUpdates).where(eq(pullRequestUpdates.featureId, featureId));
-  await db.delete(skillProposals).where(eq(skillProposals.featureId, featureId));
-  await db.delete(featureEvents).where(eq(featureEvents.featureId, featureId));
-  await db.delete(featurePullRequests).where(eq(featurePullRequests.featureId, featureId));
-  await db.delete(agentRuns).where(eq(agentRuns.featureId, featureId));
+export async function clearCard(db: Db, sessionId: string): Promise<void> {
+  await db.delete(sessionMessages).where(eq(sessionMessages.sessionId, sessionId));
+  await db.delete(runArtifacts).where(eq(runArtifacts.sessionId, sessionId));
+  await db.delete(pullRequestUpdates).where(eq(pullRequestUpdates.sessionId, sessionId));
+  await db.delete(skillProposals).where(eq(skillProposals.sessionId, sessionId));
+  await db.delete(sessionEvents).where(eq(sessionEvents.sessionId, sessionId));
+  await db.delete(sessionPullRequests).where(eq(sessionPullRequests.sessionId, sessionId));
+  await db.delete(agentRuns).where(eq(agentRuns.sessionId, sessionId));
 }
 
 const date = (s: string) => new Date(s);
@@ -591,7 +591,7 @@ async function writeRows(
     repoIds: Map<string, string>;
     placed: Set<string>;
     organizationId: string | null;
-    existing: Feature | null;
+    existing: Session | null;
   },
 ): Promise<void> {
   const { manifest, rows } = staged;
@@ -599,10 +599,10 @@ async function writeRows(
 
   const profileMap = await mapProfiles(ctx, db, manifest.profiles, map.organizationId);
 
-  const f = rows.feature;
+  const f = rows.session;
   let parentId: string | null = null;
   if (f.parentId) {
-    const [parent] = await db.select({ id: features.id, projectId: features.projectId }).from(features).where(eq(features.id, f.parentId));
+    const [parent] = await db.select({ id: sessions.id, projectId: sessions.projectId }).from(sessions).where(eq(sessions.id, f.parentId));
     parentId = parent?.projectId === map.projectId ? parent.id : null;
   }
   const card = {
@@ -631,8 +631,8 @@ async function writeRows(
     createdAt: date(f.createdAt),
     updatedAt: date(f.updatedAt),
   };
-  if (map.existing) await db.update(features).set(card).where(eq(features.id, f.id));
-  else await db.insert(features).values({ id: f.id, ...card });
+  if (map.existing) await db.update(sessions).set(card).where(eq(sessions.id, f.id));
+  else await db.insert(sessions).values({ id: f.id, ...card });
   await writeCardHistory(ctx, db, rows, { stageMap: map.stageMap, firstLane: map.firstLane, profileMap, placed: map.placed, organizationId: map.organizationId, repoIds: map.repoIds });
 }
 
@@ -669,10 +669,10 @@ export async function mapProfiles(ctx: AppContext, db: Db, profiles: Manifest["p
 export async function writeCardHistory(
   ctx: AppContext,
   db: Db,
-  rows: Omit<HandoffRows, "feature" | "messages"> & { feature: { id: string }; messages: (HandoffRows["messages"][number] & { sourceFeatureId?: string | null })[] },
+  rows: Omit<HandoffRows, "session" | "messages"> & { session: { id: string }; messages: (HandoffRows["messages"][number] & { sourceSessionId?: string | null })[] },
   map: { stageMap: Map<string, string>; firstLane: string; profileMap: Map<string, string>; placed: Set<string>; organizationId: string | null; repoIds: Map<string, string> },
 ): Promise<void> {
-  const f = rows.feature;
+  const f = rows.session;
   const profileMap = map.profileMap;
   const lane = laneIn(map.stageMap);
   // Each server has its own user ids; local mode has the one.
@@ -681,7 +681,7 @@ export async function writeCardHistory(
     await db.insert(agentRuns).values(
       rows.runs.map((r) => ({
         id: r.id,
-        featureId: f.id,
+        sessionId: f.id,
         stageId: lane(r.stageId) ?? map.firstLane,
         agentProfileId: profileMap.get(r.agentProfileId)!,
         sandboxProvider: r.sandboxProvider,
@@ -720,16 +720,16 @@ export async function writeCardHistory(
     );
   }
   if (rows.messages.length) {
-    await db.insert(featureMessages).values(
+    await db.insert(sessionMessages).values(
       rows.messages.map((m) => ({
         id: m.id,
-        featureId: f.id,
+        sessionId: f.id,
         text: m.text,
         userId: person(m.userId),
         source: m.source,
         status: m.status,
         runId: m.runId,
-        sourceFeatureId: m.sourceFeatureId ?? null,
+        sourceSessionId: m.sourceSessionId ?? null,
         createdAt: date(m.createdAt),
         sentAt: maybeDate(m.sentAt),
         deliveredAt: maybeDate(m.deliveredAt),
@@ -759,7 +759,7 @@ export async function writeCardHistory(
         id: a.id,
         runId: a.runId,
         type: "pipeline" as const,
-        featureId: f.id,
+        sessionId: f.id,
         stageSlug: a.stageSlug,
         stageName: a.stageName,
         path: a.path,
@@ -767,16 +767,16 @@ export async function writeCardHistory(
         mime: a.mime,
         size: a.size,
         content: a.stored ? null : a.content,
-        storageKey: a.stored ? artifactStorageKey(map.organizationId, { featureId: f.id }, a.runId, a.id) : null,
+        storageKey: a.stored ? artifactStorageKey(map.organizationId, { sessionId: f.id }, a.runId, a.id) : null,
         createdAt: date(a.createdAt),
       })),
     );
   }
-  if (rows.featureEvents.length) {
-    await db.insert(featureEvents).values(
-      rows.featureEvents.map((e) => ({
+  if (rows.sessionEvents.length) {
+    await db.insert(sessionEvents).values(
+      rows.sessionEvents.map((e) => ({
         id: e.id,
-        featureId: f.id,
+        sessionId: f.id,
         kind: e.kind,
         fromStageId: lane(e.fromStageId),
         toStageId: lane(e.toStageId),
@@ -791,10 +791,10 @@ export async function writeCardHistory(
     );
   }
   if (rows.pullRequests.length) {
-    await db.insert(featurePullRequests).values(
+    await db.insert(sessionPullRequests).values(
       rows.pullRequests.map((p) => ({
         id: p.id,
-        featureId: f.id,
+        sessionId: f.id,
         repositoryId: p.repository ? (map.repoIds.get(p.repository) ?? null) : null,
         repoUrl: p.repoUrl,
         branch: p.branch,
@@ -816,7 +816,7 @@ export async function writeCardHistory(
       rows.pullRequestUpdates.map((u) => ({
         id: u.id,
         runId: u.runId,
-        featureId: f.id,
+        sessionId: f.id,
         repository: u.repository,
         branch: u.branch,
         kind: u.kind,
@@ -832,7 +832,7 @@ export async function writeCardHistory(
     await db.insert(skillProposals).values(
       rows.skillProposals.map((p) => ({
         id: p.id,
-        featureId: f.id,
+        sessionId: f.id,
         name: p.name,
         description: p.description,
         instructions: p.instructions,

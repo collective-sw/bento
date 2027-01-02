@@ -358,7 +358,7 @@ mod tests {
     fn hidden_details_stay_hidden_until_another_session_opens() {
         let k = theme::kit(&theme::tokens("bento", true, &[]));
         let mut s = scene("sessions");
-        let open = s.sessions.open.as_ref().expect("an open session").feature.clone();
+        let open = s.sessions.open.as_ref().expect("an open session").session.clone();
         assert!(side_toggle(&s, &k).is_some());
         s.inspector_mut().toggle();
         pages::sessions::open_session(&mut s, &open);

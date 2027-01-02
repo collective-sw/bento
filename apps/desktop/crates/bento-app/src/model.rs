@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use bento_client::{AgentEvent, Board, CardRun, Feature, FeatureStatus, MessageRole, RunStatus, ToolPhase};
+use bento_client::{AgentEvent, Board, CardRun, Session, SessionStatus, MessageRole, RunStatus, ToolPhase};
 
 pub use crate::screens::drawer::tools::{self, ToolCall};
 
@@ -76,7 +76,7 @@ impl Lane {
 }
 
 /// A card's status: an active run wins, then how the last run ended.
-pub fn status(feature: FeatureStatus, run: Option<&CardRun>) -> Status {
+pub fn status(session: SessionStatus, run: Option<&CardRun>) -> Status {
     let run = run.map(|r| r.status);
     if run.is_some_and(RunStatus::is_active) {
         return Status::Running;
@@ -84,21 +84,21 @@ pub fn status(feature: FeatureStatus, run: Option<&CardRun>) -> Status {
     match run {
         Some(RunStatus::Failed) => Status::Failed,
         Some(RunStatus::Succeeded) => Status::Succeeded,
-        _ if feature == FeatureStatus::Done => Status::Succeeded,
+        _ if session == SessionStatus::Done => Status::Succeeded,
         _ => Status::Idle,
     }
 }
 
-fn board_order(a: &Feature, b: &Feature) -> std::cmp::Ordering {
+fn board_order(a: &Session, b: &Session) -> std::cmp::Ordering {
     // board_position is a decimal string; lexical order is not numeric order.
-    let pos = |f: &Feature| f.board_position.as_deref().and_then(|p| p.parse::<f64>().ok()).unwrap_or(f64::MAX);
+    let pos = |f: &Session| f.board_position.as_deref().and_then(|p| p.parse::<f64>().ok()).unwrap_or(f64::MAX);
     pos(a).total_cmp(&pos(b)).then_with(|| a.created_at.cmp(&b.created_at))
 }
 
 /// Backlog, one lane per stage of the board, then Completed. A lane is only a label a person
 /// files a card under.
 pub fn lanes(board: &Board) -> Vec<Lane> {
-    let card = |f: &Feature| {
+    let card = |f: &Session| {
         let run = board.runs.get(&f.id);
         let status = status(f.status, run);
         Card {
@@ -118,12 +118,12 @@ pub fn lanes(board: &Board) -> Vec<Lane> {
             held: status == Status::Running && run.is_some_and(|r| r.waiting),
         }
     };
-    fn sorted<'a>(it: impl Iterator<Item = &'a Feature>) -> Vec<&'a Feature> {
-        let mut v: Vec<&Feature> = it.collect();
+    fn sorted<'a>(it: impl Iterator<Item = &'a Session>) -> Vec<&'a Session> {
+        let mut v: Vec<&Session> = it.collect();
         v.sort_by(|a, b| board_order(a, b));
         v
     }
-    let lane = |kind: LaneKind, name: &str, cards: Vec<&Feature>| Lane { kind, name: name.to_owned(), cards: cards.into_iter().map(card).collect(), machine: None };
+    let lane = |kind: LaneKind, name: &str, cards: Vec<&Session>| Lane { kind, name: name.to_owned(), cards: cards.into_iter().map(card).collect(), machine: None };
     let mut out = vec![lane(LaneKind::Backlog, "Backlog", sorted(board.backlog()))];
     for stage in &board.pipeline.stages {
         out.push(lane(LaneKind::Stage(stage.id.clone()), &stage.name, sorted(board.in_lane(&stage.id))));
@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(draft, "éb");
     }
 
-    fn feature(id: &str, status: &str, stage: Option<&str>, pos: &str) -> Feature {
+    fn session(id: &str, status: &str, stage: Option<&str>, pos: &str) -> Session {
         serde_json::from_value(serde_json::json!({"id": id, "projectId": "p", "title": id, "status": status, "boardStageId": stage, "boardPosition": pos})).unwrap()
     }
 
@@ -389,27 +389,27 @@ mod tests {
 
     #[test]
     fn status_prefers_an_active_run_then_how_the_last_ended() {
-        assert_eq!(status(FeatureStatus::Gated, Some(&run(RunStatus::Running, None))), Status::Running);
-        assert_eq!(status(FeatureStatus::Active, Some(&run(RunStatus::Queued, None))), Status::Running);
-        assert_eq!(status(FeatureStatus::Gated, Some(&run(RunStatus::Failed, None))), Status::Failed);
-        assert_eq!(status(FeatureStatus::Active, Some(&run(RunStatus::Failed, None))), Status::Failed);
-        assert_eq!(status(FeatureStatus::Active, Some(&run(RunStatus::Succeeded, None))), Status::Succeeded);
-        assert_eq!(status(FeatureStatus::Done, None), Status::Succeeded);
-        assert_eq!(status(FeatureStatus::Active, Some(&run(RunStatus::Cancelled, None))), Status::Idle);
-        assert_eq!(status(FeatureStatus::Backlog, None), Status::Idle);
+        assert_eq!(status(SessionStatus::Gated, Some(&run(RunStatus::Running, None))), Status::Running);
+        assert_eq!(status(SessionStatus::Active, Some(&run(RunStatus::Queued, None))), Status::Running);
+        assert_eq!(status(SessionStatus::Gated, Some(&run(RunStatus::Failed, None))), Status::Failed);
+        assert_eq!(status(SessionStatus::Active, Some(&run(RunStatus::Failed, None))), Status::Failed);
+        assert_eq!(status(SessionStatus::Active, Some(&run(RunStatus::Succeeded, None))), Status::Succeeded);
+        assert_eq!(status(SessionStatus::Done, None), Status::Succeeded);
+        assert_eq!(status(SessionStatus::Active, Some(&run(RunStatus::Cancelled, None))), Status::Idle);
+        assert_eq!(status(SessionStatus::Backlog, None), Status::Idle);
     }
 
     #[test]
     fn lanes_are_the_boards_stages_between_backlog_and_completed() {
         let board = Board {
             pipeline: Pipeline { id: "pl".into(), name: "Default".into(), stages: vec![stage("s1"), stage("s2")] },
-            features: vec![
-                feature("b2", "backlog", None, "10"),
-                feature("b1", "active", None, "9"),
-                feature("w", "active", Some("s1"), "0"),
-                feature("g", "gated", Some("s1"), "1"),
-                feature("gone", "active", Some("removed"), "11"),
-                feature("d", "done", Some("s2"), "0"),
+            sessions: vec![
+                session("b2", "backlog", None, "10"),
+                session("b1", "active", None, "9"),
+                session("w", "active", Some("s1"), "0"),
+                session("g", "gated", Some("s1"), "1"),
+                session("gone", "active", Some("removed"), "11"),
+                session("d", "done", Some("s2"), "0"),
             ],
             runs: HashMap::from([("w".to_owned(), run(RunStatus::Running, Some("Editing a.ts")))]),
         };

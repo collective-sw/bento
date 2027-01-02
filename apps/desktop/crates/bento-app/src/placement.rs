@@ -459,8 +459,8 @@ pub fn apply(s: &mut State, m: Msg) {
             data::rebuild_lanes(s);
         }
         Msg::BoardStream { machine, update } => match update {
-            BoardUpdate::Event(bento_client::BoardEvent::RunOutput { feature_id, text: Some(text), .. }) => {
-                if let Some(c) = s.lanes.iter_mut().flat_map(|l| l.cards.iter_mut()).find(|c| c.id == feature_id && c.machine.as_deref() == Some(&machine)) {
+            BoardUpdate::Event(bento_client::BoardEvent::RunOutput { session_id, text: Some(text), .. }) => {
+                if let Some(c) = s.lanes.iter_mut().flat_map(|l| l.cards.iter_mut()).find(|c| c.id == session_id && c.machine.as_deref() == Some(&machine)) {
                     c.note = text;
                 }
             }
@@ -589,8 +589,8 @@ mod tests {
         let input = bento_client::NewSession { cli: "fake".into(), model: "fake".into(), prompt: "say hello".into(), title: Some("Placement test".into()), attachments: Vec::new(), agent_profile_id: None, browser: None };
         let started = remote.start_session(&id, &input).unwrap();
         let listed = remote.list_sessions(&id).unwrap();
-        assert!(listed.sessions.iter().any(|r| r.feature_id == started.feature_id));
-        assert!(local.list_sessions(&mine.id).unwrap().sessions.iter().all(|r| r.feature_id != started.feature_id), "the session is not on this Mac");
-        eprintln!("started {} on the machine's project {id}", started.feature_id);
+        assert!(listed.sessions.iter().any(|r| r.session_id == started.session_id));
+        assert!(local.list_sessions(&mine.id).unwrap().sessions.iter().all(|r| r.session_id != started.session_id), "the session is not on this Mac");
+        eprintln!("started {} on the machine's project {id}", started.session_id);
     }
 }

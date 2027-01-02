@@ -3,11 +3,11 @@ import { agentRuns, type Db } from "@bento/db";
 import { asPipelineRun, type PipelineRun } from "./pipeline-run.js";
 
 /** The card's newest run someone can continue. Every follow-up door asks here. */
-export async function latestConversationRun(db: Db, featureId: string): Promise<PipelineRun | null> {
+export async function latestConversationRun(db: Db, sessionId: string): Promise<PipelineRun | null> {
   const [run] = await db
     .select()
     .from(agentRuns)
-    .where(and(eq(agentRuns.featureId, featureId), eq(agentRuns.type, "pipeline"), ne(agentRuns.role, "judge")))
+    .where(and(eq(agentRuns.sessionId, sessionId), eq(agentRuns.type, "pipeline"), ne(agentRuns.role, "judge")))
     .orderBy(desc(agentRuns.queuedAt))
     .limit(1);
   // The query already decided this is a card's run.

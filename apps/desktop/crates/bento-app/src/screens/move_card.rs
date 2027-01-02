@@ -15,13 +15,13 @@ use crate::state::State;
 use crate::theme::{Tokens, Touch, label};
 
 /// The header's button: "Move to machine" for this Mac's card, "Move to this Mac" for another machine's.
-pub fn button(s: &State, machine: Option<&str>, feature: &str, title: &str, key: &str, k: &Kit) -> Option<El> {
+pub fn button(s: &State, machine: Option<&str>, session: &str, title: &str, key: &str, k: &Kit) -> Option<El> {
     if !placement::active(s) {
         return None;
     }
     let name = if machine.is_some() { "Move to this Mac" } else { "Move to machine" };
-    let (machine, feature, title) = (machine.map(str::to_owned), feature.to_owned(), title.to_owned());
-    Some(icons::button(&icons::MOVE, name).on_press(move |s: &mut State| handoff::open(s, machine.as_deref(), &feature, &title)).build(k).key(key.to_owned()))
+    let (machine, session, title) = (machine.map(str::to_owned), session.to_owned(), title.to_owned());
+    Some(icons::button(&icons::MOVE, name).on_press(move |s: &mut State| handoff::open(s, machine.as_deref(), &session, &title)).build(k).key(key.to_owned()))
 }
 
 /// What moves, in words: "session" or "workstream".
@@ -395,7 +395,7 @@ pub const SCENES: &[crate::pages::Scene] = &[
     ("move/pointer", |s| {
         crate::pages::sessions::scenes::machines_open(s);
         if let Some(d) = s.sessions.open.as_mut().and_then(|o| o.detail.as_mut()) {
-            d.feature.moved_to = Some("devbox".into());
+            d.session.moved_to = Some("devbox".into());
         }
     }),
 ];
@@ -412,11 +412,11 @@ fn workstream_scene(s: &mut State, phase: Phase) {
 
 fn workstream_plan() -> HandoffPlan {
     let thread = |id: &str, title: &str, finished: bool, working: bool| {
-        serde_json::json!({"featureId": id, "title": title, "status": if finished { "done" } else { "active" }, "finished": finished, "working": working,
+        serde_json::json!({"sessionId": id, "title": title, "status": if finished { "done" } else { "active" }, "finished": finished, "working": working,
             "agent": {"name": "Codex", "cli": "codex", "model": "gpt-5-codex"}, "carriesBranch": !finished})
     };
     serde_json::from_value(serde_json::json!({
-        "kind": "workstream", "sessionId": "s1", "featureId": "coordinator", "title": "Public API launch", "stage": null,
+        "kind": "workstream", "sessionId": "s1", "sessionId": "coordinator", "title": "Public API launch", "stage": null,
         "refusal": null, "agentWorking": false, "workingThread": null, "version": "0.9.4", "migrations": 91, "format": 2,
         "agent": {"name": "Claude Code", "cli": "claude-code", "model": "claude-fable-5-2"},
         "profiles": [{"name": "Claude Code", "cli": "claude-code"}, {"name": "Codex", "cli": "codex"}], "stages": [], "mcpServers": [],
@@ -455,7 +455,7 @@ fn scene(s: &mut State, phase: Phase, check: HandoffCheck) {
 
 fn plan() -> HandoffPlan {
     serde_json::from_value(serde_json::json!({
-        "featureId": "webhooks", "title": "Retry failed webhook deliveries", "stage": null, "refusal": null,
+        "sessionId": "webhooks", "title": "Retry failed webhook deliveries", "stage": null, "refusal": null,
         "agentWorking": false, "version": "0.9.4", "migrations": 90, "format": 1,
         "agent": {"name": "Software Engineer", "cli": "claude-code", "model": "claude-sonnet-5"},
         "profiles": [{"name": "Software Engineer", "cli": "claude-code"}], "stages": [], "mcpServers": ["linear"],
