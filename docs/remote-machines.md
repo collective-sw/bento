@@ -4,9 +4,11 @@ Run agents on a cloud VM or a second computer, and work with them from the Bento
 
 You need a Mac or Linux server you can reach over SSH. It does not need Docker. Servers are a beta feature.
 
+**Only you can connect.** Bento on the server is not open to the internet. The app logs in with your SSH key, and every request also needs an access token.
+
 ## Step 1: Log in to the server
 
-On your computer, open a terminal. Use your own user name and server address:
+On your computer, open a terminal. Log in with your SSH key, using your own user name and server address:
 
 ```bash
 ssh you@devbox
@@ -94,8 +96,6 @@ If you gave `setup` options such as `--port` the first time, give them again. If
 
 - **Open pull requests from the server.** In **Settings → Server**, press the plus beside GitHub and paste a fine grained token with Contents and Pull requests write access. Without one, Bento pushes the branch and opens GitHub's page for you to finish.
 - **Move a session.** Press **Move to machine** in a session's or workstream's header. The conversation, branch and uncommitted changes go with it. Keys, sign ins and files Git ignores, such as `.env`, do not. Swarms cannot move.
-- **Connect without SSH.** On a private network only, run `bento serve --remote --host 0.0.0.0` on the server. In the app, choose **Connection string** and paste the `bento://` line it prints. This connection is not encrypted.
+- **Connect without SSH.** Only on a private network, never on a server with a public address, run `bento serve --remote --host 0.0.0.0` on the server. In the app, choose **Connection string** and paste the `bento://` line it prints. This connection is not encrypted, and only the token protects it.
 - **Isolate agents.** With Docker running on the server, each agent gets a container. Without it, agents run as your account with no sandbox. To sandbox them without Docker, run `bento remote setup --sandbox sandbox-runtime`. On Linux that needs `bubblewrap` and `socat`.
 - **Use it from a terminal.** See the [CLI guide](./cli.md#serve-this-machine-to-another-one).
-
-Bento on the server listens only on the server itself, and every request needs the token. Only a hash of the token is stored there.
